@@ -1,0 +1,16 @@
+let users = read_users()
+  |> filter(active)
+  |> map(|u| {
+      name: u.name,
+      score: u.score * 2
+  })
+  |> sort(by: |u| -u.score)
+
+if users.len() > 0 {
+  save(users)
+} else {
+  log("no users")
+}
+
+spawn update_cache(users)
+await sync_remote()
