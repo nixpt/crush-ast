@@ -16,3 +16,12 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 crush-visuals-core = { path = "../crush-visuals-core" }
+# ROADMAP step 2 — wires `crush-frontend` into the CLI's `graph` and
+# `dot` subcommands. Pulls in the heavy crush-ast transitive deps,
+# but those land once per target dir and stay cached.
+crush-visuals-source-bridge = { path = "../crush-visuals-source-bridge" }
+# ROADMAP step 3 — drives the interactive HTML Mind Map the
+# `serve` subcommand emits. No eframe deps yet (eframe is
+# post-MVP); the renderer is a self-contained HTML+SVG+JS
+# document that's headless-testable.
+crush-visuals-egui = { path = "../crush-visuals-egui" }

@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use crush_visuals_core::adapters::SourceAdapter;
 use crush_visuals_core::*;
+use crush_visuals_source_bridge::CrushSourceAdapter;
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
@@ -34,11 +36,17 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Placeholder for future local GUI/server.
+    /// Render Crush source as an interactive HTML Mind Map.
+    /// Writes a self-contained HTML+SVG+JS document to <file>.html
+    /// (or the `--out` path) that you can open in any browser;
+    /// the document has built-in click-to-collapse and a label
+    /// filter, with no external assets.
     Serve {
         input: PathBuf,
         #[arg(long, default_value_t = 8787)]
         port: u16,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -77,13 +85,23 @@ fn main() -> Result<()> {
         Command::Graph { input, view, out } => {
             let source = fs::read_to_string(&input)
                 .with_context(|| format!("failed to read {}", input.display()))?;
-            let graph = demo_source_graph(&input.display().to_string(), &source, view.into());
+            let visual_view: VisualView = view.into();
+            ensure_source_view_supported(&visual_view)?;
+            let graph = CrushSourceAdapter
+                .parse_to_graph(&source, visual_view)
+                .map_err(|e| anyhow::anyhow!("crush-visuals graph: {e}"))?;
             write_json(&graph, out)?;
         }
         Command::Dot { input, out } => {
             let source = fs::read_to_string(&input)
                 .with_context(|| format!("failed to read {}", input.display()))?;
-            let graph = demo_source_graph(&input.display().to_string(), &source, VisualView::Dataflow);
+            // DOT always uses the dataflow view: structural AstChild
+            // edges plus the stitched Data edges between consecutive
+            // expression-carrying statements are what most clearly
+            // shows pipeline / spawn / await flow.
+            let graph = CrushSourceAdapter
+                .parse_to_graph(&source, VisualView::Dataflow)
+                .map_err(|e| anyhow::anyhow!("crush-visuals dot: {e}"))?;
             let dot = to_dot(&graph);
             write_text(&dot, out)?;
         }
@@ -94,10 +112,31 @@ fn main() -> Result<()> {
             let graph = demo_trace_graph(&trace);
             write_json(&graph, out)?;
         }
-        Command::Serve { input, port } => {
-            println!("serve mode is not implemented yet");
-            println!("input: {}", input.display());
-            println!("planned local URL: http://127.0.0.1:{port}");
+        Command::Serve { input, port, out } => {
+            // Phase 3 / ROADMAP: emits an interactive HTML+SVG
+            // document via the source-bridge + egui renderer path.
+            // v0 does NOT bind a TCP port or background a server —
+            // we write the HTML to disk and tell the user where
+            // to open it. The `port` flag stays reserved for the
+            // future embedded HTTP server (per VISUAL_MODEL.md).
+            let source = fs::read_to_string(&input)
+                .with_context(|| format!("failed to read {}", input.display()))?;
+            let graph = CrushSourceAdapter
+                .parse_to_graph(&source, VisualView::AstMindMap)
+                .map_err(|e| anyhow::anyhow!("crush-visuals serve: {e}"))?;
+            let html = crush_visuals_egui::render_html(&graph);
+            let out_path = out.unwrap_or_else(|| {
+                let mut p = input.clone();
+                p.set_extension("html");
+                p
+            });
+            fs::write(&out_path, html)
+                .with_context(|| format!("failed to write {}", out_path.display()))?;
+            let abs = out_path
+                .canonicalize()
+                .unwrap_or_else(|_| out_path.clone());
+            println!("wrote {}", out_path.display());
+            println!("open the file directly (file://{}) in a browser, or run `python3 -m http.server {port}` in the same directory and visit http://127.0.0.1:{port}/{}", abs.display(), out_path.file_name().and_then(|n| n.to_str()).unwrap_or("."));
         }
     }
     Ok(())
@@ -139,42 +178,28 @@ fn edge(id: &str, from: &str, to: &str, kind: EdgeKind, label: Option<&str>) -> 
     }
 }
 
-fn demo_source_graph(file: &str, _source: &str, view: VisualView) -> VisualGraph {
-    VisualGraph {
-        id: Uuid::new_v4().to_string(),
-        title: format!("Crush visual graph: {file}"),
-        view,
-        nodes: vec![
-            node("program", NodeKind::Program, "Program"),
-            node("read", NodeKind::Call, "read_users()"),
-            node("filter", NodeKind::Call, "filter(active)"),
-            node("map", NodeKind::Pipeline, "map(|u| {...})"),
-            node("sort", NodeKind::Call, "sort(by score)"),
-            node("cond", NodeKind::Condition, "users.len() > 0"),
-            node("save", NodeKind::Io, "save(users)"),
-            node("log", NodeKind::Io, "log(no users)"),
-            node("spawn", NodeKind::SpawnFiber, "spawn update_cache"),
-            node("await", NodeKind::Await, "await sync_remote"),
-        ],
-        edges: vec![
-            edge("e1", "program", "read", EdgeKind::AstChild, None),
-            edge("e2", "read", "filter", EdgeKind::Data, None),
-            edge("e3", "filter", "map", EdgeKind::Data, None),
-            edge("e4", "map", "sort", EdgeKind::Data, None),
-            edge("e5", "sort", "cond", EdgeKind::Control, None),
-            edge("e6", "cond", "save", EdgeKind::Control, Some("true")),
-            edge("e7", "cond", "log", EdgeKind::Control, Some("false")),
-            edge("e8", "program", "spawn", EdgeKind::RuntimeEvent, None),
-            edge("e9", "program", "await", EdgeKind::RuntimeEvent, None),
-        ],
-        groups: vec![
-            VisualGroup { id: "pipeline".into(), label: "User pipeline".into(), kind: GroupKind::Scope, nodes: vec!["read".into(), "filter".into(), "map".into(), "sort".into()] },
-            VisualGroup { id: "runtime".into(), label: "Runtime events".into(), kind: GroupKind::FiberLane, nodes: vec!["spawn".into(), "await".into()] },
-        ],
-        meta: Default::default(),
+/// The `crush-visuals graph <file.crush>` subcommand is wired to
+/// `crush-visuals-source-bridge`, which renders CAST-derived AST
+/// nodes + AstChild / Data edges. It can only meaningfully render
+/// views that are structurally AST-shaped; the runtime, VM-board,
+/// timeline, capability, memory, and compiler-pipeline views
+/// belong to other adapters (debug-bridge, egui lens) and would
+/// surface an AST-shaped graph under a misleading view label.
+fn ensure_source_view_supported(view: &VisualView) -> Result<()> {
+    match view {
+        VisualView::AstMindMap | VisualView::Dataflow | VisualView::Hybrid => Ok(()),
+        other => Err(anyhow::anyhow!(
+            "crush-visuals graph does not support --view {:?}; \
+             the source bridge only renders ast_mind_map / dataflow / hybrid",
+            other
+        )),
     }
 }
 
+/// Produces a VisualGraph from a debug execution trace. Today a
+/// stub render that emits one node per trace event; replaced by
+/// `crush-visuals-debug-bridge::DebuggerTraceAdapter` once that
+/// crate's VmDriver wiring lands on the `[main]` lane.
 fn demo_trace_graph(trace: &ExecutionTrace) -> VisualGraph {
     let mut nodes = vec![node("timeline", NodeKind::GroupHub, "Timeline")];
     let mut edges = Vec::new();
