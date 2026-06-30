@@ -27,6 +27,8 @@
 
 ## Phase 3 — GUI MVP
 
+**Phase 3 ticket:** VISUALS-3 (see [TICKETS/VISUALS-3-phase-3-native-gui.md](../../TICKETS/VISUALS-3-phase-3-native-gui.md)); floor version: `arniko-mustang v0.2.99`; the [boundary doctrine](VISUAL_MODEL.md) applies — mustang receives a finished `vello::Scene`, bliss owns DOM/layout/text-shaping, the only sanctioned path is arniko's `reactive` feature plus `VelloWindowRenderer::set_scene_effects(...)` feeding `MustangCompositor::apply_scene_effects`. No patch that crosses the four-axis constraint (no WGPU submission in egui, no DOM walking in mustang, no layout in arniko, no text-shaping in bliss) is acceptable.
+
 - egui desktop shell
 - source pane
 - graph pane

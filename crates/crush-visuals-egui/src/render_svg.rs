@@ -196,9 +196,46 @@ fn style_block() -> &'static str {
 }
 
 fn defs_block() -> &'static str {
+    // Mustang-equivalent GPU primitives, exposed as standard SVG
+    // `<filter>` / `<clipPath>` symbols so that downstream HTML
+    // (and any browser GPU-accelerated SVG renderer) can apply
+    // them without a runtime shader stage:
+    //
+    //   - `dim-blur`     ≈ mustang `Effect::blur(selector, r)` with a
+    //                     Gaussian stdDeviation that softens a node.
+    //   - `dim-tint`     ≈ mustang color-adjust saturate reduction; the
+    //                     browser maps `<feColorMatrix type="saturate">`
+    //                     onto a hardware-accelerated matrix pass on
+    //                     Chromium / Firefox / WebKit.
+    //   - `hover-glow`   ≈ mustang drop-shadow halo: blur + re-merge
+    //                     with the source graphic so the rectangle
+    //                     keeps its own outline on top of the glow.
+    //   - `hover-region` ≈ mustang `Effect::clip(region)` whose `.rect`
+    //                     child the page-side JS mutates per-pointer
+    //                     so the active node's descendants only paint
+    //                     inside its bbox.
+    //
+    // The clip rect starts at zero size so that until the JS user
+    // moves the pointer, no descendant inherits a stale bbox.
     r#"<marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
        <path d="M0,0 L0,10 L10,5 z" fill="currentColor"/>
-     </marker>"#
+     </marker>
+     <filter id="dim-blur" x="-10%" y="-10%" width="120%" height="120%">
+       <feGaussianBlur in="SourceGraphic" stdDeviation="2"/>
+     </filter>
+     <filter id="dim-tint">
+       <feColorMatrix type="saturate" values="0.35"/>
+     </filter>
+     <filter id="hover-glow" x="-15%" y="-50%" width="130%" height="200%">
+       <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="glow"/>
+       <feMerge>
+         <feMergeNode in="glow"/>
+         <feMergeNode in="SourceGraphic"/>
+       </feMerge>
+     </filter>
+     <clipPath id="hover-region">
+       <rect id="hover-region-rect" x="0" y="0" width="0" height="0"/>
+     </clipPath>"#
 }
 
 fn html_escape(s: &str) -> String {
