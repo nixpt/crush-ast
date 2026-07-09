@@ -3,6 +3,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crush_visuals_core::adapters::SourceAdapter;
 use crush_visuals_core::*;
 use crush_visuals_source_bridge::CrushSourceAdapter;
+use crush_visuals_debug_bridge::DebuggerTraceAdapter;
+use crush_visuals_core::adapters::TraceAdapter;
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
@@ -106,10 +108,21 @@ fn main() -> Result<()> {
             write_text(&dot, out)?;
         }
         Command::Trace { input, out } => {
+            // VISUALS-5 (2026-07-09): replaced the `demo_trace_graph` stub with
+            // `crush-visuals-debug-bridge::DebuggerTraceAdapter::trace_to_graph`.
+            // The adapter reads the JSON `ExecutionTrace` and renders it as a
+            // VmBoard `VisualGraph` (one node per VM step, control-flow edges
+            // between consecutive events, breakpoint markers via
+            // `NodeState::breakpoint = true`). The bridge IS the only seam
+            // (per AGENTS.md "VmDriver is the only seam" invariant) — the CLI
+            // does NOT import crush-debugger directly.
             let raw = fs::read_to_string(&input)
                 .with_context(|| format!("failed to read {}", input.display()))?;
             let trace: ExecutionTrace = serde_json::from_str(&raw).context("invalid trace json")?;
-            let graph = demo_trace_graph(&trace);
+            let adapter = DebuggerTraceAdapter;
+            let graph = adapter
+                .trace_to_graph(&trace, VisualView::VmBoard)
+                .map_err(|e| anyhow::anyhow!("crush-visuals trace: {e}"))?;
             write_json(&graph, out)?;
         }
         Command::Serve { input, port, out } => {
@@ -155,29 +168,6 @@ fn write_text(s: &str, out: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn node(id: &str, kind: NodeKind, label: &str) -> VisualNode {
-    VisualNode {
-        id: id.to_string(),
-        kind,
-        label: label.to_string(),
-        source_span: None,
-        ports: vec![],
-        state: NodeState::default(),
-        data: Default::default(),
-    }
-}
-
-fn edge(id: &str, from: &str, to: &str, kind: EdgeKind, label: Option<&str>) -> VisualEdge {
-    VisualEdge {
-        id: id.to_string(),
-        from: Endpoint { node: from.to_string(), port: None },
-        to: Endpoint { node: to.to_string(), port: None },
-        kind,
-        label: label.map(str::to_string),
-        state: EdgeState::default(),
-    }
-}
-
 /// The `crush-visuals graph <file.crush>` subcommand is wired to
 /// `crush-visuals-source-bridge`, which renders CAST-derived AST
 /// nodes + AstChild / Data edges. It can only meaningfully render
@@ -193,30 +183,6 @@ fn ensure_source_view_supported(view: &VisualView) -> Result<()> {
              the source bridge only renders ast_mind_map / dataflow / hybrid",
             other
         )),
-    }
-}
-
-/// Produces a VisualGraph from a debug execution trace. Today a
-/// stub render that emits one node per trace event; replaced by
-/// `crush-visuals-debug-bridge::DebuggerTraceAdapter` once that
-/// crate's VmDriver wiring lands on the `[main]` lane.
-fn demo_trace_graph(trace: &ExecutionTrace) -> VisualGraph {
-    let mut nodes = vec![node("timeline", NodeKind::GroupHub, "Timeline")];
-    let mut edges = Vec::new();
-    for (i, ev) in trace.events.iter().enumerate() {
-        let id = format!("ev{i}");
-        let label = format!("{}ms {:?}", ev.t_ms, ev.kind);
-        nodes.push(node(&id, NodeKind::VmInstruction, &label));
-        edges.push(edge(&format!("te{i}"), "timeline", &id, EdgeKind::RuntimeEvent, Some(&ev.fiber)));
-    }
-    VisualGraph {
-        id: Uuid::new_v4().to_string(),
-        title: format!("Trace: {}", trace.program),
-        view: VisualView::Timeline,
-        nodes,
-        edges,
-        groups: vec![],
-        meta: Default::default(),
     }
 }
 

@@ -1,0 +1,91 @@
+{
+  "program": "examples/sample.vm.crush",
+  "events": [
+    {
+      "t_ms": 0,
+      "fiber": "main",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:1",
+      "instruction": "load 0",
+      "values": {}
+    },
+    {
+      "t_ms": 4,
+      "fiber": "main",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:1",
+      "instruction": "push 42",
+      "values": {}
+    },
+    {
+      "t_ms": 9,
+      "fiber": "main",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:2",
+      "instruction": "call filter_users",
+      "values": {}
+    },
+    {
+      "t_ms": 17,
+      "fiber": "filter_users",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:8",
+      "instruction": "alloc 256",
+      "values": {
+        "bytes": 256
+      }
+    },
+    {
+      "t_ms": 28,
+      "fiber": "main",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:3",
+      "instruction": "return",
+      "values": {}
+    },
+    {
+      "t_ms": 39,
+      "fiber": "main",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:4",
+      "instruction": "spawn update_cache",
+      "values": {
+        "new_fiber": "update_cache"
+      }
+    },
+    {
+      "t_ms": 47,
+      "fiber": "update_cache",
+      "kind": "vm_step",
+      "node_id": "examples/update_cache.crush:1",
+      "instruction": "load 0",
+      "values": {}
+    },
+    {
+      "t_ms": 55,
+      "fiber": "update_cache",
+      "kind": "vm_step",
+      "node_id": "examples/update_cache.crush:2",
+      "instruction": "store 1",
+      "values": {}
+    },
+    {
+      "t_ms": 67,
+      "fiber": "main",
+      "kind": "vm_step",
+      "node_id": "examples/sample.vm.crush:5",
+      "instruction": "load 1",
+      "values": {}
+    },
+    {
+      "t_ms": 71,
+      "fiber": "main",
+      "kind": "breakpoint",
+      "node_id": "examples/sample.vm.crush:5",
+      "instruction": "load 1",
+      "values": {
+        "breakpoint_id": 1
+      }
+    }
+  ]
+}

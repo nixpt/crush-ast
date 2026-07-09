@@ -25,3 +25,11 @@ crush-visuals-source-bridge = { path = "../crush-visuals-source-bridge" }
 # post-MVP); the renderer is a self-contained HTML+SVG+JS
 # document that's headless-testable.
 crush-visuals-egui = { path = "../crush-visuals-egui" }
+# VISUALS-5 (2026-07-09): wire the `trace` subcommand to the bridge's
+# `DebuggerTraceAdapter`. The adapter lives in
+# crates/crush-visuals-debug-bridge and renders an `ExecutionTrace`
+# as a VmBoard `VisualGraph` (one node per VM step, control-flow
+# edges between consecutive events, breakpoint markers). The bridge
+# is the only seam (per AGENTS.md "VmDriver is the only seam" invariant)
+# — the CLI does NOT import crush-debugger directly.
+crush-visuals-debug-bridge = { path = "../crush-visuals-debug-bridge" }
