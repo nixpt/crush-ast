@@ -12,7 +12,8 @@ crush-visuals-core = { path = "../crush-visuals-core" }
 # matches the flat peer-projects convention used elsewhere. When
 # `cr-ast-debugger-scaffold-worktree` is merged into a `crush-ast` or
 # `crush-debugger` peer repo, update this path accordingly.
-crush-debugger = { path = "../../../cr-ast-debugger-scaffold-worktree/crates/crush-debugger" }
+crush-debugger = { path = "../../../../crush-ast/crates/crush-debugger" }
+crush-vm = { path = "../../../../crush-ast/crates/crush-vm" }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 

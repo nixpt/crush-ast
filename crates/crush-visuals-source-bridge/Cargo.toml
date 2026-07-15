@@ -14,8 +14,8 @@ crush-visuals-core = { path = "../crush-visuals-core" }
 # but no cross-workspace version drift after that. We declare
 # crush-cast directly because the bridge walks the CAST AST in
 # `build_graph`; the rest of the dep tree is private.
-crush-frontend = { path = "../../../crush-ast/crates/crush-frontend" }
-crush-cast     = { path = "../../../crush-ast/crates/crush-cast" }
+crush-frontend = { path = "../../../../crush-ast/crates/crush-frontend" }
+crush-cast     = { path = "../../../../crush-ast/crates/crush-cast" }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 
