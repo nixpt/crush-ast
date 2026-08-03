@@ -229,6 +229,10 @@ fn statement_kind_label(stmt: &Statement) -> (NodeKind, String) {
         Statement::DomMutate { .. } => (NodeKind::Io, "dom mutate".into()),
         Statement::DomEventListener { .. } => (NodeKind::Io, "dom listener".into()),
         Statement::AI { .. } => (NodeKind::Unknown, "ai".into()),
+        Statement::Assign { value, .. } => (
+            expression_to_node_kind(value),
+            "assign".into(),
+        ),
     }
 }
 
@@ -253,6 +257,11 @@ fn expression_to_node_kind(expr: &Expression) -> NodeKind {
         Expression::ArrayLiteral { .. } | Expression::ObjectLiteral { .. } => {
             NodeKind::Literal
         }
+        Expression::TupleLiteral { .. }
+        | Expression::ListLiteral { .. }
+        | Expression::VectorLiteral { .. }
+        | Expression::SetLiteral { .. } => NodeKind::Literal,
+        Expression::VectorMath { .. } => NodeKind::BinaryOp,
         Expression::Range { .. } => NodeKind::Literal,
         Expression::NewStruct { .. } => NodeKind::Struct,
         Expression::Yield { .. } => NodeKind::Unknown,
