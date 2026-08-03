@@ -14,11 +14,7 @@ anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# Post-VS-5 (2026-07-09): `uuid` is no longer referenced anywhere in
-# cli/src (verified by ripgrep) so the `serde_json` + `clap` pair covers
-# the JSON id surface. Keeping the dep spawns `uuid` + `getrandom` +
-# `rand` for every cli build, so clip it. Workspace `Cargo.toml` keeps
-# its `uuid` pin untouched (`crush-ast` crates still pull it).
+uuid.workspace = true
 crush-visuals-core = { path = "../crush-visuals-core" }
 # ROADMAP step 2 — wires `crush-frontend` into the CLI's `graph` and
 # `dot` subcommands. Pulls in the heavy crush-ast transitive deps,
