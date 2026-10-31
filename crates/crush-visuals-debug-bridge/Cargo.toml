@@ -8,12 +8,9 @@ description = "Bridge between crush-debugger's VmDriver events and the crush-vis
 
 [dependencies]
 crush-visuals-core = { path = "../crush-visuals-core" }
-# Sibling peer (the `cr-ast-debugger-scaffold-worktree`); this path-dep
-# matches the flat peer-projects convention used elsewhere. When
-# `cr-ast-debugger-scaffold-worktree` is merged into a `crush-ast` or
-# `crush-debugger` peer repo, update this path accordingly.
-crush-debugger = { path = "../../../../crush-ast/crates/crush-debugger" }
-crush-vm = { path = "../../../../crush-ast/crates/crush-vm" }
+# Published crates.io crush-ast crates (0.8.x); no sibling checkout needed.
+crush-debugger = { version = "0.8.0" }
+crush-vm = { version = "0.8.0" }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 

@@ -8,14 +8,12 @@ description = "Bridge between crush-frontend's parser and the crush-visuals-core
 
 [dependencies]
 crush-visuals-core = { path = "../crush-visuals-core" }
-# Sibling peer (the main `crush-ast` workspace, NOT a worktree).
-# Path-dep pulls in crush-frontend + its transitive deps
-# (crush-cast, casm, crush-errors, crush-index) — heavy first build
-# but no cross-workspace version drift after that. We declare
-# crush-cast directly because the bridge walks the CAST AST in
-# `build_graph`; the rest of the dep tree is private.
-crush-frontend = { path = "../../../../crush-ast/crates/crush-frontend" }
-crush-cast     = { path = "../../../../crush-ast/crates/crush-cast" }
+# Published crates.io crush-ast crates (0.8.x); no sibling checkout needed.
+# crush-frontend pulls in crush-cast, casm, crush-errors, crush-index
+# (heavy first build). We declare crush-cast directly because the
+# bridge walks the CAST AST in `build_graph`.
+crush-frontend = { version = "0.8.0" }
+crush-cast     = { version = "0.8.0" }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 

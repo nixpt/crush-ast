@@ -223,6 +223,21 @@ fn statement_kind_label(stmt: &Statement) -> (NodeKind, String) {
         Statement::Continue { .. } => (NodeKind::Unknown, "continue".into()),
         Statement::FunctionDef { .. } => (NodeKind::Function, "fn (def)".into()),
         Statement::StructDef { .. } => (NodeKind::Struct, "struct (def)".into()),
+        // `impl [Trait for] Type { .. }`: a type-attached group of
+        // functions. Rendered as a Function node (its methods are what
+        // the block contributes); the count keeps it informative.
+        Statement::ImplBlock { type_name, trait_name, methods, .. } => (
+            NodeKind::Function,
+            match trait_name {
+                Some(t) => format!("impl {t} for {type_name} ({} methods)", methods.len()),
+                None => format!("impl {type_name} ({} methods)", methods.len()),
+            },
+        ),
+        // `trait T { .. }`: a type-level declaration like `struct (def)`.
+        Statement::TraitDef { name, methods, .. } => (
+            NodeKind::Struct,
+            format!("trait {name} ({} methods)", methods.len()),
+        ),
         Statement::SetField { .. } => (NodeKind::Unknown, "set-field".into()),
         Statement::LangBlock { .. } => (NodeKind::Unknown, "lang-block".into()),
         Statement::Import { .. } => (NodeKind::Unknown, "import".into()),
@@ -239,7 +254,11 @@ fn statement_kind_label(stmt: &Statement) -> (NodeKind, String) {
 fn expression_to_node_kind(expr: &Expression) -> NodeKind {
     match expr {
         Expression::Pipeline { .. } => NodeKind::Pipeline,
-        Expression::Call { .. } | Expression::CapabilityCall { .. } => NodeKind::Call,
+        // A method call on a computed receiver is a call edge, same
+        // as a plain `Call`.
+        Expression::Call { .. }
+        | Expression::CapabilityCall { .. }
+        | Expression::MethodCall { .. } => NodeKind::Call,
         Expression::Spawn { .. } => NodeKind::SpawnFiber,
         Expression::Await { .. } => NodeKind::Await,
         Expression::BinaryOp { .. } => NodeKind::BinaryOp,
@@ -263,7 +282,9 @@ fn expression_to_node_kind(expr: &Expression) -> NodeKind {
         | Expression::SetLiteral { .. } => NodeKind::Literal,
         Expression::VectorMath { .. } => NodeKind::BinaryOp,
         Expression::Range { .. } => NodeKind::Literal,
-        Expression::NewStruct { .. } => NodeKind::Struct,
+        // `new C(..)` constructs a Kind instance: same visual class as
+        // `NewStruct`.
+        Expression::NewStruct { .. } | Expression::Construct { .. } => NodeKind::Struct,
         Expression::Yield { .. } => NodeKind::Unknown,
         Expression::DomQuery { .. } => NodeKind::Unknown,
         Expression::AI { .. } => NodeKind::Unknown,
@@ -278,6 +299,9 @@ fn expression_short_label(expr: &Expression) -> String {
         // are `String`s (the function/capability name).
         Expression::Call { function, .. } => function.clone(),
         Expression::CapabilityCall { name, .. } => name.clone(),
+        Expression::MethodCall { method, .. } => format!(".{method}()"),
+        Expression::Construct { kind, .. } => format!("new {kind}"),
+        Expression::NewStruct { name, .. } => format!("new {name}"),
         Expression::Spawn { function, .. } => format!("spawn {}", function),
         Expression::Await { .. } => "await ...".into(),
         Expression::GetField { .. } => ".field".into(),
@@ -555,5 +579,45 @@ fn connect() {\n\
         assert!(matches!(expression_to_node_kind(&sample_pipe), NodeKind::Pipeline));
         assert!(matches!(expression_to_node_kind(&p_spawn), NodeKind::SpawnFiber));
         assert!(matches!(expression_to_node_kind(&p_await), NodeKind::Await));
+    }
+
+    /// CAST 0.8 additions: method calls are call nodes, `new C(..)`
+    /// is a struct node, `impl`/`trait` blocks are type-level nodes.
+    #[test]
+    fn crush_08_variants_map_to_node_kinds_and_labels() {
+        let var = |n: &str| Expression::Var { name: n.into(), meta: Default::default() };
+        let mc = Expression::MethodCall {
+            target: Box::new(var("p")),
+            method: "area".into(),
+            args: vec![],
+            meta: Default::default(),
+        };
+        let ctor = Expression::Construct {
+            kind: "P".into(),
+            args: vec![],
+            meta: Default::default(),
+        };
+        assert!(matches!(expression_to_node_kind(&mc), NodeKind::Call));
+        assert!(matches!(expression_to_node_kind(&ctor), NodeKind::Struct));
+        assert_eq!(expression_short_label(&mc), ".area()");
+        assert_eq!(expression_short_label(&ctor), "new P");
+
+        let imp = Statement::ImplBlock {
+            type_name: "P".into(),
+            trait_name: Some("Shape".into()),
+            methods: vec![],
+            meta: Default::default(),
+        };
+        let tr = Statement::TraitDef {
+            name: "Shape".into(),
+            methods: vec![],
+            meta: Default::default(),
+        };
+        let (k, l) = statement_kind_label(&imp);
+        assert!(matches!(k, NodeKind::Function));
+        assert_eq!(l, "impl Shape for P (0 methods)");
+        let (k, l) = statement_kind_label(&tr);
+        assert!(matches!(k, NodeKind::Struct));
+        assert_eq!(l, "trait Shape (0 methods)");
     }
 }
