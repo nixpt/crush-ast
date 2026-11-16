@@ -11,6 +11,17 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- `str.split` engine parity (#444, ruling: parity only, the scheduler VM is the reference). FastVM's
+  `StrSplit` (the `str_split` opcode, which CAST `"str.split"` calls from the Python frontend and the
+  shell walker lower to) now renders a non-string target or delimiter as text the way the scheduler
+  does (`split(1020304, 0)` is `["1", "2", "3", "4"]`) instead of failing with `Type mismatch`, and
+  an empty delimiter splits into chars (`split("abc", "")` was `["", "a", "b", "c", ""]`). PortableVm's
+  two `str.split` arms (opcode and capability) render through `Display` like the scheduler instead
+  of their own `value_to_text` (same output today). New differential test
+  `crush-lang-sdk/tests/tier1_str_split.rs`. Unchanged: Crush source `str.split(a, b)` is a
+  capability call that FastVM needs its host to supply (no built-in one), and whether string ops
+  should refuse non-strings (H4) is still open.
+
 ## [0.15.1] - 2026-12-21
 
 - fix(release): refresh crush-web's Cargo.lock; ship CLI binaries even if the web package fails
