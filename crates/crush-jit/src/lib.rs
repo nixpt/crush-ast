@@ -1571,6 +1571,39 @@ mod tests {
         );
     }
 
+    /// A capability whose call panics.
+    #[derive(Debug)]
+    struct PanicCap;
+    impl Capability for PanicCap {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        fn call(
+            &self,
+            _arena: &mut Arena,
+            _args: Vec<RuntimeValue>,
+            _hal: Arc<dyn Hal>,
+        ) -> anyhow::Result<RuntimeValue> {
+            panic!("injected capability panic");
+        }
+    }
+
+    #[test]
+    fn test_cap_call_panic_is_error_not_abort() {
+        // A panicking capability must come back as an error result; before
+        // the helper caught panics, this aborted the whole process.
+        let prog = make_prog(vec![
+            (FastOp::PushInt, 7, 0),
+            (FastOp::CapCall, 0, 1),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let result = run_jit_with_caps(&prog, vec![Arc::new(PanicCap)]);
+        assert!(
+            matches!(&result, FastYield::Error(_)),
+            "a panicking capability should give an error result, got {result:?}"
+        );
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     // Extended exception handling tests
     // ══════════════════════════════════════════════════════════════════════════

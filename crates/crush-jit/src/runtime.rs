@@ -253,6 +253,21 @@ fn jit_vec_to_rtv(items: Vec<JitValue>) -> Vec<RuntimeValue> {
 /// point to a live `Vec<String>` (or be null). Its `arena` must point to a
 /// live `Arena` (or be null).
 pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, arg: i64) {
+    // A panic must not unwind across the `extern "C"` boundary (that aborts the
+    // host). Catch it and surface it as a capability-class runtime error, the
+    // same flag a failing capability call sets.
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: same contract as this function.
+        unsafe { jit_runtime_helper_inner(ctx, opcode, arg) }
+    }));
+    if caught.is_err() && !ctx.is_null() {
+        // SAFETY: `ctx` is valid per this function's contract.
+        unsafe { (*ctx).error = 4 };
+    }
+}
+
+/// Body of [`jit_runtime_helper`]; see there for the safety contract.
+unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) {
     // SAFETY: `ctx` is guaranteed valid by the JIT caller.
     let ctx = unsafe { &mut *ctx };
     let strings: Option<&Vec<String>> = if ctx.strings_ptr.is_null() {
