@@ -186,6 +186,11 @@ Raw sockets (`tcp.*`, crate `crush-net`) have their own grants: `--tcp` for
 outbound client sockets and a separate, stronger `--tcp-listen` for being a
 server; `--net` is HTTP-client only and grants neither.
 
+These checks are made by the VM. AOT-compiled native code (`crush-aot`) does
+not check capabilities yet (#473) and is not a sandbox: run it under the same
+OS sandbox as any untrusted native binary. See
+[docs/aot-trust-boundary.md](docs/aot-trust-boundary.md).
+
 ## ⚙️ Compilation Pipeline
 
 The Crush pipeline seamlessly converts polyglot source code down to execution-ready bytecode through an interconnected set of stages.
