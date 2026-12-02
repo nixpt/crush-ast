@@ -121,3 +121,30 @@ fn math_pow_in_a_loop_matches_fastvm() {
     }
     assert!(ctx.stack_top <= JIT_STACK_SIZE);
 }
+
+/// `main` with `lets` locals calls a five-local function.
+fn many_locals_then_call(lets: usize) -> String {
+    let mut body = String::new();
+    for i in 0..lets {
+        body.push_str(&format!("  let v{i} = {i}\n"));
+    }
+    let last = lets - 1;
+    format!(
+        "fn f(a) {{\n  let b = a\n  let c = 77\n  let d = 88\n  let e = 99\n  return b + c + d - e - d\n}}\nfn main() {{\n{body}  return f(1) + v{last}\n}}\n"
+    )
+}
+
+#[test]
+fn many_locals_and_a_call_match_fastvm() {
+    for lets in [8, 30, 64] {
+        let p = lower(many_locals_then_call(lets));
+        let fast = fastvm(&p);
+        assert!(
+            matches!(fast, FastYield::Finished(Some(RuntimeValue::Int(_)))),
+            "{lets}: {fast:?}"
+        );
+        let (r, ctx) = jit(&p);
+        assert_eq!(format!("{r:?}"), format!("{fast:?}"), "{lets} locals");
+        assert_eq!(ctx.n_locals, JitContext::new().n_locals, "{lets} locals");
+    }
+}

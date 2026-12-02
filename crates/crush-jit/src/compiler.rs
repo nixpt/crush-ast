@@ -15,7 +15,10 @@ use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_native;
 
-use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_DIV_ZERO, ERR_STACK, JIT_STACK_SIZE, OP_UNINIT_LOAD};
+use crate::runtime::{
+    ERR_ARITH_OVERFLOW, ERR_DIV_ZERO, ERR_FRAME, ERR_STACK, JIT_MAX_CALL_DEPTH, JIT_STACK_SIZE,
+    OP_UNINIT_LOAD,
+};
 use crush_vm::fastvm::{FastInstr, FastOp, LoweredProgram};
 
 use crate::runtime::{
@@ -619,9 +622,13 @@ fn stack_depth_arg(instr: &FastInstr) -> Result<u32, CompileError> {
 /// null result and return from the compiled function. One unsigned compare
 /// covers both ends: an index computed below zero wraps to a huge value.
 fn stack_guard(b: &mut FunctionBuilder, ctx: ir::Value, idx: ir::Value) {
-    let ok = b
-        .ins()
-        .icmp_imm(IntCC::UnsignedLessThan, idx, JIT_STACK_SIZE as i64);
+    bounds_guard(b, ctx, idx, JIT_STACK_SIZE as i64, ERR_STACK);
+}
+
+/// Continue only if `idx <u limit`; otherwise set `ctx.error = code`, write a
+/// null result and return from the compiled function.
+fn bounds_guard(b: &mut FunctionBuilder, ctx: ir::Value, idx: ir::Value, limit: i64, code: i32) {
+    let ok = b.ins().icmp_imm(IntCC::UnsignedLessThan, idx, limit);
     let ok_bb = b.create_block();
     let err_bb = b.create_block();
     b.ins()
@@ -629,7 +636,7 @@ fn stack_guard(b: &mut FunctionBuilder, ctx: ir::Value, idx: ir::Value) {
 
     b.switch_to_block(err_bb);
     let a = iadd_imm(b, ctx, OFF_ERROR);
-    let code = iconst(b, ERR_STACK as i64);
+    let code = iconst(b, code as i64);
     store(b, a, code);
     let n = iconst(b, TAG_NULL);
     sres(b, ctx, n);
@@ -683,6 +690,23 @@ fn poke(b: &mut FunctionBuilder, ctx: ir::Value, n: u32, val: ir::Value) {
     store(b, addr, val);
 }
 
+/// Address of local `idx` in call frame `frame`, after checking the slot is
+/// inside `ctx.locals` (`frame * frame_locals + idx <u JIT_MAX_LOCALS`).
+fn local_slot(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    frame: ir::Value,
+    idx: usize,
+    frame_locals: i64,
+) -> ir::Value {
+    let first = imul_imm(b, frame, frame_locals);
+    let slot = iadd_imm(b, first, idx as i64);
+    bounds_guard(b, ctx, slot, JIT_MAX_LOCALS as i64, ERR_FRAME);
+    let base = iadd_imm(b, ctx, OFF_LOCALS);
+    let off = imul_imm(b, slot, 8);
+    iadd(b, base, off)
+}
+
 /// Frame-relative local addressing.
 ///
 /// Each call frame gets its own `frame_locals` slots, physically separated in
@@ -695,21 +719,13 @@ fn lload(b: &mut FunctionBuilder, ctx: ir::Value, idx: usize, frame_locals: i64)
     // Uses MemFlagsData::new() to avoid aggressive trusted() hoisting.
     let cst_addr = iadd_imm(b, ctx, OFF_CALL_STACK_TOP);
     let frame = b.ins().load(types::I64, MemFlagsData::new(), cst_addr, 0);
-    let stride = iconst(b, frame_locals * 8);
-    let frame_off = imul(b, frame, stride);
-    let base = iadd_imm(b, ctx, OFF_LOCALS);
-    let off = iadd_imm(b, frame_off, (idx as i64) * 8);
-    let addr = iadd(b, base, off);
+    let addr = local_slot(b, ctx, frame, idx, frame_locals);
     load(b, addr)
 }
 fn lstore(b: &mut FunctionBuilder, ctx: ir::Value, idx: usize, val: ir::Value, frame_locals: i64) {
     let cst_addr = iadd_imm(b, ctx, OFF_CALL_STACK_TOP);
     let frame = b.ins().load(types::I64, MemFlagsData::new(), cst_addr, 0);
-    let stride = iconst(b, frame_locals * 8);
-    let frame_off = imul(b, frame, stride);
-    let base = iadd_imm(b, ctx, OFF_LOCALS);
-    let off = iadd_imm(b, frame_off, (idx as i64) * 8);
-    let addr = iadd(b, base, off);
+    let addr = local_slot(b, ctx, frame, idx, frame_locals);
     store(b, addr, val);
 }
 
@@ -1358,14 +1374,21 @@ fn emit_one(
                 // This used to reverse them, mirroring FastVM's Call — both
                 // bound multi-argument calls backwards (CRUSH-138).
 
-                // Guard: check call-stack depth before pushing. Only
-                // `JIT_MAX_LOCALS / frame_locals` frames fit in the shared
-                // `locals` array before a deeper frame would run off its end.
+                // Guard: check call-stack depth before pushing. Frames
+                // 0..max_frames fit in the shared `locals` array (and in
+                // `call_stack`); the callee goes in frame `cst + 1`, so the
+                // call is allowed only while `cst + 1 < max_frames`.
+                // Unsigned, so a corrupted huge `cst` is refused too.
+                let max_frames =
+                    ((JIT_MAX_LOCALS as i64) / frame_locals).min(JIT_MAX_CALL_DEPTH as i64);
+                if max_frames < 2 {
+                    // No room for a callee frame: run the program on FastVM.
+                    return Err(CompileError::Unsupported(vec![Call]));
+                }
                 let cst_addr = iadd_imm(b, ctx, OFF_CALL_STACK_TOP);
                 let cst = load(b, cst_addr);
-                let max_frames = (JIT_MAX_LOCALS as i64) / frame_locals;
-                let limit = iconst(b, max_frames);
-                let overflow = icmp(b, IntCC::SignedGreaterThanOrEqual, cst, limit);
+                let limit = iconst(b, max_frames - 1);
+                let overflow = icmp(b, IntCC::UnsignedGreaterThanOrEqual, cst, limit);
                 let ok_bb = b.create_block();
                 let overflow_bb = b.create_block();
                 b.ins().brif(

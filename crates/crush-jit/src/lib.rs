@@ -44,8 +44,24 @@ impl JitEngine {
     /// catch was raised while a try handler was still active, the message says loudly that this backend
     /// can't catch VM faults inside try (CRUSH-369) — the CVM1 engines catch
     /// the same fault — instead of diverging silently.
+    /// The indices a host can set on a `JitContext` before `run_with_ctx` or
+    /// `resume`, checked before any compiled code or helper uses them.
+    fn context_out_of_range(ctx: &JitContext) -> Option<FastYield> {
+        use crate::runtime::{JIT_MAX_CALL_DEPTH, JIT_STACK_SIZE};
+        let ok = ctx.stack_top <= JIT_STACK_SIZE
+            && ctx.call_stack_top <= JIT_MAX_CALL_DEPTH
+            && ctx.handler_stack_top <= ctx.handler_stack.len();
+        (!ok).then(|| {
+            FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(
+                "JIT context out of range (stack, call or handler index)".to_string(),
+            ))
+        })
+    }
+
     fn error_message(ctx: &JitContext) -> String {
-        use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_STACK, ERR_UNINIT};
+        use crate::runtime::{
+            ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_FRAME, ERR_STACK, ERR_UNINIT,
+        };
         let msg = if ctx.error == ERR_COSM || ctx.error == ERR_UNINIT {
             crate::runtime::take_error_message().unwrap_or_else(|| "COSM error".to_string())
         } else if ctx.error == ERR_DIV_ZERO {
@@ -57,6 +73,8 @@ impl JitEngine {
                 "JIT value stack overflow or underflow (limit {} values)",
                 crate::runtime::JIT_STACK_SIZE
             )
+        } else if ctx.error == ERR_FRAME {
+            "JIT call frame out of range".to_string()
         } else if ctx.error == 3 {
             "Uncaught exception (no handler)".to_string()
         } else if ctx.error == 4 {
@@ -187,6 +205,9 @@ impl JitEngine {
             }
         };
         self.compilation_count.set(self.compilation_count.get() + 1);
+        if let Some(e) = Self::context_out_of_range(ctx) {
+            return Ok(e);
+        }
 
         // Store arena pointer
         ctx.arena = arena as *mut Arena as *mut std::ffi::c_void;
@@ -260,6 +281,9 @@ impl JitEngine {
         budget: u64,
     ) -> anyhow::Result<FastYield> {
         let compiled = self.get_or_compile(program)?;
+        if let Some(e) = Self::context_out_of_range(ctx) {
+            return Ok(e);
+        }
 
         ctx.budget = budget;
         ctx.arena = arena as *mut Arena as *mut std::ffi::c_void;

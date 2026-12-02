@@ -151,6 +151,9 @@ pub(crate) const ERR_ARITH_OVERFLOW: i32 = 8;
 /// bottom). The compiled code checks every stack slot it touches and stops
 /// the run with this code; [`JitContext::push`] does the same.
 pub(crate) const ERR_STACK: i32 = 9;
+/// `ctx.error` when a local access or a call would use a call frame outside
+/// `ctx.locals` / `ctx.call_stack`.
+pub(crate) const ERR_FRAME: i32 = 11;
 
 /// Default no-op helper (used when no helper is registered).
 unsafe extern "C" fn jit_helper_noop(_ctx: *mut JitContext, _opcode: i64, _arg: i64) {}
@@ -1252,6 +1255,11 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
         // OP_THROW (37): find handler, unwind call stack, store error + handler_pc
         // ════════════════════════════════════════════════════════════════════
         OP_THROW => {
+            // An error already raised in this run (e.g. a value push dropped
+            // with ERR_STACK) must not be turned into a catchable throw.
+            if ctx.error != 0 {
+                return;
+            }
             let err_val = ctx.pop().unwrap_or(JitValue::null());
 
             // Walk handler stack top-to-bottom to find the nearest handler
