@@ -74,7 +74,7 @@ Assemble and execute a CASM text source (the text format accepted by `crush_vm::
 const char *crush_vm_last_error(void);
 ```
 
-Get the last error message. Returns a pointer to a null-terminated string, or `NULL` if no error occurred. The pointer is valid until the next API call. Do not free it.
+Get the calling thread's last error message. Returns a pointer to a null-terminated string, or `NULL` if no error occurred on this thread. The error state is per-thread, and the pointer is valid only on the calling thread, and only until that thread's next API call or exit. A panic inside the library is caught at the boundary and reported as an error (`-2`; `-1` from `crush_vm_init`) with the message `internal panic`. Do not free it.
 
 ```c
 const char *crush_vm_version(void);

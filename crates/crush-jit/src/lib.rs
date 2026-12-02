@@ -60,10 +60,12 @@ impl JitEngine {
 
     fn error_message(ctx: &JitContext) -> String {
         use crate::runtime::{
-            ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_FRAME, ERR_STACK, ERR_UNINIT,
+            ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_FRAME, ERR_PANIC, ERR_STACK, ERR_UNINIT,
         };
         let msg = if ctx.error == ERR_COSM || ctx.error == ERR_UNINIT {
             crate::runtime::take_error_message().unwrap_or_else(|| "COSM error".to_string())
+        } else if ctx.error == ERR_PANIC {
+            "internal panic in a JIT runtime helper".to_string()
         } else if ctx.error == ERR_DIV_ZERO {
             "division by zero".to_string()
         } else if ctx.error == ERR_ARITH_OVERFLOW {
@@ -1605,6 +1607,40 @@ mod tests {
             ),
             "CapCall without caps should fail closed, got {:?}",
             result
+        );
+    }
+
+    /// A capability whose call panics.
+    #[derive(Debug)]
+    struct PanicCap;
+    impl Capability for PanicCap {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        fn call(
+            &self,
+            _arena: &mut Arena,
+            _args: Vec<RuntimeValue>,
+            _hal: Arc<dyn Hal>,
+        ) -> anyhow::Result<RuntimeValue> {
+            panic!("injected capability panic");
+        }
+    }
+
+    #[test]
+    fn test_cap_call_panic_is_error_not_abort() {
+        // A panicking capability must come back as an error result; before
+        // the helper caught panics, this aborted the whole process.
+        let prog = make_prog(vec![
+            (FastOp::PushInt, 7, 0),
+            (FastOp::CapCall, 0, 1),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let result = run_jit_with_caps(&prog, vec![Arc::new(PanicCap)]);
+        assert!(
+            matches!(&result, FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                if m == "internal panic in a JIT runtime helper"),
+            "a panicking capability should give the internal-panic error, got {result:?}"
         );
     }
 

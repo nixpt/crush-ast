@@ -151,6 +151,8 @@ pub(crate) const ERR_ARITH_OVERFLOW: i32 = 8;
 /// bottom). The compiled code checks every stack slot it touches and stops
 /// the run with this code; [`JitContext::push`] does the same.
 pub(crate) const ERR_STACK: i32 = 9;
+/// `ctx.error` for a panic caught inside [`jit_runtime_helper`].
+pub(crate) const ERR_PANIC: i32 = 10;
 /// `ctx.error` when a local access or a call would use a call frame outside
 /// `ctx.locals` / `ctx.call_stack`.
 pub(crate) const ERR_FRAME: i32 = 11;
@@ -261,6 +263,21 @@ fn jit_vec_to_rtv(items: Vec<JitValue>) -> Vec<RuntimeValue> {
 /// point to a live `Vec<String>` (or be null). Its `arena` must point to a
 /// live `Arena` (or be null).
 pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, arg: i64) {
+    // A panic must not unwind across the `extern "C"` boundary (that aborts the
+    // host). Catch it and surface it as a runtime error with its own
+    // code ([`ERR_PANIC`]).
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: same contract as this function.
+        unsafe { jit_runtime_helper_inner(ctx, opcode, arg) }
+    }));
+    if caught.is_err() && !ctx.is_null() {
+        // SAFETY: `ctx` is valid per this function's contract.
+        unsafe { (*ctx).error = ERR_PANIC };
+    }
+}
+
+/// Body of [`jit_runtime_helper`]; see there for the safety contract.
+unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) {
     // SAFETY: `ctx` is guaranteed valid by the JIT caller.
     let ctx = unsafe { &mut *ctx };
     let strings: Option<&Vec<String>> = if ctx.strings_ptr.is_null() {
