@@ -146,6 +146,8 @@ pub(crate) const ERR_DIV_ZERO: i32 = 7;
 /// `ctx.error` for an arithmetic overflow, e.g. the 48-bit int payload check
 /// on `i64::MIN / -1`'s analog (CRUSH-213).
 pub(crate) const ERR_ARITH_OVERFLOW: i32 = 8;
+/// `ctx.error` for a panic caught inside [`jit_runtime_helper`].
+pub(crate) const ERR_PANIC: i32 = 10;
 
 /// Default no-op helper (used when no helper is registered).
 unsafe extern "C" fn jit_helper_noop(_ctx: *mut JitContext, _opcode: i64, _arg: i64) {}
@@ -254,15 +256,15 @@ fn jit_vec_to_rtv(items: Vec<JitValue>) -> Vec<RuntimeValue> {
 /// live `Arena` (or be null).
 pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, arg: i64) {
     // A panic must not unwind across the `extern "C"` boundary (that aborts the
-    // host). Catch it and surface it as a capability-class runtime error, the
-    // same flag a failing capability call sets.
+    // host). Catch it and surface it as a runtime error with its own
+    // code ([`ERR_PANIC`]).
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: same contract as this function.
         unsafe { jit_runtime_helper_inner(ctx, opcode, arg) }
     }));
     if caught.is_err() && !ctx.is_null() {
         // SAFETY: `ctx` is valid per this function's contract.
-        unsafe { (*ctx).error = 4 };
+        unsafe { (*ctx).error = ERR_PANIC };
     }
 }
 

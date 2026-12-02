@@ -15,7 +15,7 @@ add its entry after yours.
 ## [Unreleased]
 
 - C API: per-thread last error (`crush_vm_last_error` no longer shares one buffer across threads); panics no longer abort the host (entry points catch them and return an error with "internal panic"; the output mutex tolerates poisoning).
-- JIT: a panic inside the runtime helper (for example from a capability) is reported as a capability-call error result instead of aborting the process.
+- JIT: a panic inside the runtime helper (for example from a capability) is reported as an "internal panic in a JIT runtime helper" error result instead of aborting the process.
 - **Behaviour change** — fix(frontend,vm,aot): dotted member calls on maps and non-literal
   receivers now lower uniformly to `call_member`, without consulting unrelated `struct` methods
   (#559). Four visible changes follow:

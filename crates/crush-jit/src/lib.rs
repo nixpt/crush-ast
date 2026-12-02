@@ -45,9 +45,11 @@ impl JitEngine {
     /// can't catch VM faults inside try (CRUSH-369) — the CVM1 engines catch
     /// the same fault — instead of diverging silently.
     fn error_message(ctx: &JitContext) -> String {
-        use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_UNINIT};
+        use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_PANIC, ERR_UNINIT};
         let msg = if ctx.error == ERR_COSM || ctx.error == ERR_UNINIT {
             crate::runtime::take_error_message().unwrap_or_else(|| "COSM error".to_string())
+        } else if ctx.error == ERR_PANIC {
+            "internal panic in a JIT runtime helper".to_string()
         } else if ctx.error == ERR_DIV_ZERO {
             "division by zero".to_string()
         } else if ctx.error == ERR_ARITH_OVERFLOW {
@@ -1599,8 +1601,9 @@ mod tests {
         ]);
         let result = run_jit_with_caps(&prog, vec![Arc::new(PanicCap)]);
         assert!(
-            matches!(&result, FastYield::Error(_)),
-            "a panicking capability should give an error result, got {result:?}"
+            matches!(&result, FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                if m == "internal panic in a JIT runtime helper"),
+            "a panicking capability should give the internal-panic error, got {result:?}"
         );
     }
 

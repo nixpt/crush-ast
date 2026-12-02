@@ -62,7 +62,8 @@ int crush_vm_run_asm(const char *asm_source);
  *
  * @return  Pointer to a null-terminated string, or NULL if no error occurred.
  *          The error state is per-thread: a thread sees only its own errors, and
- *          the pointer stays valid until that thread's next API call.
+ *          the pointer is valid only on the calling thread, and only until that
+ *          thread's next API call or exit.
  *          A panic inside the library is reported as rc -2 (rc -1 for
  *          crush_vm_init) with the message "internal panic".
  *          Do NOT free this pointer.
