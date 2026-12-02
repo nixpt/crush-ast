@@ -15,17 +15,18 @@ use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_native;
 
-use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_DIV_ZERO, OP_UNINIT_LOAD};
+use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_DIV_ZERO, ERR_STACK, JIT_STACK_SIZE, OP_UNINIT_LOAD};
 use crush_vm::fastvm::{FastInstr, FastOp, LoweredProgram};
 
 use crate::runtime::{
     JIT_MAX_LOCALS, JitContext, OP_ADD_STR, OP_ARR_SET, OP_ARRAY_POP, OP_ARRAY_POP_VALUE,
-    OP_ARRAY_PUSH, OP_CALL_ARRAY_MEMBER, OP_CAP_CALL, OP_CAST, OP_CMP_EQUAL, OP_CMP_ORDERED, OP_ENTER_TRY, OP_EXIT_TRY,
-    OP_GET_FIELD, OP_INDEX, OP_LEN, OP_LIST_PUSH, OP_MAKE_LIST, OP_MAKE_MAP, OP_MAKE_RANGE,
-    OP_MAP_KEYS, OP_NEW_ARRAY, OP_NEW_LIST, OP_NEW_OBJ, OP_NEW_SET, OP_NEW_STRUCT, OP_NEW_TUPLE,
-    OP_NEW_VECTOR, OP_PUSH_STR, OP_SET_FIELD, OP_SET_PUSH, OP_STR_CONTAINS, OP_STR_ENDS_WITH,
-    OP_STR_JOIN, OP_STR_REPLACE, OP_STR_SIM, OP_STR_SPLIT, OP_STR_STARTS_WITH, OP_STR_TO_LOWER,
-    OP_STR_TO_UPPER, OP_STR_TRIM, OP_THROW, OP_TRUTHY, OP_TUPLE_PUSH, OP_TYPEOF, OP_VECTOR_PUSH,
+    OP_ARRAY_PUSH, OP_CALL_ARRAY_MEMBER, OP_CAP_CALL, OP_CAST, OP_CMP_EQUAL, OP_CMP_ORDERED,
+    OP_ENTER_TRY, OP_EXIT_TRY, OP_GET_FIELD, OP_INDEX, OP_LEN, OP_LIST_PUSH, OP_MAKE_LIST,
+    OP_MAKE_MAP, OP_MAKE_RANGE, OP_MAP_KEYS, OP_NEW_ARRAY, OP_NEW_LIST, OP_NEW_OBJ, OP_NEW_SET,
+    OP_NEW_STRUCT, OP_NEW_TUPLE, OP_NEW_VECTOR, OP_PUSH_STR, OP_SET_FIELD, OP_SET_PUSH,
+    OP_STR_CONTAINS, OP_STR_ENDS_WITH, OP_STR_JOIN, OP_STR_REPLACE, OP_STR_SIM, OP_STR_SPLIT,
+    OP_STR_STARTS_WITH, OP_STR_TO_LOWER, OP_STR_TO_UPPER, OP_STR_TRIM, OP_THROW, OP_TRUTHY,
+    OP_TUPLE_PUSH, OP_TYPEOF, OP_VECTOR_PUSH,
 };
 
 const OFF_STACK: i64 = 0;
@@ -603,12 +604,60 @@ fn serr_arith_overflow(b: &mut FunctionBuilder, ctx: ir::Value) {
     store(b, a, code);
 }
 
+/// The depth operand of `Pick`. A depth the stack can never hold is
+/// refused at compile time (FastVM fallback) instead of truncated to `u32`.
+fn stack_depth_arg(instr: &FastInstr) -> Result<u32, CompileError> {
+    if instr.arg < JIT_STACK_SIZE as u64 {
+        Ok(instr.arg as u32)
+    } else {
+        Err(CompileError::Unsupported(vec![instr.op]))
+    }
+}
+
+/// Continue only when `idx` is a valid slot of `ctx.stack`
+/// (`idx <u JIT_STACK_SIZE`); otherwise set `ctx.error = ERR_STACK`, write a
+/// null result and return from the compiled function. One unsigned compare
+/// covers both ends: an index computed below zero wraps to a huge value.
+fn stack_guard(b: &mut FunctionBuilder, ctx: ir::Value, idx: ir::Value) {
+    let ok = b
+        .ins()
+        .icmp_imm(IntCC::UnsignedLessThan, idx, JIT_STACK_SIZE as i64);
+    let ok_bb = b.create_block();
+    let err_bb = b.create_block();
+    b.ins()
+        .brif(ok, ok_bb, &[] as &[BlockArg], err_bb, &[] as &[BlockArg]);
+
+    b.switch_to_block(err_bb);
+    let a = iadd_imm(b, ctx, OFF_ERROR);
+    let code = iconst(b, ERR_STACK as i64);
+    store(b, a, code);
+    let n = iconst(b, TAG_NULL);
+    sres(b, ctx, n);
+    b.ins().return_(&[] as &[ir::Value]);
+    b.seal_block(err_bb);
+
+    b.switch_to_block(ok_bb);
+    b.seal_block(ok_bb);
+}
+
+/// Address of `ctx.stack[top - depth]`, after checking it is in bounds.
+/// `depth` 0 is one past the top (the push slot), 1 the top value, and so on.
+fn stack_slot(b: &mut FunctionBuilder, ctx: ir::Value, top: ir::Value, depth: i64) -> ir::Value {
+    let idx = if depth == 0 {
+        top
+    } else {
+        iadd_imm(b, top, -depth)
+    };
+    stack_guard(b, ctx, idx);
+    let base = iadd_imm(b, ctx, OFF_STACK);
+    let off = imul_imm(b, idx, 8);
+    iadd(b, base, off)
+}
+
 fn push(b: &mut FunctionBuilder, ctx: ir::Value, val: ir::Value) {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, top, 8);
-    let addr = iadd(b, base, off);
+    let addr = stack_slot(b, ctx, top, 0);
     store(b, addr, val);
     let nt = iadd_imm(b, top, 1);
     store(b, ta, nt);
@@ -616,29 +665,21 @@ fn push(b: &mut FunctionBuilder, ctx: ir::Value, val: ir::Value) {
 fn pop(b: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
+    let addr = stack_slot(b, ctx, top, 1);
     let nt = iadd_imm(b, top, -1);
     store(b, ta, nt);
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, nt, 8);
-    let addr = iadd(b, base, off);
     load(b, addr)
 }
 fn peek(b: &mut FunctionBuilder, ctx: ir::Value, n: u32) -> ir::Value {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
-    let idx = iadd_imm(b, top, -(n as i64 + 1));
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, idx, 8);
-    let addr = iadd(b, base, off);
+    let addr = stack_slot(b, ctx, top, n as i64 + 1);
     load(b, addr)
 }
 fn poke(b: &mut FunctionBuilder, ctx: ir::Value, n: u32, val: ir::Value) {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
-    let idx = iadd_imm(b, top, -(n as i64 + 1));
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, idx, 8);
-    let addr = iadd(b, base, off);
+    let addr = stack_slot(b, ctx, top, n as i64 + 1);
     store(b, addr, val);
 }
 
@@ -1468,7 +1509,7 @@ fn emit_one(
             poke(b, ctx, 0, a);
         }
         Pick => {
-            let n = instr.arg as u32;
+            let n = stack_depth_arg(instr)?;
             let v = peek(b, ctx, n);
             push(b, ctx, v);
         }
@@ -1497,25 +1538,18 @@ fn emit_one(
         MathRound => math_unary(b, ctx, MathOp::Round),
         MathFloor => math_unary(b, ctx, MathOp::Floor),
         MathCeil => math_unary(b, ctx, MathOp::Ceil),
-        MathPow => {
-            let cv = iconst(b, TAG_NULL);
-            push(b, ctx, cv);
-        } // TODO: runtime pow(f64, f64) helper
+        // Not JIT-compiled: there is no pow helper yet, and a placeholder
+        // result would differ from FastVM. `JitEngine` falls back to FastVM.
+        MathPow => return Err(CompileError::Unsupported(vec![MathPow])),
 
         // ── Arena-dependent ops (Phase 3b: runtime helpers) ─────────────────
         PushStr => emit_helper_call(b, ctx, OP_PUSH_STR, instr.arg as i64, _ptr_ty, helper_sig), // M2 Phase 6: infallible — arena alloc never errors
 
-        Roll => {
-            let n = instr.arg as u32;
-            let len_a = iadd_imm(b, ctx, OFF_STACK_TOP);
-            let top = load(b, len_a);
-            let idx = iadd_imm(b, top, -(n as i64 + 1));
-            let base = iadd_imm(b, ctx, OFF_STACK);
-            let off = imul_imm(b, idx, 8);
-            let addr = iadd(b, base, off);
-            let v = load(b, addr);
-            push(b, ctx, v);
-        }
+        // Not JIT-compiled: `Roll n` moves the value n deep to the top (the
+        // stack keeps its height), which needs a variable-length shift; a
+        // copy would leave the stack one slot taller than FastVM's.
+        // `JitEngine` falls back to FastVM.
+        Roll => return Err(CompileError::Unsupported(vec![Roll])),
 
         MakeList => emit_helper_call(b, ctx, OP_MAKE_LIST, instr.arg as i64, _ptr_ty, helper_sig),
         MakeMap => emit_helper_call(b, ctx, OP_MAKE_MAP, instr.arg as i64, _ptr_ty, helper_sig),

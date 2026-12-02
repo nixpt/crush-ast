@@ -146,6 +146,11 @@ pub(crate) const ERR_DIV_ZERO: i32 = 7;
 /// `ctx.error` for an arithmetic overflow, e.g. the 48-bit int payload check
 /// on `i64::MIN / -1`'s analog (CRUSH-213).
 pub(crate) const ERR_ARITH_OVERFLOW: i32 = 8;
+/// `ctx.error` when an operation would read or write outside `ctx.stack`
+/// (more than [`JIT_STACK_SIZE`] live values, or a pop/peek below the
+/// bottom). The compiled code checks every stack slot it touches and stops
+/// the run with this code; [`JitContext::push`] does the same.
+pub(crate) const ERR_STACK: i32 = 9;
 
 /// Default no-op helper (used when no helper is registered).
 unsafe extern "C" fn jit_helper_noop(_ctx: *mut JitContext, _opcode: i64, _arg: i64) {}
@@ -972,10 +977,22 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
             }
             args_rtv.reverse();
 
+            // Fail closed, like FastVM's `InvalidCapability`: a missing
+            // capability table, arena or index stops the run with an error
+            // instead of pushing null and carrying on. `CapCall` is lowered
+            // through `emit_helper_call_checked`, so the error halts here.
+            let invalid = |ctx: &mut JitContext| {
+                set_error_message(format!("Invalid capability index: {cap_idx}"));
+                ctx.error = ERR_COSM;
+                ctx.push(JitValue::null());
+            };
+
             // Get arena
             let arena = match arena_mut(ctx.arena) {
                 Some(a) => a,
                 None => {
+                    set_error_message("capability call without a JIT arena".to_string());
+                    ctx.error = ERR_COSM;
                     ctx.push(JitValue::null());
                     return;
                 }
@@ -983,7 +1000,7 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
 
             // Look up capability from context
             if ctx.capabilities.is_null() {
-                ctx.push(JitValue::null());
+                invalid(ctx);
                 return;
             }
             let caps: &Vec<std::sync::Arc<dyn crush_vm::fastvm::Capability>> = unsafe {
@@ -1013,7 +1030,7 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
                     }
                 }
             } else {
-                ctx.push(JitValue::null());
+                invalid(ctx);
             }
         }
 
@@ -1690,31 +1707,36 @@ impl JitContext {
 
     /// Push a value onto the shadow stack.
     #[inline]
+    ///
+    /// When the stack is full the value is dropped and `error` is set to
+    /// `ERR_STACK`, which stops the run; nothing outside `stack` is written.
     pub fn push(&mut self, val: JitValue) {
-        debug_assert!(self.stack_top < JIT_STACK_SIZE, "JIT stack overflow");
-        self.stack[self.stack_top] = val;
-        self.stack_top += 1;
+        match self.stack.get_mut(self.stack_top) {
+            Some(slot) => {
+                *slot = val;
+                self.stack_top += 1;
+            }
+            None => {
+                if self.error == 0 {
+                    self.error = ERR_STACK;
+                }
+            }
+        }
     }
 
     /// Pop a value from the shadow stack.
     #[inline]
     pub fn pop(&mut self) -> Option<JitValue> {
-        if self.stack_top == 0 {
-            None
-        } else {
-            self.stack_top -= 1;
-            Some(self.stack[self.stack_top])
-        }
+        let i = self.stack_top.checked_sub(1)?;
+        let v = *self.stack.get(i)?;
+        self.stack_top = i;
+        Some(v)
     }
 
     /// Peek at the top of the stack.
     #[inline]
     pub fn top(&self) -> Option<JitValue> {
-        if self.stack_top == 0 {
-            None
-        } else {
-            Some(self.stack[self.stack_top - 1])
-        }
+        self.stack.get(self.stack_top.checked_sub(1)?).copied()
     }
 
     /// Read the result value.
