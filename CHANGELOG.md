@@ -14,7 +14,7 @@ add its entry after yours.
 
 ## [Unreleased]
 
-- **Breaking** — crush-ffi 0.12.0: soundness hardening of the crush-ffi safe API.
+- **Breaking** — soundness hardening of the crush-ffi safe API (lands with the next workspace release).
   - `FfiString::as_str` is now `unsafe fn` (with a `# Safety` section): `FfiString` is a
     plain `(ptr, len)` pair with public fields, so a safe dereference could not be sound.
     Callers add an `unsafe` block and uphold the documented validity of `ptr`/`len`.
@@ -24,7 +24,6 @@ add its entry after yours.
   - crush-vm (`native-plugins`): each registered plugin capability now keeps its library
     loaded (an `Arc` reference), so a capability stays callable after the `LoadedPlugin`
     handle returned by `load_plugin` / `load_plugin_exports` is dropped. No signature change.
-  - crush-vm and crush-plugin-example now require `crush-ffi` 0.12.
 
 - **Behaviour change** — fix(frontend,vm,aot): dotted member calls on maps and non-literal
   receivers now lower uniformly to `call_member`, without consulting unrelated `struct` methods
