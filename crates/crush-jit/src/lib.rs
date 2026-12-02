@@ -44,14 +44,39 @@ impl JitEngine {
     /// catch was raised while a try handler was still active, the message says loudly that this backend
     /// can't catch VM faults inside try (CRUSH-369) — the CVM1 engines catch
     /// the same fault — instead of diverging silently.
+    /// The indices a host can set on a `JitContext` before `run_with_ctx` or
+    /// `resume`, checked before any compiled code or helper uses them.
+    fn context_out_of_range(ctx: &JitContext) -> Option<FastYield> {
+        use crate::runtime::{JIT_MAX_CALL_DEPTH, JIT_STACK_SIZE};
+        let ok = ctx.stack_top <= JIT_STACK_SIZE
+            && ctx.call_stack_top <= JIT_MAX_CALL_DEPTH
+            && ctx.handler_stack_top <= ctx.handler_stack.len();
+        (!ok).then(|| {
+            FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(
+                "JIT context out of range (stack, call or handler index)".to_string(),
+            ))
+        })
+    }
+
     fn error_message(ctx: &JitContext) -> String {
-        use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_UNINIT};
+        use crate::runtime::{
+            ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_FRAME, ERR_PANIC, ERR_STACK, ERR_UNINIT,
+        };
         let msg = if ctx.error == ERR_COSM || ctx.error == ERR_UNINIT {
             crate::runtime::take_error_message().unwrap_or_else(|| "COSM error".to_string())
+        } else if ctx.error == ERR_PANIC {
+            "internal panic in a JIT runtime helper".to_string()
         } else if ctx.error == ERR_DIV_ZERO {
             "division by zero".to_string()
         } else if ctx.error == ERR_ARITH_OVERFLOW {
             "arithmetic overflow".to_string()
+        } else if ctx.error == ERR_STACK {
+            format!(
+                "JIT value stack overflow or underflow (limit {} values)",
+                crate::runtime::JIT_STACK_SIZE
+            )
+        } else if ctx.error == ERR_FRAME {
+            "JIT call frame out of range".to_string()
         } else if ctx.error == 3 {
             "Uncaught exception (no handler)".to_string()
         } else if ctx.error == 4 {
@@ -182,6 +207,9 @@ impl JitEngine {
             }
         };
         self.compilation_count.set(self.compilation_count.get() + 1);
+        if let Some(e) = Self::context_out_of_range(ctx) {
+            return Ok(e);
+        }
 
         // Store arena pointer
         ctx.arena = arena as *mut Arena as *mut std::ffi::c_void;
@@ -255,6 +283,9 @@ impl JitEngine {
         budget: u64,
     ) -> anyhow::Result<FastYield> {
         let compiled = self.get_or_compile(program)?;
+        if let Some(e) = Self::context_out_of_range(ctx) {
+            return Ok(e);
+        }
 
         ctx.budget = budget;
         ctx.arena = arena as *mut Arena as *mut std::ffi::c_void;
@@ -1555,19 +1586,61 @@ mod tests {
     }
 
     #[test]
-    fn test_cap_call_no_caps_fallback() {
-        // When no capabilities registered, CapCall should push null (not crash)
+    fn test_cap_call_no_caps_fails_closed() {
+        // With no capability at the index, CapCall stops the run with an
+        // error, like FastVM's InvalidCapability, instead of pushing null.
         let prog = make_prog(vec![
             (FastOp::PushInt, 7, 0),
             (FastOp::CapCall, 0, 1),
             (FastOp::Halt, 0, 0),
         ]);
+        assert!(matches!(
+            run_fastvm(&prog),
+            FastYield::Error(crush_vm::fastvm::FastError::InvalidCapability(0))
+        ));
         let result = run_jit(&prog);
-        // Should not crash — capability lookup will fail and push null
         assert!(
-            matches!(result, FastYield::Finished(Some(RuntimeValue::Null))),
-            "CapCall without caps should push null, got {:?}",
+            matches!(
+                &result,
+                FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                    if m.contains("Invalid capability index: 0")
+            ),
+            "CapCall without caps should fail closed, got {:?}",
             result
+        );
+    }
+
+    /// A capability whose call panics.
+    #[derive(Debug)]
+    struct PanicCap;
+    impl Capability for PanicCap {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        fn call(
+            &self,
+            _arena: &mut Arena,
+            _args: Vec<RuntimeValue>,
+            _hal: Arc<dyn Hal>,
+        ) -> anyhow::Result<RuntimeValue> {
+            panic!("injected capability panic");
+        }
+    }
+
+    #[test]
+    fn test_cap_call_panic_is_error_not_abort() {
+        // A panicking capability must come back as an error result; before
+        // the helper caught panics, this aborted the whole process.
+        let prog = make_prog(vec![
+            (FastOp::PushInt, 7, 0),
+            (FastOp::CapCall, 0, 1),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let result = run_jit_with_caps(&prog, vec![Arc::new(PanicCap)]);
+        assert!(
+            matches!(&result, FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                if m == "internal panic in a JIT runtime helper"),
+            "a panicking capability should give the internal-panic error, got {result:?}"
         );
     }
 
@@ -3076,14 +3149,12 @@ mod tests {
             // Stack manipulation
             FastOp::Rot,
             FastOp::Pick,
-            FastOp::Roll,
             // Math
             FastOp::MathSqrt,
             FastOp::MathAbs,
             FastOp::MathRound,
             FastOp::MathFloor,
             FastOp::MathCeil,
-            FastOp::MathPow,
             // Arena (runtime helpers)
             FastOp::MakeList,
             FastOp::MakeMap,
@@ -3155,6 +3226,10 @@ mod tests {
             FastOp::BitNot,
             FastOp::Shl,
             FastOp::Shr,
+            // No pow helper yet — falls back to FastVM, which computes powf
+            FastOp::MathPow,
+            // Roll moves a value (variable-length shift) — falls back to FastVM
+            FastOp::Roll,
             // Polyglot — falls back to FastVM, which yields the full request (CRUSH-133)
             FastOp::ExecLang,
             FastOp::CrossLangCall,
