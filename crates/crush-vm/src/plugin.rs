@@ -6,10 +6,18 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 
-/// Wraps a C-FFI function pointer as a Crush HostCap
+/// Keeps a plugin's shared library mapped for as long as an export pointer
+/// into it can be called.
+type LibraryKeepAlive = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
+/// Wraps a C-FFI function pointer as a Crush HostCap.
+///
+/// `_library` owns a reference to the library the pointer points into, so the
+/// pointer stays valid however the `LoadedPlugin` handle is used or dropped.
 struct FfiHostCap {
     name: String,
     func: CrushPluginFunc,
+    _library: LibraryKeepAlive,
 }
 
 impl HostCap for FfiHostCap {
@@ -28,7 +36,10 @@ impl HostCap for FfiHostCap {
             .map(|value| value_to_ffi(value, &mut owned_strings))
             .collect::<Result<_, _>>()?;
         let mut out_result = FfiValue::default();
-        let success = (self.func)(ffi_args.as_ptr(), ffi_args.len(), &mut out_result);
+        // SAFETY: `ffi_args` is a live buffer of `ffi_args.len()` values whose
+        // string pointers are kept alive by `owned_strings`; `out_result` is a
+        // valid write target; `_library` keeps the code mapped.
+        let success = unsafe { (self.func)(ffi_args.as_ptr(), ffi_args.len(), &mut out_result) };
 
         let result = ffi_to_value(out_result)?;
         if success {
@@ -107,9 +118,13 @@ fn ffi_to_value(ffi: FfiValue) -> Result<Value, String> {
     })
 }
 
-/// A loaded plugin that must stay alive for the FFI functions to remain valid.
+/// Handle to a loaded plugin library.
+///
+/// Registered capabilities hold their own reference to the library, so they
+/// remain callable after this handle is dropped; the library is unloaded when
+/// the last of them (and this handle) is gone.
 pub struct LoadedPlugin {
-    _library: Library,
+    _library: std::sync::Arc<Library>,
 }
 
 /// Global cache of loaded libraries for the FFI gateway capability.
@@ -258,7 +273,9 @@ fn load_plugin_filtered(
     host_caps: &mut HostCaps,
 ) -> Result<LoadedPlugin, String> {
     unsafe {
-        let library = Library::new(path).map_err(|e| format!("Failed to load plugin: {}", e))?;
+        let library = std::sync::Arc::new(
+            Library::new(path).map_err(|e| format!("Failed to load plugin: {}", e))?,
+        );
 
         let init_func: Symbol<unsafe extern "C" fn() -> *const CrushPlugin> = library
             .get(b"crush_plugin_init\0")
@@ -268,19 +285,21 @@ fn load_plugin_filtered(
         if plugin_ptr.is_null() {
             return Err("Plugin returned null".to_string());
         }
-        register_plugin_exports(plugin_ptr, allowlist, host_caps)?;
+        register_plugin_exports(plugin_ptr, allowlist, host_caps, library.clone())?;
 
         Ok(LoadedPlugin { _library: library })
     }
 }
 
-/// Validate and register exports from the plugin table. The native loader
-/// calls this while its library handle is live; a unit fixture can exercise
-/// the same filtered-registration and collision path without a second cdylib.
+/// Validate and register exports from the plugin table. Each registered
+/// capability holds a clone of `library` so the code outlives the loader's
+/// handle; a unit fixture can exercise the same filtered-registration and
+/// collision path by passing any keep-alive value.
 unsafe fn register_plugin_exports(
     plugin_ptr: *const CrushPlugin,
     allowlist: Option<&[&str]>,
     host_caps: &mut HostCaps,
+    library: LibraryKeepAlive,
 ) -> Result<(), String> {
     if plugin_ptr.is_null() {
         return Err("Plugin returned null".to_string());
@@ -329,7 +348,11 @@ unsafe fn register_plugin_exports(
         }
     }
     for (name, func) in selected {
-        host_caps.register(Box::new(FfiHostCap { name, func }));
+        host_caps.register(Box::new(FfiHostCap {
+            name,
+            func,
+            _library: library.clone(),
+        }));
     }
     Ok(())
 }
@@ -381,7 +404,7 @@ mod tests {
         ensure_export_does_not_conflict("rust.greet", &HostCaps::new()).unwrap();
     }
 
-    extern "C" fn unused_export(
+    unsafe extern "C" fn unused_export(
         _args: *const FfiValue,
         _arg_count: usize,
         _out_result: *mut FfiValue,
@@ -403,10 +426,45 @@ mod tests {
     #[test]
     fn filtered_loader_rejects_selected_builtin_collision() {
         let error = unsafe {
-            register_plugin_exports(&COLLIDING_PLUGIN, Some(&["io.print"]), &mut HostCaps::new())
+            register_plugin_exports(
+                &COLLIDING_PLUGIN,
+                Some(&["io.print"]),
+                &mut HostCaps::new(),
+                std::sync::Arc::new(()),
+            )
         }
         .unwrap_err();
 
         assert!(error.contains("conflicts with an existing Crush capability"));
+    }
+
+    /// The registered capability must stay callable after the `LoadedPlugin`
+    /// handle is dropped (the library is kept mapped by the capability).
+    #[test]
+    fn export_outlives_dropped_loaded_plugin() {
+        let plugin_so = env!("EXAMPLE_C_PLUGIN_SO");
+        if !std::path::Path::new(plugin_so).exists() {
+            eprintln!("skipping: example_c_plugin.so not built (gcc missing?)");
+            return;
+        }
+        // A private copy gives this test its own dlopen refcount, so the
+        // library really is unmapped when the last holder goes away.
+        let dir =
+            std::env::temp_dir().join(format!("crush-plugin-lifetime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("lifetime_plugin.so");
+        std::fs::copy(plugin_so, &copy).unwrap();
+
+        let mut host_caps = HostCaps::new();
+        let loaded =
+            super::load_plugin_exports(copy.to_str().unwrap(), &["math.add"], &mut host_caps)
+                .unwrap();
+        drop(loaded);
+
+        let cap = host_caps.get("math.add").expect("math.add registered");
+        let out = cap.call(vec![Value::Int(10), Value::Int(32)]).unwrap();
+        assert_eq!(out, Some(Value::Int(42)));
+        drop(host_caps);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
