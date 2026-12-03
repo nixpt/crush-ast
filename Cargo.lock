@@ -963,10 +963,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
- "serde",
- "wasm-bindgen",
  "windows-link",
 ]
 
@@ -1947,7 +1944,6 @@ dependencies = [
  "anyhow",
  "bincode",
  "casm",
- "chrono",
  "clap",
  "crush-buckets",
  "crush-diagnostics",
@@ -1957,6 +1953,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "hex",
+ "kaal",
  "rand 0.8.7",
  "serde",
  "serde_json",
@@ -3625,6 +3622,11 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "kaal"
+version = "0.1.0"
+source = "git+https://github.com/nixpt/kaal?rev=c63f7bd89cffe4e836099ebd503fc250ec60e69a#c63f7bd89cffe4e836099ebd503fc250ec60e69a"
 
 [[package]]
 name = "keyboard-types"

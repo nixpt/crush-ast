@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use chrono::Utc;
+use kaal::compat::Utc;
 use ed25519_dalek::{Signer, Verifier};
 use sha2::{Digest, Sha256};
 
@@ -263,5 +263,31 @@ mod tests {
         manifest.sign_with(&signing_key, "did:key:test123").unwrap();
         assert!(manifest.signature.is_some());
         assert!(manifest.verify_signature(&verifying_key).unwrap());
+    }
+
+    /// `tests/fixtures/ecap/pre-kaal.ecap` was written by the chrono-based
+    /// build (fixed signing seed `[7; 32]`). It must read back unchanged now
+    /// that the timestamps come from kaal.
+    #[test]
+    fn package_written_before_the_kaal_swap_reads_back_identically() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ecap/pre-kaal.ecap");
+        let bytes = std::fs::read(&path).unwrap();
+        let pkg = EcapPackage::read_from_file(&path).unwrap();
+        assert_eq!(pkg.manifest.name, "fixture-pkg");
+        assert_eq!(pkg.manifest.version, "1.2.3");
+        assert_eq!(pkg.sections.len(), 1);
+        assert!(pkg.sections[0].verify_hash());
+
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        assert!(pkg.manifest.verify_signature(&key.verifying_key()).unwrap());
+
+        // The stored strings are the same shape kaal writes: RFC 3339, UTC, nanoseconds.
+        let created = &pkg.manifest.metadata.created_at;
+        let signed = &pkg.manifest.signature.as_ref().unwrap().signed_at;
+        for t in [created, signed] {
+            let parsed: kaal::compat::DateTime<kaal::compat::Utc> = t.parse().unwrap();
+            assert_eq!(&parsed.to_rfc3339(), t, "kaal re-renders chrono's text exactly");
+        }
+        assert_eq!(bincode::serialize(&pkg).unwrap(), bytes);
     }
 }

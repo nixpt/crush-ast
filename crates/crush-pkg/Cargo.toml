@@ -35,7 +35,7 @@ sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
 bincode = "1.3"
-chrono = { version = "0.4", features = ["serde"] }
+kaal = { workspace = true }
 
 # Pinned-toolchain, sandboxed execution for script capsules (ScriptRunner) —
 # resolves node/python/bun/deno instead of shelling out to whatever happens
