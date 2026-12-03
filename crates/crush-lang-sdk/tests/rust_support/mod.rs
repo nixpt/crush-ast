@@ -66,13 +66,6 @@ const ALL_ENGINES: &[(&str, Expected)] = &[
         },
     ),
     (
-        "debug_unproven_integer",
-        Expected::Loud {
-            ticket: "CRUSH-xps-9",
-            diagnostic: "operand needs a proven Rust type",
-        },
-    ),
-    (
         "debug_closure",
         Expected::Loud {
             ticket: "CRUSH-xps-9",
@@ -269,20 +262,6 @@ const ALL_ENGINES: &[(&str, Expected)] = &[
         },
     ),
     (
-        "numeric_cast_overflow_producer",
-        Expected::Loud {
-            ticket: "CRUSH-xps-8",
-            diagnostic: "proven canonical integer",
-        },
-    ),
-    (
-        "numeric_cast_bad_argument",
-        Expected::Loud {
-            ticket: "CRUSH-xps-8",
-            diagnostic: "integer call argument needs a canonical value proof",
-        },
-    ),
-    (
         "numeric_cast_capture_write",
         Expected::Loud {
             ticket: "CRUSH-xps-8",
@@ -315,13 +294,6 @@ const ALL_ENGINES: &[(&str, Expected)] = &[
         Expected::Loud {
             ticket: "CRUSH-xps-8",
             diagnostic: "unsupported Rust float suffix `f32`",
-        },
-    ),
-    (
-        "audit_integer_overflow",
-        Expected::Silent {
-            ticket: "CRUSH-xps-8",
-            output: "260\n",
         },
     ),
     (
@@ -418,6 +390,13 @@ const C_ONLY: &[(&str, Expected)] = &[
         Expected::Loud {
             ticket: "CRUSH-xps-13",
             diagnostic: "C method input contains NUL",
+        },
+    ),
+    (
+        "debug_unproven_integer",
+        Expected::Loud {
+            ticket: "CRUSH-xps-9",
+            diagnostic: "shared Rust formatter bridge is required",
         },
     ),
     (
@@ -646,10 +625,7 @@ mod tests {
 
     #[test]
     fn fixed_loud_and_silent_entries_must_be_removed() {
-        for (name, expected) in [
-            ("audit_value_block", "42\n"),
-            ("audit_integer_overflow", "4\n"),
-        ] {
+        for (name, expected) in [("audit_value_block", "42\n")] {
             let error =
                 check(name, Engine::Vm, expected, Outcome::Output(expected.into())).unwrap_err();
             assert!(

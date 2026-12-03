@@ -226,6 +226,21 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
             _ => false,
         }
     }
+    // Narrow widths bring their arithmetic into the proof domain: the guest
+    // computes in i64, so a `u8` add would print its widened intermediate
+    // (260 where rustc -O prints 4) unless the operation wraps at its own
+    // width (CRUSH-xps-8). i32/u32 stay legacy: they dominate unannotated
+    // Rust code, and pulling every i32 hint into the strict domain would
+    // refuse proven programs for no pinned silent wrong.
+    fn narrow(v: &Value) -> bool {
+        match v {
+            Value::String(s) => s
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| matches!(w, "i8" | "i16" | "u8" | "u16")),
+            Value::Array(a) => a.iter().any(narrow),
+            _ => false,
+        }
+    }
     match value {
         Value::Object(o) => {
             if o.get("name").and_then(Value::as_str) == Some("__crush_rust_numeric_method__") {
@@ -234,9 +249,9 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
             if o.get("function").and_then(Value::as_str) == Some(CAST) {
                 *casts = true;
             }
-            if o.iter()
-                .any(|(k, v)| k.starts_with("rust_numeric_") && wide(v, k == "rust_numeric_suffix"))
-            {
+            if o.iter().any(|(k, v)| {
+                k.starts_with("rust_numeric_") && (wide(v, k == "rust_numeric_suffix") || narrow(v))
+            }) {
                 *casts = true;
             }
             if matches!(
@@ -359,6 +374,10 @@ struct Check<'a> {
     strict: bool,
     final_pass: bool,
     method_domain: bool,
+    /// A narrow binary arithmetic node awaiting its width wrap, set while
+    /// its fact is computed and consumed right after the node's walk: the
+    /// rewrite replaces the node once its operands have been visited.
+    pending_wrap: Option<(Integer, Meta)>,
 }
 
 impl<'a> Check<'a> {
@@ -380,6 +399,7 @@ impl<'a> Check<'a> {
             strict,
             final_pass: false,
             method_domain: false,
+            pending_wrap: None,
         }
     }
     fn bind(&mut self, name: &str, mut fact: Fact) -> Fact {
@@ -557,7 +577,7 @@ impl<'a> Check<'a> {
         }
     }
     fn expr(&mut self, e: &mut E, expected: Option<Integer>) -> anyhow::Result<Fact> {
-        Ok(match e {
+        let fact = match e {
             E::IntLiteral { value, meta } => {
                 let ty = meta
                     .get("rust_numeric_suffix")
@@ -667,10 +687,55 @@ impl<'a> Check<'a> {
                             ));
                         }
                     }
+                    // Narrow typed arithmetic normalizes at the operation
+                    // (CRUSH-xps-8 8c): the VM computes in guest i64, so a
+                    // `u8` add must wrap like `rustc -O` instead of printing
+                    // the widened intermediate. The wrap reuses the dynamic
+                    // cast intrinsic, which every engine already evaluates
+                    // exactly; the node is rewritten after its walk.
+                    let wrap = if matches!(operator.as_str(), "+" | "-" | "*")
+                        && !self.in_lambda
+                        && l.exact
+                        && r.exact
+                        && l.ty == r.ty
+                        && let Ty::Int(i) = &l.ty
+                        && !i.bounded()
+                        && i.bits < 64
+                        && let (Some((a, b)), Some((c, d))) = (l.range, r.range)
+                    {
+                        let (lo, hi) = match operator.as_str() {
+                            "+" => (a + c, b + d),
+                            "-" => (a - d, b - c),
+                            _ => {
+                                let products = [a * c, a * d, b * c, b * d];
+                                (
+                                    *products.iter().min().unwrap(),
+                                    *products.iter().max().unwrap(),
+                                )
+                            }
+                        };
+                        let (min, max) = i.bounds();
+                        let in_width = lo >= min && hi <= max;
+                        let fits_i64 = lo >= i64::MIN as i128 && hi <= i64::MAX as i128;
+                        if in_width {
+                            // binary() already proves this exact with the
+                            // tighter range; keep it unwrapped.
+                            None
+                        } else if fits_i64 {
+                            Some((*i, meta.clone()))
+                        } else {
+                            // The i64 intermediate itself could overflow
+                            // (unrestricted `u32 *`): refuse rather than
+                            // trust the runtime error to cover every input.
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let numeric_operands = numeric(&l) || numeric(&r);
                     let float_divisor =
                         matches!(right.as_ref(), E::FloatLiteral { value,.. } if *value != 0.0);
-                    let fact = if l.ty == Ty::F64
+                    let mut fact = if l.ty == Ty::F64
                         && r.ty == Ty::F64
                         && matches!(operator.as_str(), "/" | "%")
                         && float_divisor
@@ -683,6 +748,16 @@ impl<'a> Check<'a> {
                     } else {
                         binary(operator, l, r, ty)
                     };
+                    if let Some((i, wrap_meta)) = wrap {
+                        // The wrapped result is canonical for its width by
+                        // construction, whatever the pre-wrap range was.
+                        self.pending_wrap = Some((i, wrap_meta));
+                        fact = Fact {
+                            ty: Ty::Int(i),
+                            range: Some(i.bounds()),
+                            exact: true,
+                        };
+                    }
                     if self.method_domain && self.final_pass && numeric_operands && !fact.exact {
                         return Err(crate::methods::error(
                             meta,
@@ -693,6 +768,18 @@ impl<'a> Check<'a> {
                         return Err(error(
                             meta,
                             "bounded unsigned arithmetic needs a proven canonical integer result",
+                        ));
+                    }
+                    if self.strict
+                        && !fact.exact
+                        && matches!(operator.as_str(), "+" | "-" | "*")
+                        && let Ty::Int(i) = &fact.ty
+                        && !i.bounded()
+                        && i.bits < 64
+                    {
+                        return Err(error(
+                            meta,
+                            "narrow integer arithmetic needs proven canonical operands for its exact width wrap; written bindings and mixed widths are unsupported",
                         ));
                     }
                     fact
@@ -1174,7 +1261,39 @@ impl<'a> Check<'a> {
                 Fact::unknown(Ty::Unknown)
             }
             _ => anyhow::bail!("unsupported Rust numeric expression proof (CRUSH-xps-8)"),
-        })
+        };
+        if let Some((i, wrap_meta)) = self.pending_wrap.take() {
+            // Wrap the visited node: `a op b` becomes
+            // `__crush_rust_int_cast__(a op b, width, signed)` — the same
+            // expansion a source `as` cast lowers to, so every engine
+            // normalizes it identically. `rust_numeric_suffix` keeps the
+            // width visible to `peek` and to the cast proof.
+            let inner = std::mem::replace(
+                e,
+                E::BoolLiteral {
+                    value: false,
+                    meta: Meta::new(),
+                },
+            );
+            let mut meta = wrap_meta;
+            meta.insert("rust_numeric_suffix".into(), json!(i.name));
+            *e = E::Call {
+                function: CAST.to_string(),
+                args: vec![
+                    inner,
+                    E::IntLiteral {
+                        value: i.bits.into(),
+                        meta: Meta::new(),
+                    },
+                    E::BoolLiteral {
+                        value: i.signed,
+                        meta: Meta::new(),
+                    },
+                ],
+                meta,
+            };
+        }
+        Ok(fact)
     }
 }
 

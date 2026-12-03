@@ -20,7 +20,9 @@ fn literal_debug_retains_rust_types_and_owned_format_result() {
 fn unproven_debug_and_effectful_placeholder_reuse_fail_before_execution() {
     for source in [
         include_str!("rustc_corpus/debug_mutated.rs"),
-        include_str!("rustc_corpus/debug_unproven_integer.rs"),
+        // debug_unproven_integer is exact since xps-8's width wrap proves its
+        // operand: the corpus audit pins it exact on the VM and Rust AOT,
+        // and C_ONLY pins the C backend's formatter-bridge refusal.
         include_str!("rustc_corpus/debug_closure.rs"),
         include_str!("rustc_corpus/format_repeated_effect.rs"),
         include_str!("rustc_corpus/format_reordered_effect.rs"),
