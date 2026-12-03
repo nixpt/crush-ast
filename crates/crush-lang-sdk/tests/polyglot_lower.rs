@@ -385,10 +385,11 @@ fn node_corpus_as_javascript_blocks_is_exact_or_loud() {
     );
 }
 
-/// Exact node-corpus programs as `@javascript` blocks when this was written:
-/// the 81 the boa lowering runs exactly, less 5 whose source the Crush lexer
-/// can't capture as a block body (a `'` in a comment, an empty `''`).
-const MIN_EXACT_JS: usize = 76;
+/// Exact node-corpus programs as `@javascript` blocks: every program the boa
+/// lowering runs exactly. The Crush lexer captures comment quotes correctly
+/// (crush-ast#616 — five programs used to be false-loud here, dying with
+/// `Unterminated string` on a `'` inside a comment before the lowering ran).
+const MIN_EXACT_JS: usize = 87;
 
 /// Run a lowered script on both VMs (stdlib registered, as the JS corpus's
 /// own harness does) and require them to agree.

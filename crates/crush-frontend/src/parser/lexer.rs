@@ -308,6 +308,53 @@ pub struct Lexer {
     after_dot: bool,
 }
 
+/// How comments start in a polyglot block's language, for the body scan.
+///
+/// The body scan tracks string literals so braces inside them don't
+/// unbalance the brace count. It must not track a quote that opens no
+/// string at all: a `'` inside a comment used to open a bogus string
+/// span that swallowed code until the next quote, corrupting the brace
+/// count or running to EOF — five node-corpus programs were false-loud
+/// as `@javascript` blocks because of it (crush-ast#616). Comment
+/// starts are keyed by the block's `@<lang>`; a language this table
+/// doesn't know keeps the quote-only scan.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentStyle {
+    /// `//` to end of line and `/* … */` (JS/TS, Rust, C, Go, Zig, Dart, Java).
+    Slash,
+    /// `#` to end of line, anywhere outside a string (Python).
+    Hash,
+    /// `#` to end of line where a comment can start a word (Bash/Zsh:
+    /// `echo a#b` is one word, `echo a #b` comments out `#b`).
+    HashAtWordStart,
+    /// No comment syntax known to this table — quotes are tracked
+    /// everywhere, as before.
+    None,
+}
+
+fn comment_style(lang: &str) -> CommentStyle {
+    match lang {
+        "javascript" | "js" | "typescript" | "ts" | "jsx" | "tsx" | "rust" | "rs" | "c" | "cpp"
+        | "cxx" | "go" | "zig" | "dart" | "java" => CommentStyle::Slash,
+        "python" | "py" => CommentStyle::Hash,
+        "bash" | "sh" | "zsh" | "shell" => CommentStyle::HashAtWordStart,
+        _ => CommentStyle::None,
+    }
+}
+
+/// `#` starts a Bash/Zsh comment only where a word could start: at the
+/// body's opening brace, after whitespace, or after a word separator.
+/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count).
+fn hash_starts_a_word(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(c) => matches!(
+            c,
+            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}' | '<' | '>'
+        ),
+    }
+}
+
 impl Lexer {
     pub fn new(input: &str) -> Self {
         Self {
@@ -779,7 +826,9 @@ impl Lexer {
     /// `{`, the body up to the matching closing `}` is consumed as a single
     /// `LangBody` token. String literals inside the body (single/double/
     /// backtick quotes, plus Python triple quotes) are tracked so braces
-    /// inside strings don't unbalance the count.
+    /// inside strings don't unbalance the count — and so are the language's
+    /// comments, since a quote in a comment opens no string (see
+    /// `comment_style`).
     fn maybe_consume_polyglot_body(
         &mut self,
         id: String,
@@ -906,7 +955,7 @@ impl Lexer {
             col: self.col,
         };
         self.advance(); // consume opening '{'
-        let body = self.read_lang_body(brace_loc)?;
+        let body = self.read_lang_body(brace_loc, &id)?;
         self.pending = Some(Token::LangBody(body, brace_loc, deps, outputs));
         Ok(Token::AtIdent(id, at_location))
     }
@@ -1093,9 +1142,13 @@ impl Lexer {
     /// Read the raw body of a polyglot block starting at depth 1 (caller
     /// has already consumed the opening `{`). Returns the body text with
     /// the closing `}` consumed but not included.
-    fn read_lang_body(&mut self, start: SourceLocation) -> Result<String, ParseError> {
+    fn read_lang_body(&mut self, start: SourceLocation, lang: &str) -> Result<String, ParseError> {
+        let comments = comment_style(lang);
         let mut body = String::new();
         let mut depth: usize = 1;
+        // The last character scanned outside a string or comment, for the
+        // word-start check `CommentStyle::HashAtWordStart` needs.
+        let mut prev: Option<char> = None;
 
         while let Some(ch) = self.peek() {
             match ch {
@@ -1103,6 +1156,7 @@ impl Lexer {
                     depth += 1;
                     body.push(ch);
                     self.advance();
+                    prev = Some(ch);
                 }
                 '}' => {
                     depth -= 1;
@@ -1112,6 +1166,7 @@ impl Lexer {
                     }
                     body.push(ch);
                     self.advance();
+                    prev = Some(ch);
                 }
                 '"' | '\'' => {
                     let quote = ch;
@@ -1120,13 +1175,30 @@ impl Lexer {
                     } else {
                         self.consume_quoted(&mut body, quote)?;
                     }
+                    prev = Some(quote);
                 }
                 '`' => {
                     self.consume_quoted(&mut body, '`')?;
+                    prev = Some('`');
+                }
+                '/' if comments == CommentStyle::Slash && self.peek_ahead(1) == Some('/') => {
+                    self.consume_line_comment(&mut body);
+                    prev = None;
+                }
+                '/' if comments == CommentStyle::Slash && self.peek_ahead(1) == Some('*') => {
+                    self.consume_block_comment(&mut body)?;
+                    prev = None;
+                }
+                '#' if comments == CommentStyle::Hash
+                    || (comments == CommentStyle::HashAtWordStart && hash_starts_a_word(prev)) =>
+                {
+                    self.consume_line_comment(&mut body);
+                    prev = None;
                 }
                 _ => {
                     body.push(ch);
                     self.advance();
+                    prev = Some(ch);
                 }
             }
         }
@@ -1186,6 +1258,44 @@ impl Lexer {
         Err(ParseError::UnterminatedString {
             line: start_line,
             col: start_col,
+        })
+    }
+
+    /// Consume a line comment (`// …` or `# …`) verbatim, up to but not
+    /// including the newline — the main scan pushes that itself.
+    fn consume_line_comment(&mut self, body: &mut String) {
+        while let Some(ch) = self.peek() {
+            if ch == '\n' {
+                break;
+            }
+            body.push(ch);
+            self.advance();
+        }
+    }
+
+    /// Consume a `/* … */` block comment verbatim, delimiters included.
+    fn consume_block_comment(&mut self, body: &mut String) -> Result<(), ParseError> {
+        let open_line = self.line;
+        let open_col = self.col;
+        for _ in 0..2 {
+            if let Some(ch) = self.peek() {
+                body.push(ch);
+                self.advance();
+            }
+        }
+        while let Some(ch) = self.peek() {
+            body.push(ch);
+            self.advance();
+            if ch == '*' && self.peek() == Some('/') {
+                body.push('/');
+                self.advance();
+                return Ok(());
+            }
+        }
+        Err(ParseError::UnexpectedToken {
+            line: open_line,
+            col: open_col,
+            msg: "unterminated block comment (no `*/` before the end of the block)".to_string(),
         })
     }
 
@@ -2027,6 +2137,118 @@ mod tests {
                 lexer.next_token().is_err(),
                 "expected error for invalid escape {bad}"
             );
+        }
+    }
+
+    /// crush-ast#616: a `'` inside a JS comment must not open a string span.
+    /// It used to swallow code until the next quote, and the capture failed
+    /// with `Unterminated string` (or cut the body at the wrong `}`) — five
+    /// node-corpus programs were false-loud as `@javascript` blocks.
+    #[test]
+    fn test_lex_lang_body_ignores_quotes_in_line_comments() {
+        // The apostrophe in the comment pairs with `'kept'`'s opening quote;
+        // every later quote then pairs shifted, and the final span ran to EOF.
+        let mut lexer = Lexer::new(
+            r#"@javascript {
+// doesn't overwrite an outer `e`.
+let e = 'kept';
+console.log(e);
+}"#,
+        );
+        lexer.next_token().unwrap(); // @javascript
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => assert_eq!(
+                body,
+                "\n// doesn't overwrite an outer `e`.\nlet e = 'kept';\nconsole.log(e);\n"
+            ),
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+    }
+
+    /// Braces inside comments and strings never count, in combination: the
+    /// block comment's `{` and `'`, and the `}` inside the string, are all
+    /// inert — the block closes at the real closing brace.
+    #[test]
+    fn test_lex_lang_body_block_comment_and_string_braces() {
+        let mut lexer = Lexer::new(
+            r#"@javascript {
+/* don't { count */
+let o = { a: '}' };
+}"#,
+        );
+        lexer.next_token().unwrap(); // @javascript
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\n/* don't { count */\nlet o = { a: '}' };\n")
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+    }
+
+    /// A `/*` with no `*/` is a syntax error in every Slash-style language;
+    /// refuse it at the `/*` instead of capturing a broken body. The error
+    /// surfaces on the first `next_token()`: the `@javascript` token is
+    /// produced only after the body has been read ahead.
+    #[test]
+    fn test_lex_lang_body_unterminated_block_comment_is_an_error() {
+        let mut lexer = Lexer::new("@javascript {\n/* no end\nlet x = 1;\n}");
+        match lexer.next_token() {
+            Err(ParseError::UnexpectedToken { line, col, msg }) => {
+                assert_eq!((line, col), (2, 1));
+                assert!(msg.contains("unterminated block comment"), "{msg}");
+            }
+            other => panic!("expected an unterminated-comment error, got {other:?}"),
+        }
+    }
+
+    /// Python: a quote in a `#` comment (trailing or whole-line) opens no
+    /// string span; the `{` in the comment doesn't count either.
+    #[test]
+    fn test_lex_lang_body_python_hash_comment_with_quote() {
+        let mut lexer = Lexer::new(
+            r#"@python {
+x = 1  # don't { panic
+print(x)
+}"#,
+        );
+        lexer.next_token().unwrap(); // @python
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\nx = 1  # don't { panic\nprint(x)\n");
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+    }
+
+    /// Bash/Zsh: `#` comments only where a word can start. A comment
+    /// apostrophe opens no span — but `$#` is not a comment, so a quote
+    /// after it still opens one and its braces stay inert.
+    #[test]
+    fn test_lex_lang_body_bash_hash_comments_only_at_word_start() {
+        let mut lexer = Lexer::new(
+            r#"@bash {
+# don't { panic
+echo done
+}"#,
+        );
+        lexer.next_token().unwrap(); // @bash
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\n# don't { panic\necho done\n");
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+        let mut lexer = Lexer::new(
+            r#"@bash {
+echo $# 'a{b}'
+}"#,
+        );
+        lexer.next_token().unwrap(); // @bash
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\necho $# 'a{b}'\n");
+            }
+            other => panic!("expected LangBody, got {other:?}"),
         }
     }
 }
