@@ -10,7 +10,7 @@ use cranelift_codegen::ir::{
     self, AbiParam, BlockArg, InstBuilder, MemFlagsData, Signature, types,
 };
 use cranelift_codegen::isa::{self, CallConv};
-use cranelift_codegen::settings;
+use cranelift_codegen::settings::{self, Configurable};
 use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_native;
@@ -101,7 +101,9 @@ pub struct JitCompiler {
 
 impl JitCompiler {
     pub fn new() -> anyhow::Result<Self> {
-        let flags = settings::Flags::new(settings::builder());
+        let mut flag_builder = settings::builder();
+        let _ = flag_builder.set("opt_level", "speed");
+        let flags = settings::Flags::new(flag_builder);
         let b = cranelift_native::builder().map_err(|e| anyhow::anyhow!("{}", e))?;
         let isa = b.finish(flags).map_err(|e| anyhow::anyhow!("{:?}", e))?;
         Ok(Self { isa })
@@ -1105,17 +1107,7 @@ fn emit_one(
             poke(b, ctx, 0, bv);
         }
 
-        Add => {
-            // Route to OP_ADD_STR which handles string concat, int add,
-            // and float promotion. Pop operands from CLIF and runtime,
-            // push them back so the helper can pop them again (the CLIF
-            // push restores the stack position for the helper).
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_ADD_STR, 0, _ptr_ty, helper_sig);
-        }
+        Add => emit_add_fast(b, ctx, _ptr_ty, helper_sig),
         Sub => arith(b, ctx, true, false, _ptr_ty, helper_sig),
         Mul => arith(b, ctx, false, true, _ptr_ty, helper_sig),
         Div => arith(b, ctx, false, false, _ptr_ty, helper_sig),
@@ -1256,57 +1248,63 @@ fn emit_one(
             b.seal_block(merge_bb);
         }
 
-        // EQ/NE delegate to the OP_CMP_EQUAL runtime helper, which uses the
-        // canonical structural equality shared with FastVM (CRUSH-215):
-        // strings, arrays and maps compare by value, and `!=` is the exact
-        // negation of `==` for every kind. Selector: 0 = EQ, 1 = NE.
-        Eq => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_EQUAL, 0, _ptr_ty, helper_sig);
-        }
-        Ne => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_EQUAL, 1, _ptr_ty, helper_sig);
-        }
-        // Ordered comparison (LT/LE/GT/GE): pop both operands from
-        // the CLIF shadow stack, push them back (so the shadow stack
-        // stays synced with the runtime stack), then dispatch to the
-        // OP_CMP_ORDERED runtime helper which pops two values and
-        // pushes a bool/null.  Selector values: 0=LT, 1=LE, 2=GT, 3=GE.
-        Lt => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 0, _ptr_ty, helper_sig);
-        }
-        Le => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 1, _ptr_ty, helper_sig);
-        }
-        Gt => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 2, _ptr_ty, helper_sig);
-        }
-        Ge => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 3, _ptr_ty, helper_sig);
-        }
+        // EQ/NE: inline fast path when both operands are TAG_INT (identical
+        // 64-bit NaN-box representation iff equal); all other types delegate
+        // to OP_CMP_EQUAL for canonical structural equality (CRUSH-215).
+        Eq => emit_cmp_int_fast(b, ctx, IntCC::Equal, true, OP_CMP_EQUAL, 0, _ptr_ty, helper_sig),
+        Ne => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::NotEqual,
+            true,
+            OP_CMP_EQUAL,
+            1,
+            _ptr_ty,
+            helper_sig,
+        ),
+        // Ordered comparison (LT/LE/GT/GE): inline fast path when both
+        // operands are TAG_INT; floats/strings/errors delegate to
+        // OP_CMP_ORDERED (0=LT, 1=LE, 2=GT, 3=GE).
+        Lt => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedLessThan,
+            false,
+            OP_CMP_ORDERED,
+            0,
+            _ptr_ty,
+            helper_sig,
+        ),
+        Le => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedLessThanOrEqual,
+            false,
+            OP_CMP_ORDERED,
+            1,
+            _ptr_ty,
+            helper_sig,
+        ),
+        Gt => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedGreaterThan,
+            false,
+            OP_CMP_ORDERED,
+            2,
+            _ptr_ty,
+            helper_sig,
+        ),
+        Ge => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedGreaterThanOrEqual,
+            false,
+            OP_CMP_ORDERED,
+            3,
+            _ptr_ty,
+            helper_sig,
+        ),
 
         And => {
             let bv = pop(b, ctx);
@@ -1947,9 +1945,113 @@ fn math_apply_f64(b: &mut FunctionBuilder, v: ir::Value, op: &MathOp) -> ir::Val
     }
 }
 
-// ── Comparison dispatch ────────────────────────────────────────────────────
-//
-// EQ/NE are lowered to the OP_CMP_EQUAL runtime helper (see the `Eq`/`Ne`
-// arms above), which calls the canonical structural equality shared with
-// FastVM. Ordered comparisons (LT/LE/GT/GE) use OP_CMP_ORDERED. There is no
-// inline comparison lowering any more (CRUSH-215).
+// ── Inline int-int fast paths for Add and Comparisons ──────────────────────
+
+/// Inline `int + int` fast path with 48-bit overflow check; falls back to
+/// `OP_ADD_STR` for floats, strings, arrays, or type errors.
+fn emit_add_fast(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    ptr_ty: types::Type,
+    helper_sig: ir::SigRef,
+) {
+    let bv = pop(b, ctx);
+    let a = pop(b, ctx);
+    let ia = is_int(b, a);
+    let ib = is_int(b, bv);
+    let both_int = band(b, ia, ib);
+
+    let int_bb = b.create_block();
+    let slow_bb = b.create_block();
+    let merge_bb = b.create_block();
+    b.ins()
+        .brif(both_int, int_bb, &[] as &[BlockArg], slow_bb, &[] as &[BlockArg]);
+
+    // Fast path: 48-bit signed integer addition with overflow check.
+    b.switch_to_block(int_bb);
+    let av = eint(b, a);
+    let bvv = eint(b, bv);
+    let ri = iadd(b, av, bvv);
+    let shifted = ishl_imm(b, ri, 16);
+    let low48 = sshr_imm(b, shifted, 16);
+    let of_cond = icmp(b, IntCC::NotEqual, ri, low48);
+    let ok_bb = b.create_block();
+    let err_bb = b.create_block();
+    b.ins()
+        .brif(of_cond, err_bb, &[] as &[BlockArg], ok_bb, &[] as &[BlockArg]);
+
+    b.switch_to_block(ok_bb);
+    let rti = tint(b, ri);
+    push(b, ctx, rti);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(ok_bb);
+
+    b.switch_to_block(err_bb);
+    serr_arith_overflow(b, ctx);
+    let nv = iconst(b, TAG_NULL);
+    push(b, ctx, nv);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(err_bb);
+    b.seal_block(int_bb);
+
+    // Slow path: float/string/array/error via OP_ADD_STR.
+    b.switch_to_block(slow_bb);
+    push(b, ctx, a);
+    push(b, ctx, bv);
+    emit_helper_call(b, ctx, OP_ADD_STR, 0, ptr_ty, helper_sig);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(slow_bb);
+
+    b.switch_to_block(merge_bb);
+    b.seal_block(merge_bb);
+}
+
+/// Inline `int <cmp> int` fast path; falls back to `helper_op` (`OP_CMP_EQUAL`
+/// or `OP_CMP_ORDERED`) for floats, strings, refs, mixed numeric, or errors.
+#[allow(clippy::too_many_arguments)]
+fn emit_cmp_int_fast(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    cc: IntCC,
+    raw_tag_eq: bool,
+    helper_op: i64,
+    selector: i64,
+    ptr_ty: types::Type,
+    helper_sig: ir::SigRef,
+) {
+    let bv = pop(b, ctx);
+    let a = pop(b, ctx);
+    let ia = is_int(b, a);
+    let ib = is_int(b, bv);
+    let both_int = band(b, ia, ib);
+
+    let int_bb = b.create_block();
+    let slow_bb = b.create_block();
+    let merge_bb = b.create_block();
+    b.ins()
+        .brif(both_int, int_bb, &[] as &[BlockArg], slow_bb, &[] as &[BlockArg]);
+
+    b.switch_to_block(int_bb);
+    let cond = if raw_tag_eq {
+        // Two TAG_INT values have identical 64-bit representations iff equal.
+        icmp(b, cc, a, bv)
+    } else {
+        let av = eint(b, a);
+        let bvv = eint(b, bv);
+        icmp(b, cc, av, bvv)
+    };
+    let res = tbool(b, cond);
+    push(b, ctx, res);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(int_bb);
+
+    b.switch_to_block(slow_bb);
+    push(b, ctx, a);
+    push(b, ctx, bv);
+    emit_helper_call(b, ctx, helper_op, selector, ptr_ty, helper_sig);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(slow_bb);
+
+    b.switch_to_block(merge_bb);
+    b.seal_block(merge_bb);
+}

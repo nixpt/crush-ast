@@ -3486,4 +3486,93 @@ mod tests {
             "simple supported program should match FastVM"
         );
     }
+
+    #[test]
+    fn inline_int_add_48bit_overflow_errors() {
+        // INT48_MAX = (1 << 47) - 1; adding 1 must set ERR_ARITH_OVERFLOW, not wrap.
+        let int48_max: i64 = (1i64 << 47) - 1;
+        let prog = make_prog(vec![
+            (FastOp::PushInt, int48_max as u64, 0),
+            (FastOp::PushInt, 1, 0),
+            (FastOp::Add, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let engine = JitEngine::new().unwrap();
+        let res = engine.run(&prog).unwrap();
+        assert!(
+            matches!(res, FastYield::Error(_)),
+            "48-bit int add overflow must error, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn inline_int_comparisons_handle_negative_and_boundary_values() {
+        let int48_min: i64 = -(1i64 << 47);
+        let int48_max: i64 = (1i64 << 47) - 1;
+        let cases: Vec<(i64, i64, FastOp, bool)> = vec![
+            (-5, 3, FastOp::Lt, true),
+            (3, -5, FastOp::Lt, false),
+            (-5, -5, FastOp::Le, true),
+            (-5, -5, FastOp::Ge, true),
+            (-5, -5, FastOp::Eq, true),
+            (-5, -5, FastOp::Ne, false),
+            (int48_min, int48_max, FastOp::Lt, true),
+            (int48_max, int48_min, FastOp::Gt, true),
+            (int48_min, int48_max, FastOp::Eq, false),
+            (int48_min, int48_max, FastOp::Ne, true),
+        ];
+        for (a, b, op, want) in cases {
+            let prog = make_prog(vec![
+                (FastOp::PushInt, a as u64, 0),
+                (FastOp::PushInt, b as u64, 0),
+                (op, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]);
+            assert_eq!(
+                run_jit(&prog),
+                FastYield::Finished(Some(RuntimeValue::Bool(want))),
+                "mismatch for {a} {op:?} {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn op_index_ascii_and_unicode_strings() {
+        let mut prog = make_prog(vec![
+            (FastOp::PushStr, 0, 0),
+            (FastOp::PushInt, (-1i64) as u64, 0),
+            (FastOp::Index, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        prog.symbols.strings.push("abcdef".to_string());
+        let engine = JitEngine::new().unwrap();
+        let mut arena = Arena::new();
+        let mut ctx = crate::runtime::JitContext::new();
+        let out = engine.run_with_ctx(&prog, &mut ctx, &mut arena).unwrap();
+        let FastYield::Finished(Some(RuntimeValue::Ref(r))) = out else {
+            panic!("expected string ref, got {out:?}");
+        };
+        assert_eq!(
+            arena.get(r),
+            Some(&crush_vm::memory::Object::Str("f".to_string()))
+        );
+
+        let mut uprog = make_prog(vec![
+            (FastOp::PushStr, 0, 0),
+            (FastOp::PushInt, 1, 0),
+            (FastOp::Index, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        uprog.symbols.strings.push("αβγ".to_string());
+        let mut uarena = Arena::new();
+        let mut uctx = crate::runtime::JitContext::new();
+        let uout = engine.run_with_ctx(&uprog, &mut uctx, &mut uarena).unwrap();
+        let FastYield::Finished(Some(RuntimeValue::Ref(ur))) = uout else {
+            panic!("expected unicode string ref, got {uout:?}");
+        };
+        assert_eq!(
+            uarena.get(ur),
+            Some(&crush_vm::memory::Object::Str("β".to_string()))
+        );
+    }
 }

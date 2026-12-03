@@ -358,43 +358,54 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
         OP_INDEX => {
             let key = ctx.pop().unwrap_or(JitValue::null());
             let container = ctx.pop().unwrap_or(JitValue::null());
-            let arena = match arena_ref(ctx.arena) {
-                Some(a) => a,
-                None => {
-                    ctx.push(JitValue::null());
-                    return;
-                }
-            };
-            let result = match container.to_ref() {
-                Some(ref_idx) => match arena.get(ref_idx) {
-                    Some(Object::Array(items)) => match key.to_int() {
-                        Some(idx) => wrap_index(idx, items.len())
-                            .and_then(|i| items.get(i))
+            let mut indexed_char: Option<char> = None;
+            let result = {
+                let arena = match arena_ref(ctx.arena) {
+                    Some(a) => a,
+                    None => {
+                        ctx.push(JitValue::null());
+                        return;
+                    }
+                };
+                match container.to_ref() {
+                    Some(ref_idx) => match arena.get(ref_idx) {
+                        Some(Object::Array(items)) => match key.to_int() {
+                            Some(idx) => wrap_index(idx, items.len())
+                                .and_then(|i| items.get(i))
+                                .map(rtv_to_jit)
+                                .unwrap_or(JitValue::null()),
+                            None => JitValue::null(),
+                        },
+                        Some(Object::Map(map)) => jit_val_to_string(key, arena)
+                            .and_then(|s| map.get(&s))
                             .map(rtv_to_jit)
                             .unwrap_or(JitValue::null()),
-                        None => JitValue::null(),
-                    },
-                    Some(Object::Map(map)) => jit_val_to_string(key, arena)
-                        .and_then(|s| map.get(&s))
-                        .map(rtv_to_jit)
-                        .unwrap_or(JitValue::null()),
-                    Some(Object::Str(s)) => match key.to_int() {
-                        Some(idx) => wrap_index(idx, s.chars().count())
-                            .and_then(|i| s.chars().nth(i))
-                            .map(|c| {
-                                if let Some(a) = arena_mut(ctx.arena) {
-                                    let cp = a.alloc(Object::Str(c.to_string()));
-                                    JitValue::from_ref(cp)
+                        Some(Object::Str(s)) => {
+                            if let Some(idx) = key.to_int() {
+                                indexed_char = if s.is_ascii() {
+                                    wrap_index(idx, s.len()).map(|i| s.as_bytes()[i] as char)
                                 } else {
-                                    JitValue::null()
-                                }
-                            })
-                            .unwrap_or(JitValue::null()),
-                        None => JitValue::null(),
+                                    wrap_index(idx, s.chars().count())
+                                        .and_then(|i| s.chars().nth(i))
+                                };
+                            }
+                            JitValue::null()
+                        }
+                        _ => JitValue::null(),
                     },
-                    _ => JitValue::null(),
-                },
-                None => JitValue::null(),
+                    None => JitValue::null(),
+                }
+            };
+            let result = if let Some(c) = indexed_char {
+                // Shared borrow of `ctx.arena` has ended; safe to take `&mut Arena`.
+                if let Some(a) = arena_mut(ctx.arena) {
+                    let cp = a.alloc(Object::Str(c.to_string()));
+                    JitValue::from_ref(cp)
+                } else {
+                    JitValue::null()
+                }
+            } else {
+                result
             };
             ctx.push(result);
         }
