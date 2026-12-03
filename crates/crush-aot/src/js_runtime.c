@@ -341,7 +341,7 @@ static void _js_group(_JsList* o, CrushArray* arr) {
             max_line[i] = line + 2;
         }
         bool numbers = true;
-        for (int i = 0; i < o->n; i++) if (arr->data[i].tag != TAG_INT && arr->data[i].tag != TAG_FLOAT) { numbers = false; break; }
+        if (!arr->is_int) { for (int i = 0; i < o->n; i++) if (arr->data[i].tag != TAG_INT && arr->data[i].tag != TAG_FLOAT) { numbers = false; break; } }
         _JsList tmp = {0};
         for (int i = 0; i < output_length; i += cols) {
             int max = i + cols < output_length ? i + cols : output_length;
@@ -441,7 +441,7 @@ static char* _js_fmt_value(Value v, size_t recurse) {
         int shown = a->len < 100 ? a->len : 100;
         for (int i = 0; i < shown; i++) {
             _js_indent += 2;
-            char* s = _js_fmt_value(a->data[i], recurse);
+            char* s = _js_fmt_value(_array_get(a, i), recurse);
             _js_indent -= 2;
             _jl_push(&out, s);
         }
