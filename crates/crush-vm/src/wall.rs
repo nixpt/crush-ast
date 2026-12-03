@@ -181,4 +181,66 @@ mod tests {
     fn instant_after_u64_max_does_not_panic() {
         let _ = instant_after(u64::MAX);
     }
+
+    #[test]
+    fn scheduler_and_portable_vm_cap_dispatch_reject_expired_wall_deadline() {
+        struct PanicCap(&'static str);
+        impl crate::host::HostCap for PanicCap {
+            fn spec(&self) -> crate::host::HostCapSpec {
+                crate::host::HostCapSpec {
+                    name: self.0.to_string(),
+                    argc: Some(0),
+                    returns: false,
+                }
+            }
+            fn call(
+                &self,
+                _args: Vec<crate::vm::Value>,
+            ) -> Result<Option<crate::vm::Value>, String> {
+                panic!("cap {} must not be invoked after wall-clock expiry", self.0);
+            }
+            fn call_with_deadline(
+                &self,
+                _args: Vec<crate::vm::Value>,
+                _budget_ms: u64,
+            ) -> Result<Option<crate::vm::Value>, crate::host::HostCapError> {
+                panic!("cap {} must not be invoked after wall-clock expiry", self.0);
+            }
+        }
+
+        let mut prog = crate::assembler::assemble("CAP_CALL \"test.boom\" 0\nHALT\n", None, None)
+            .expect("assemble");
+        prog.manifest.permissions.push("test.boom".to_string());
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(5))
+            .unwrap_or_else(Instant::now);
+        let _guard = enter(past, 42);
+
+        // 1. Scheduler dispatch site
+        let mut sched_caps = crate::host::HostCaps::new();
+        sched_caps.register(Box::new(PanicCap("test.boom")));
+        let sched_err = crate::scheduler::run_scheduled(
+            &prog,
+            &crate::vm::Quotas::default(),
+            Some(&sched_caps),
+        )
+        .expect_err("scheduler must fail closed on expired wall deadline");
+        assert!(
+            matches!(sched_err, VmError::WallTimeQuota(42)),
+            "expected WallTimeQuota(42), got {sched_err:?}"
+        );
+
+        // 2. PortableVm dispatch site
+        let mut pvm_caps = crate::host::HostCaps::new();
+        pvm_caps.register(Box::new(PanicCap("test.boom")));
+        let mut pvm = crate::portable_vm::PortableVm::new(prog);
+        pvm.set_host_caps(pvm_caps);
+        let pvm_err = pvm
+            .run()
+            .expect_err("PortableVm must fail closed on expired wall deadline");
+        assert!(
+            matches!(pvm_err, VmError::WallTimeQuota(42)),
+            "expected WallTimeQuota(42), got {pvm_err:?}"
+        );
+    }
 }
