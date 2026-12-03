@@ -10,7 +10,7 @@
 //! Crush source and inject the six `codebase.*` host caps.  Or use
 //! [`Runtime::with_codebase_files`] to read Crush source files from disk.
 
-use chrono::{NaiveDate, Utc};
+use kaal::compat::{NaiveDate, Utc};
 use crush_frontend::parse_source;
 use crush_index::{CrushIndex, DejavueEvent};
 use crush_vm::{HostCaps, Program, Quotas, VmError, VmResult, assemble, run_with_caps};
@@ -195,7 +195,7 @@ impl Runtime {
     /// **Wall-clock-independent variant of [`Self::with_codebase`]** — the
     /// staleness predicates on `codebase.temporaries()` /
     /// `codebase.stale_temporaries()` will evaluate against the anchored
-    /// date you pass, not against `chrono::Utc::now()` at runtime
+    /// date you pass, not against `kaal::compat::Utc::now()` at runtime
     /// construction. Use this in:
     ///
     /// - **Production hosts that want reproducible first-boot checks** —
@@ -215,7 +215,7 @@ impl Runtime {
     ///
     /// # Example
     /// ```rust,no_run
-    /// use chrono::{Duration, NaiveDate, Utc};
+    /// use kaal::compat::{Duration, NaiveDate, Utc};
     /// use crush_lang_sdk::Runtime;
     ///
     /// let today = Utc::now().date_naive() - Duration::days(30);
@@ -250,7 +250,7 @@ impl Runtime {
 
     /// Parse Crush source code for each `(module_name, source)` pair, build a
     /// [`CrushIndex`], and register the six `codebase.*` host capabilities,
-    /// pinned to `chrono::Utc::now().date_naive()` at the time this method
+    /// pinned to `kaal::compat::Utc::now().date_naive()` at the time this method
     /// is called.
     ///
     /// Wall-clock-bound stub for [`Self::with_codebase_at`] — there is one
@@ -335,7 +335,7 @@ impl Runtime {
     /// ```rust,no_run
     /// use crush_index::{CrushIndex, DejavueEvent};
     /// use crush_lang_sdk::Runtime;
-    /// use chrono::DateTime;
+    /// use kaal::compat::DateTime;
     /// use std::str::FromStr;
     ///
     /// let event = DejavueEvent {

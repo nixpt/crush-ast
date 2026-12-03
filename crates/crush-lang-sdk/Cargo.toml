@@ -96,7 +96,7 @@ polyglot-typescript = ["polyglot-javascript-swc", "crush-lang-js/ts"]
 
 [dependencies]
 crush-vm = { path = "../crush-vm", version = "0.12.0", default-features = false }
-chrono.workspace = true
+kaal.workspace = true
 crush-cast.workspace = true
 casm.workspace = true
 crush-frontend.workspace = true

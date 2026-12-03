@@ -27,7 +27,7 @@
 //!  "diff_stat":"...","summary":"..."}
 //! ```
 
-use chrono::{DateTime, FixedOffset, Utc};
+use kaal::compat::{DateTime, FixedOffset, Utc};
 use serde::Deserialize;
 use std::collections::HashMap;
 

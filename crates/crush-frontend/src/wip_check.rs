@@ -1,10 +1,10 @@
 //! W-WIP-001 and W-TMP-001 diagnostic passes — Phase 2a of the AI-native roadmap.
 
 use crate::diagnostics::{CompilerDiagnostic, DiagnosticSeverity};
-use chrono::{NaiveDate, Utc};
-use crush_cast::Program;
 use crush_cast::manifest::SourceLoc;
+use crush_cast::Program;
 use crush_index::stale::TempStaleChecker;
+use kaal::compat::{NaiveDate, Utc};
 
 const W_WIP: &str = "W-WIP-001";
 const W_TMP: &str = "W-TMP-001";
@@ -53,7 +53,7 @@ pub fn check_wip(program: &Program) -> Vec<CompilerDiagnostic> {
 ///
 /// Tests construct a `TempChecker` directly to drive an injected `today`;
 /// production callers use the free [`check_temporaries`] function below,
-/// which snaps `today` to `chrono::Utc::now().date_naive()`.
+/// which snaps `today` to `kaal::compat::Utc::now().date_naive()`.
 pub struct TempChecker(TempStaleChecker);
 
 impl TempChecker {
@@ -105,8 +105,8 @@ impl TempChecker {
 
 /// Backward-compatible entry point. Production callers (e.g.
 /// [`crate::check_source`]) continue to call this; it builds a [`TempChecker`]
-/// whose `today` is `chrono::Utc::now().date_naive()` (the non-deprecated
-/// form of `chrono::Utc::today()`, deprecated ≈0.4.20 — preferring the
+/// whose `today` is `kaal::compat::Utc::now().date_naive()` (the non-deprecated
+/// form of chrono's `Utc::today()`, deprecated ≈0.4.20 — preferring the
 /// modern form keeps `cargo update` fallout out of the `crush` build
 /// output stream).
 pub fn check_temporaries(program: &Program) -> Vec<CompilerDiagnostic> {
@@ -118,7 +118,7 @@ mod tests {
     use super::*;
     use crate::cast_enrich::enrich_cast;
     use crate::parser::Parser;
-    use chrono::NaiveDate;
+    use kaal::compat::NaiveDate;
 
     /// Run only the `@wip` portion of the diagnostic suite.
     ///

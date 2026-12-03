@@ -19,12 +19,12 @@
 //! All caps return `Value::Array` of `Value::Map` records.  Unknown / missing
 //! values are `Value::Null`; lists are `Value::Array` of `Value::Str`.
 
-use chrono::{NaiveDate, Utc};
 use crush_cast::manifest::WeightedError;
-use crush_index::CrushIndex;
 use crush_index::stale::TempStaleChecker;
+use crush_index::CrushIndex;
 use crush_vm::vm::Value;
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
+use kaal::compat::{NaiveDate, Utc};
 use std::sync::Arc;
 
 /// Register all `codebase.*` capabilities into `caps`, snapping a
@@ -678,13 +678,13 @@ mod tests {
     // `index_with_temporary(...)` → `TemporaryNode`, `boundary_added()`
     // → `STALE_DAYS`). Keeping them here instead of the file-level
     // import block avoids 3 `unused_imports` warnings on the lib build.
-    use chrono::Duration;
     use crush_cast::manifest::TemporaryNode;
     use crush_cast::manifest::{
         ExhaustiveMatchSite, FunctionAnnotations, Invariant, ModuleManifest, SourceLoc,
     };
     use crush_cast::{Function, Program};
     use crush_index::stale::STALE_DAYS;
+    use kaal::compat::Duration;
 
     fn make_index() -> CrushIndex {
         let mut index = CrushIndex::new();

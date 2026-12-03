@@ -1,8 +1,8 @@
 //! `time.format` / `time.parse` — the pure half of exosphere's `time` family.
 //!
 //! Ported from exosphere `core/base/stdlib/src/time_cap.rs`. Timestamps are
-//! Unix epoch **milliseconds**, UTC, and formats are chrono `strftime`
-//! strings, as in nanovm. The clock-reading half (`time.now_ms`,
+//! Unix epoch **milliseconds**, UTC, and formats are `strftime`
+//! strings with chrono's rules, as in nanovm. The clock-reading half (`time.now_ms`,
 //! `time.now_iso`, `time.elapsed`, `time.sleep`) observes or spends real time,
 //! so it lives with the grant-gated `--time` host capabilities in
 //! `host_caps.rs`, next to the existing `time.now`.
@@ -16,30 +16,21 @@ pub(super) fn register(caps: &mut HostCaps) {
     caps.register(Box::new(TimeParseCap));
 }
 
-/// A chrono format string with no invalid specifiers (chrono's `Display`
-/// would otherwise panic mid-format).
-fn format_items(cap: &str, fmt: &str) -> Result<Vec<chrono::format::Item<'static>>, String> {
-    let items: Vec<_> = chrono::format::StrftimeItems::new(fmt)
-        .map(|item| item.to_owned())
-        .collect();
-    if items
-        .iter()
-        .any(|i| matches!(i, chrono::format::Item::Error))
-    {
-        return Err(format!("{cap}: invalid format string {fmt:?}"));
-    }
-    Ok(items)
+/// Rejects a strftime pattern with a bad specifier before any value is looked at.
+fn check_format(cap: &str, fmt: &str) -> Result<(), String> {
+    kaal::validate_format(fmt).map_err(|_| format!("{cap}: invalid format string {fmt:?}"))
 }
 
 std_cap!(TimeFormatCap, "time.format", Some(2), |args: &[Value]| {
     let ms = get_int(args, 0)?;
     let fmt = get_str(args, 1)?;
-    let items = format_items("time.format", &fmt)?;
-    let dt = chrono::DateTime::from_timestamp_millis(ms)
+    check_format("time.format", &fmt)?;
+    let ts = kaal::Timestamp::from_millis(ms)
         .ok_or_else(|| format!("time.format: timestamp {ms} out of range"))?;
-    Ok(Some(Value::Str(
-        dt.format_with_items(items.into_iter()).to_string(),
-    )))
+    let text = ts
+        .format(&fmt)
+        .map_err(|_| format!("time.format: invalid format string {fmt:?}"))?;
+    Ok(Some(Value::Str(text)))
 });
 
 // Parses a *naive* date-time (the format must include a date and a time)
@@ -47,9 +38,9 @@ std_cap!(TimeFormatCap, "time.format", Some(2), |args: &[Value]| {
 std_cap!(TimeParseCap, "time.parse", Some(2), |args: &[Value]| {
     let s = get_str(args, 0)?;
     let fmt = get_str(args, 1)?;
-    let dt = chrono::NaiveDateTime::parse_from_str(&s, &fmt)
+    let dt = kaal::NaiveDateTime::parse_from_str(&s, &fmt)
         .map_err(|e| format!("time.parse: {s:?} does not match {fmt:?}: {e}"))?;
-    Ok(Some(Value::Int(dt.and_utc().timestamp_millis())))
+    Ok(Some(Value::Int(dt.and_utc().as_millis())))
 });
 
 #[cfg(test)]
