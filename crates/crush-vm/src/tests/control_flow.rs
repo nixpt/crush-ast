@@ -297,3 +297,90 @@ fn uncatchable_faults_are_refused_by_the_shared_unwinder() {
         assert!(stack.is_empty(), "nothing was pushed for {out:?}");
     }
 }
+
+#[test]
+fn string_indexing_ascii_unicode_negative_and_oob_across_engines() {
+    use crate::fastvm::{FastInstr, FastOp, FastVM, FastYield, Hal, LoweredProgram, SymbolTables};
+    use crate::RuntimeValue;
+    use crate::memory::Object;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct DummyHal;
+    impl Hal for DummyHal {}
+
+    let valid_cases = [
+        ("abcdef", 0i64, "a"),
+        ("abcdef", -1i64, "f"),
+        ("αβγ", 1i64, "β"),
+        ("αβγ", -1i64, "γ"),
+    ];
+    for (s, idx, want) in valid_cases {
+        let asm = format!("PUSH_STR \"{s}\"\nPUSH {idx}\nARR_GET\nHALT");
+        let prog = assemble(&asm, None, None).expect("assemble");
+
+        // 1. PortableVm
+        let p_res = run(&prog, &Quotas::default()).expect("PortableVm");
+        assert_eq!(p_res.stack, vec![Value::Str(want.to_string())], "PortableVm {s}[{idx}]");
+
+        // 2. Scheduler
+        let s_res = crate::scheduler::run_scheduled(&prog, &Quotas::default(), None)
+            .expect("Scheduler");
+        assert_eq!(s_res.stack, vec![Value::Str(want.to_string())], "Scheduler {s}[{idx}]");
+
+        // 3. FastVM
+        let mut syms = SymbolTables::new();
+        syms.strings.push(s.to_string());
+        let lprog = LoweredProgram {
+            instructions: vec![
+                FastInstr::new(FastOp::PushStr, 0, 0),
+                FastInstr::new(FastOp::PushInt, idx as u64, 0),
+                FastInstr::new(FastOp::Index, 0, 0),
+                FastInstr::new(FastOp::Halt, 0, 0),
+            ],
+            symbols: syms,
+            entry_point: 0,
+        };
+        let mut fvm = FastVM::new(lprog, vec![], Arc::new(DummyHal));
+        match fvm.run(1_000) {
+            FastYield::Finished(Some(RuntimeValue::Ref(r))) => {
+                assert_eq!(
+                    fvm.arena.get(r),
+                    Some(&Object::Str(want.to_string())),
+                    "FastVM {s}[{idx}]"
+                );
+            }
+            other => panic!("FastVM {s}[{idx}] unexpected: {other:?}"),
+        }
+    }
+
+    let oob_cases = [("abc", 3i64), ("abc", -4i64), ("αβ", 2i64), ("αβ", -3i64)];
+    for (s, idx) in oob_cases {
+        let asm = format!("PUSH_STR \"{s}\"\nPUSH {idx}\nARR_GET\nHALT");
+        let prog = assemble(&asm, None, None).expect("assemble");
+
+        assert!(run(&prog, &Quotas::default()).is_err(), "PortableVm OOB {s}[{idx}]");
+        assert!(
+            crate::scheduler::run_scheduled(&prog, &Quotas::default(), None).is_err(),
+            "Scheduler OOB {s}[{idx}]"
+        );
+
+        let mut syms = SymbolTables::new();
+        syms.strings.push(s.to_string());
+        let lprog = LoweredProgram {
+            instructions: vec![
+                FastInstr::new(FastOp::PushStr, 0, 0),
+                FastInstr::new(FastOp::PushInt, idx as u64, 0),
+                FastInstr::new(FastOp::Index, 0, 0),
+                FastInstr::new(FastOp::Halt, 0, 0),
+            ],
+            symbols: syms,
+            entry_point: 0,
+        };
+        let mut fvm = FastVM::new(lprog, vec![], Arc::new(DummyHal));
+        assert!(
+            matches!(fvm.run(1_000), FastYield::Error(_)),
+            "FastVM OOB {s}[{idx}]"
+        );
+    }
+}
