@@ -1354,4 +1354,28 @@ mod match_lowering_tests {
         let err = lower_stmt(&stmts[0], &c).unwrap_err();
         assert!(err.to_string().contains("slice assignment"));
     }
+
+    #[test]
+    fn supported_neighbours_and_def_inside_async_def() {
+        let c = ctx();
+        for src in [
+            "def f(a, b):\n    return a + b\n",
+            "async def f(a, b):\n    return a + b\n",
+            "async def outer():\n    def inner(x):\n        return x + 1\n    return inner(1)\n",
+            "import x as y\n",
+            "from m import a, b\n",
+            "from m import *\n",
+        ] {
+            let stmts = parse_source(src).unwrap();
+            assert!(
+                lower_stmt(&stmts[0], &c).is_ok(),
+                "supported neighbour `{src}` should lower cleanly"
+            );
+        }
+        // Nested `async def` inside `async def` must still bail loud.
+        let nested_async =
+            parse_source("async def outer():\n    async def inner():\n        return 1\n").unwrap();
+        let err = lower_stmt(&nested_async[0], &c).unwrap_err();
+        assert!(err.to_string().contains("nested `async def`"));
+    }
 }
