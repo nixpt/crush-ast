@@ -167,11 +167,13 @@ static inline Value mk_object(int idx)  { return (Value){TAG_OBJECT, .obj_idx=id
 #define ARRAY_POOL_MAX (1 << 20)
 
 typedef struct {
-    Value* data;
-    int    len;
-    int    cap;
-    bool   alive;   // allocated and not yet collected
-    bool   mark;    // reached during the current collection
+    Value*   data;
+    int64_t* idata;
+    int      len;
+    int      cap;
+    bool     is_int;  // true while every element is TAG_INT (stored unboxed in idata)
+    bool     alive;   // allocated and not yet collected
+    bool     mark;    // reached during the current collection
 } CrushArray;
 
 static CrushArray _arrays[ARRAY_POOL_MAX];
@@ -191,14 +193,50 @@ static inline int _alloc_array(void) {
         if (_array_count >= ARRAY_POOL_MAX) _crush_arith_error("array pool exhausted");
         idx = _array_count++;
     }
-    _arrays[idx].len = 0;
-    _arrays[idx].alive = true;
+    CrushArray* a = &_arrays[idx];
+    if (!a->is_int && a->data != NULL) {
+        free(a->data);
+        a->data = NULL;
+        a->cap = 0;
+    }
+    a->len = 0;
+    a->is_int = true;
+    a->alive = true;
     _gc_allocated += sizeof(CrushArray);
     return idx;
 }
 
-// Make room for `n` elements.
+// Promote an unboxed int64_t array to boxed Value storage.
+static void _array_box(CrushArray* a) {
+    if (!a->is_int) return;
+    if (a->cap > 0) {
+        Value* data = (Value*)malloc((size_t)a->cap * sizeof(Value));
+        if (!data) _crush_arith_error("out of memory");
+        for (int i = 0; i < a->len; i++) data[i] = mk_int(a->idata[i]);
+        free(a->idata);
+        a->idata = NULL;
+        a->data = data;
+        _gc_allocated += (size_t)a->cap * sizeof(Value);
+    }
+    a->is_int = false;
+}
+
+// Make room for `n` unboxed int64_t elements.
+static void _array_reserve_int(CrushArray* a, int64_t n) {
+    if (n <= a->cap) return;
+    if (n > INT32_MAX / 2) _crush_arith_error("array too large");
+    int cap = a->cap ? a->cap : 8;
+    while (cap < n) cap *= 2;
+    int64_t* idata = (int64_t*)realloc(a->idata, (size_t)cap * sizeof(int64_t));
+    if (!idata) _crush_arith_error("out of memory");
+    _gc_allocated += (size_t)(cap - a->cap) * sizeof(int64_t);
+    a->idata = idata;
+    a->cap = cap;
+}
+
+// Make room for `n` boxed Value elements (promotes from int64_t if needed).
 static void _array_reserve(CrushArray* a, int64_t n) {
+    if (a->is_int) _array_box(a);
     if (n <= a->cap) return;
     if (n > INT32_MAX / 2) _crush_arith_error("array too large");
     int cap = a->cap ? a->cap : 8;
@@ -210,9 +248,33 @@ static void _array_reserve(CrushArray* a, int64_t n) {
     a->cap = cap;
 }
 
+static inline Value _array_get(const CrushArray* a, int idx) {
+    return a->is_int ? mk_int(a->idata[idx]) : a->data[idx];
+}
+
+static inline void _array_set(CrushArray* a, int idx, Value v) {
+    if (a->is_int) {
+        if (v.tag == TAG_INT) { a->idata[idx] = v.i; return; }
+        _array_box(a);
+    }
+    a->data[idx] = v;
+}
+
 static inline void _array_push(CrushArray* a, Value v) {
+    if (a->is_int) {
+        if (v.tag == TAG_INT) {
+            _array_reserve_int(a, (int64_t)a->len + 1);
+            a->idata[a->len++] = v.i;
+            return;
+        }
+        _array_box(a);
+    }
     _array_reserve(a, (int64_t)a->len + 1);
     a->data[a->len++] = v;
+}
+
+static inline Value _array_pop(CrushArray* a) {
+    return a->is_int ? mk_int(a->idata[--a->len]) : a->data[--a->len];
 }
 
 static inline int _wrap_index(int idx, int len) {
@@ -595,7 +657,9 @@ static void _gc_collect(void) {
             CrushArray* a = &_arrays[v.array_idx];
             if (a->mark) continue;
             a->mark = true;
-            for (int i = 0; i < a->len; i++) _gc_push(a->data[i]);
+            if (!a->is_int) {
+                for (int i = 0; i < a->len; i++) _gc_push(a->data[i]);
+            }
         } else if (v.tag == TAG_OBJECT && v.obj_idx >= 0 && v.obj_idx < _object_count) {
             CrushObject* o = &_objects[v.obj_idx];
             if (o->mark) continue;
@@ -619,9 +683,13 @@ static void _gc_collect(void) {
             a->alive = false;
             a->len = 0;
             // Keep small buffers for reuse; give big ones back.
-            if (a->cap > 64) { free(a->data); a->data = NULL; a->cap = 0; }
+            if (a->cap > 64) {
+                if (a->is_int) { free(a->idata); a->idata = NULL; }
+                else { free(a->data); a->data = NULL; }
+                a->cap = 0;
+            }
         }
-        if (a->alive) live += sizeof(CrushArray) + (size_t)a->cap * sizeof(Value);
+        if (a->alive) live += sizeof(CrushArray) + (size_t)a->cap * (a->is_int ? sizeof(int64_t) : sizeof(Value));
         else _array_free[_array_free_count++] = i;
     }
     _object_free = (int*)realloc(_object_free, (_object_count ? _object_count : 1) * sizeof(int));
@@ -776,7 +844,7 @@ static void _tb_value(_TextBuf* t, Value v, int depth) {
         _tb_put(t, "[");
         for (int i = 0; i < a->len; i++) {
             if (i) _tb_put(t, ", ");
-            _tb_value(t, a->data[i], depth + 1);
+            _tb_value(t, _array_get(a, i), depth + 1);
         }
         _tb_put(t, "]");
     } else if (v.tag == TAG_OBJECT && v.obj_idx >= 0 && v.obj_idx < _object_count) {
@@ -872,11 +940,18 @@ static Value _add(Value a, Value b) {
         int id = _alloc_array();
         CrushArray* la = &_arrays[a.array_idx];
         CrushArray* ra = &_arrays[b.array_idx];
-        _array_reserve(&_arrays[id], (int64_t)la->len + ra->len);
-        // An empty array may have no data block; memcpy with NULL is undefined even for 0 bytes.
-        if (la->len > 0) memcpy(_arrays[id].data, la->data, sizeof(Value) * (size_t)la->len);
-        if (ra->len > 0) memcpy(_arrays[id].data + la->len, ra->data, sizeof(Value) * (size_t)ra->len);
-        _arrays[id].len = la->len + ra->len;
+        int64_t total = (int64_t)la->len + ra->len;
+        if (la->is_int && ra->is_int) {
+            _array_reserve_int(&_arrays[id], total);
+            if (la->len > 0) memcpy(_arrays[id].idata, la->idata, sizeof(int64_t) * (size_t)la->len);
+            if (ra->len > 0) memcpy(_arrays[id].idata + la->len, ra->idata, sizeof(int64_t) * (size_t)ra->len);
+            _arrays[id].len = la->len + ra->len;
+        } else {
+            _array_reserve(&_arrays[id], total);
+            for (int i = 0; i < la->len; i++) _arrays[id].data[i] = _array_get(la, i);
+            for (int i = 0; i < ra->len; i++) _arrays[id].data[la->len + i] = _array_get(ra, i);
+            _arrays[id].len = la->len + ra->len;
+        }
         return mk_array(id);
     }
     if (!_is_num(a) || !_is_num(b)) _crush_arith_error("type error: + on non-numeric operands");
@@ -1027,7 +1102,7 @@ static Value _seq_slice(Value t, Value a, Value b, Value st) {
     if (t.tag == TAG_ARRAY) {
         int idx = _alloc_array(); CrushArray* src = &_arrays[t.array_idx];
         for (int64_t i = s; (step > 0 && i < e) || (step < 0 && i > e); i += step) {
-            CrushArray* dst = &_arrays[idx]; _array_reserve(dst, dst->len + 1); dst->data[dst->len++] = src->data[i];
+            _array_push(&_arrays[idx], _array_get(src, (int)i));
         }
         return mk_array(idx);
     }
@@ -1142,7 +1217,7 @@ static void _py_repr_tb(_TextBuf* t, Value v) {
             _tb_put(t, "[");
             if (v.array_idx >= 0 && v.array_idx < _array_count) {
                 CrushArray* a = &_arrays[v.array_idx];
-                for (int i = 0; i < a->len; i++) { if (i) _tb_put(t, ", "); _py_repr_tb(t, a->data[i]); }
+                for (int i = 0; i < a->len; i++) { if (i) _tb_put(t, ", "); _py_repr_tb(t, _array_get(a, i)); }
             }
             _tb_put(t, "]");
             return;
@@ -1250,8 +1325,13 @@ static bool _value_eq(Value a, Value b) {
         CrushArray* aa = &_arrays[a.array_idx];
         CrushArray* ba = &_arrays[b.array_idx];
         if (aa->len != ba->len) return false;
+        if (aa->is_int && ba->is_int) {
+            for (int i = 0; i < aa->len; i++)
+                if (aa->idata[i] != ba->idata[i]) return false;
+            return true;
+        }
         for (int i = 0; i < aa->len; i++)
-            if (!_value_eq(aa->data[i], ba->data[i])) return false;
+            if (!_value_eq(_array_get(aa, i), _array_get(ba, i))) return false;
         return true;
     }
     if (a.tag == TAG_OBJECT && b.tag == TAG_OBJECT) {
@@ -1904,8 +1984,8 @@ fn emit_c_instr(
                             _arrays[arr_id].len = len;
                             _Pragma("GCC ivdep")
                             for (int i=0; i<len; i++) {
-                                double vf = _to_float(la->data[i]);
-                                double vb = _to_float(ra->data[i]);
+                                double vf = _to_float(_array_get(la, i));
+                                double vb = _to_float(_array_get(ra, i));
                                 _arrays[arr_id].data[i] = mk_float(vf + vb);
                             }
                             _push(mk_array(arr_id));
@@ -1931,8 +2011,8 @@ fn emit_c_instr(
                         double sum = 0.0;
                         _Pragma("GCC ivdep")
                         for (int i=0; i<len; i++) {
-                            double vf = _to_float(la->data[i]);
-                            double vb = _to_float(ra->data[i]);
+                            double vf = _to_float(_array_get(la, i));
+                            double vb = _to_float(_array_get(ra, i));
                             sum += vf * vb;
                         }
                         _push(mk_float(sum));
@@ -1959,14 +2039,18 @@ fn emit_c_instr(
                             // cols_a rows of cols_b values. Array data is sized to its length,
                             // so a ragged or mismatched input would read past the block.
                             int rows_a = la->len;
-                            int cols_a = la->data[0].tag == TAG_ARRAY ? _arrays[la->data[0].array_idx].len : -1;
-                            int cols_b = ra->data[0].tag == TAG_ARRAY ? _arrays[ra->data[0].array_idx].len : -1;
+                            Value la0 = _array_get(la, 0);
+                            Value ra0 = _array_get(ra, 0);
+                            int cols_a = la0.tag == TAG_ARRAY ? _arrays[la0.array_idx].len : -1;
+                            int cols_b = ra0.tag == TAG_ARRAY ? _arrays[ra0.array_idx].len : -1;
                             if (cols_a < 0 || cols_b < 0 || ra->len != cols_a) _crush_arith_error("mat_mul: shape mismatch");
                             for (int i=0; i<rows_a; i++) {
-                                if (la->data[i].tag != TAG_ARRAY || _arrays[la->data[i].array_idx].len != cols_a) _crush_arith_error("mat_mul: shape mismatch");
+                                Value lai = _array_get(la, i);
+                                if (lai.tag != TAG_ARRAY || _arrays[lai.array_idx].len != cols_a) _crush_arith_error("mat_mul: shape mismatch");
                             }
                             for (int k=0; k<cols_a; k++) {
-                                if (ra->data[k].tag != TAG_ARRAY || _arrays[ra->data[k].array_idx].len != cols_b) _crush_arith_error("mat_mul: shape mismatch");
+                                Value rak = _array_get(ra, k);
+                                if (rak.tag != TAG_ARRAY || _arrays[rak.array_idx].len != cols_b) _crush_arith_error("mat_mul: shape mismatch");
                             }
 
                             int out_id = _alloc_array();
@@ -1983,12 +2067,14 @@ fn emit_c_instr(
                                             _Pragma("GCC ivdep")
                                             for (int k=0; k<cols_a; k++) {
                                                 double va = 0.0;
-                                                if (la->data[i].tag == TAG_ARRAY) {
-                                                    va = _to_float(_arrays[la->data[i].array_idx].data[k]);
+                                                Value lai = _array_get(la, i);
+                                                if (lai.tag == TAG_ARRAY) {
+                                                    va = _to_float(_array_get(&_arrays[lai.array_idx], k));
                                                 }
                                                 double vb = 0.0;
-                                                if (ra->data[k].tag == TAG_ARRAY) {
-                                                    vb = _to_float(_arrays[ra->data[k].array_idx].data[j]);
+                                                Value rak = _array_get(ra, k);
+                                                if (rak.tag == TAG_ARRAY) {
+                                                    vb = _to_float(_array_get(&_arrays[rak.array_idx], j));
                                                 }
                                                 sum += va * vb;
                                             }
@@ -2205,10 +2291,10 @@ fn emit_c_instr(
             out.push_str("                { int __ai = _alloc_array(); _push(__ai >= 0 ? mk_array(__ai) : mk_null()); }\n");
         }
         "arr_get" | "index" => {
-            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(__a->data[__wi]); } else { _push(mk_null()); } } else { _push(mk_null()); } } else if (__arr_v.tag == TAG_STRING && __idx_v.tag == TAG_INT) { _push(_str_char_at(__arr_v.s, __idx_v.i)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _push(mk_null()); } }\n");
+            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(_array_get(__a, __wi)); } else { _push(mk_null()); } } else { _push(mk_null()); } } else if (__arr_v.tag == TAG_STRING && __idx_v.tag == TAG_INT) { _push(_str_char_at(__arr_v.s, __idx_v.i)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _push(mk_null()); } }\n");
         }
         "arr_set" => {
-            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { __a->data[__wi] = __val_v; } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } }\n");
+            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } }\n");
         }
         "arr_len" | "len" => {
             out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int((int64_t)strlen(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
@@ -2224,10 +2310,10 @@ fn emit_c_instr(
             out.push_str("                { Value __val = _pop(); Value __arr = _pop(); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; _array_push(__a, __val); } } _push(__arr); }\n");
         }
         "arr_pop" | "array_pop" => {
-            out.push_str("                { Value __arr = _pop(); Value __popped = mk_null(); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __popped = __a->data[--__a->len]; } } } _push(__arr); _push(__popped); }\n");
+            out.push_str("                { Value __arr = _pop(); Value __popped = mk_null(); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __popped = _array_pop(__a); } } } _push(__arr); _push(__popped); }\n");
         }
         "make_range" => {
-            out.push_str("                { Value __end_v = _pop(); Value __start_v = _pop(); int64_t __start = (__start_v.tag == TAG_INT) ? __start_v.i : 0; int64_t __end = (__end_v.tag == TAG_INT) ? __end_v.i : 0; int __ai = _alloc_array(); if (__ai >= 0) { CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->data[__n++] = mk_int(__i); __a->len = __n; _push(mk_array(__ai)); } else { _push(mk_null()); } }\n");
+            out.push_str("                { Value __end_v = _pop(); Value __start_v = _pop(); int64_t __start = (__start_v.tag == TAG_INT) ? __start_v.i : 0; int64_t __end = (__end_v.tag == TAG_INT) ? __end_v.i : 0; int __ai = _alloc_array(); if (__ai >= 0) { CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve_int(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->idata[__n++] = __i; __a->len = __n; _push(mk_array(__ai)); } else { _push(mk_null()); } }\n");
         }
 
         // ── Objects ──
@@ -2280,17 +2366,17 @@ fn emit_c_instr(
                     ));
                 }
                 "pop" => {
-                    out.push_str("                { Value __arr = _pop(); Value __v = mk_null(); if (__arr.tag != TAG_ARRAY) _crush_arith_error(\"pop: expected array\"); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = __a->data[--__a->len]; } } } _push(__v); } // cap_call pop\n");
+                    out.push_str("                { Value __arr = _pop(); Value __v = mk_null(); if (__arr.tag != TAG_ARRAY) _crush_arith_error(\"pop: expected array\"); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } } _push(__v); } // cap_call pop\n");
                 }
                 "arr_get" => {
-                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(__a->data[__wi]); } else { _push(mk_null()); } } else { _push(mk_null()); } } else { _push(mk_null()); } } // cap_call arr_get\n");
+                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(_array_get(__a, __wi)); } else { _push(mk_null()); } } else { _push(mk_null()); } } else { _push(mk_null()); } } // cap_call arr_get\n");
                 }
                 "arr_set" => {
-                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { __a->data[__wi] = __val_v; } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } } // cap_call arr_set\n");
+                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } } // cap_call arr_set\n");
                 }
                 "make_range" => {
                     // Variadic: 0, 1, or 2 args �� args pushed left-to-right, top of stack = last arg
-                    out.push_str(&format!("                {{ int64_t __start = 0, __end = 100; if ({argc} >= 2) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; Value __sv = _pop(); __start = (__sv.tag == TAG_INT) ? __sv.i : 0; }} else if ({argc} >= 1) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; }} int __ai = _alloc_array(); if (__ai >= 0) {{ CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->data[__n++] = mk_int(__i); __a->len = __n; _push(mk_array(__ai)); }} else {{ _push(mk_null()); }} }} // cap_call make_range\n"));
+                    out.push_str(&format!("                {{ int64_t __start = 0, __end = 100; if ({argc} >= 2) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; Value __sv = _pop(); __start = (__sv.tag == TAG_INT) ? __sv.i : 0; }} else if ({argc} >= 1) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; }} int __ai = _alloc_array(); if (__ai >= 0) {{ CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve_int(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->idata[__n++] = __i; __a->len = __n; _push(mk_array(__ai)); }} else {{ _push(mk_null()); }} }} // cap_call make_range\n"));
                 }
                 "io.read" => {
                     out.push_str("                { _push(mk_string(io_read_line())); } // cap_call io.read\n");
@@ -2432,13 +2518,13 @@ fn emit_c_instr(
                         out.push_str(&format!("                {{ Value __recv = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .{c_name}: expected array\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .{c_name}: invalid array\"); _array_push(&_arrays[__ai], __val); _push(__recv); }} // call_member {c_name}\n"));
                     }
                     ("pop", 0) => {
-                        out.push_str("                { Value __recv = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .pop: expected array\"); int __ai = __recv.array_idx; Value __v = mk_null(); if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = __a->data[--__a->len]; } } _push(__v); } // call_member pop\n");
+                        out.push_str("                { Value __recv = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .pop: expected array\"); int __ai = __recv.array_idx; Value __v = mk_null(); if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } _push(__v); } // call_member pop\n");
                     }
                     ("arr_get", 1) => {
-                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_get: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_get: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_get: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_get: index out of range\"); _push(__a->data[__wi]); } // call_member arr_get\n");
+                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_get: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_get: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_get: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_get: index out of range\"); _push(_array_get(__a, __wi)); } // call_member arr_get\n");
                     }
                     ("arr_set", 2) => {
-                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_set: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_set: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_set: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_set: index out of range\"); __a->data[__wi] = __val; _push(__recv); } // call_member arr_set\n");
+                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_set: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_set: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_set: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_set: index out of range\"); _array_set(__a, __wi, __val); _push(__recv); } // call_member arr_set\n");
                     }
                     ("arr_slice", 1) => {
                         out.push_str("                { Value __recv = _pop(); Value __start = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_slice: expected array\"); _push(_seq_slice(__recv, __start, mk_null(), mk_int(1))); } // call_member arr_slice\n");
