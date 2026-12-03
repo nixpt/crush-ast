@@ -100,3 +100,45 @@ fn millions_of_short_lived_arrays() {
         "2100000",
     );
 }
+
+#[test]
+fn rust_aot_pooled_stack_recursion_and_string_indexing() {
+    let source = r#"
+fn fib(n) {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+fn side_effect(a, b) {
+    let _ = a + b;
+}
+fn main() {
+    let f = fib(15);
+    let keep = 42;
+    side_effect(1, 2);
+    let ascii = "abcdef"[-1];
+    let uni = "αβγ"[1];
+    io.print(f, "|", keep, "|", ascii, "|", uni);
+    return 0;
+}
+"#;
+    let program = crush_frontend::compile_crush_source(source).expect("frontend");
+    let compiler = AotCompiler::new();
+    let so = compiler
+        .compile_casm(&program, "rust_aot_pooled_stack_test")
+        .expect("rust backend");
+    let out = Command::new(env!("CARGO_BIN_EXE_crush-aot-runner"))
+        .arg(&so)
+        .output()
+        .expect("run rust aot binary");
+    assert!(
+        out.status.success(),
+        "Rust AOT binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let first_line = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(first_line, "610|42|f|β");
+}
