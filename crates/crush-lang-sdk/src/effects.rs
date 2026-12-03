@@ -161,7 +161,7 @@ pub fn catalog() -> Vec<CapInfo> {
         crate::codebase::register_at(
             &mut caps,
             Arc::new(crush_index::CrushIndex::new()),
-            chrono::NaiveDate::from_ymd_opt(2000, 1, 1).expect("valid date"),
+            kaal::compat::NaiveDate::from_ymd_opt(2000, 1, 1).expect("valid date"),
         );
         extra.push(("--codebase FILE", declare(caps)));
     }

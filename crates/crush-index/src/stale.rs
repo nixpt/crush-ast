@@ -25,8 +25,8 @@
 //! `days_old`, while consumers of `stale_temporaries()` only ever see rows
 //! that survive the silent-skip filter.
 
-use chrono::{Duration, NaiveDate};
 use crush_cast::manifest::TemporaryNode;
+use kaal::compat::{Duration, NaiveDate};
 
 /// Number of days after which an un-removed `@temporary` block is
 /// considered stale and the W-TMP-001 warning is emitted.
@@ -43,7 +43,7 @@ pub const STALE_DAYS: i64 = 90;
 ///
 /// Lets tests exercise the 90-day boundary deterministically by passing a
 /// fixed `today` to [`new`](Self::new); production callers should pass
-/// `chrono::Utc::now().date_naive()`. Earlier compiler-warning code used a
+/// `kaal::compat::Utc::now().date_naive()`. Earlier compiler-warning code used a
 /// hardcoded date literal that rotted as wall-clock time advanced — the
 /// injected-`today` design here is drift-proof.
 pub struct TempStaleChecker {
@@ -53,7 +53,7 @@ pub struct TempStaleChecker {
 impl TempStaleChecker {
     /// Construct a checker anchored at the given `today` for the 90-day
     /// comparison. Tests pass a fixed value; production passes
-    /// `chrono::Utc::now().date_naive()`.
+    /// `kaal::compat::Utc::now().date_naive()`.
     pub fn new(today: NaiveDate) -> Self {
         Self { today }
     }

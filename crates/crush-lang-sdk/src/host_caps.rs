@@ -1279,7 +1279,7 @@ time_cap!(TimeNowMsCap, "time.now_ms", 0, |_args: &[Value]| {
 });
 
 time_cap!(TimeNowIsoCap, "time.now_iso", 0, |_args: &[Value]| {
-    Ok(Some(Value::Str(chrono::Utc::now().to_rfc3339())))
+    Ok(Some(Value::Str(kaal::compat::Utc::now().to_rfc3339())))
 });
 
 // Milliseconds since `start_ms` (a `time.now_ms` value).
