@@ -1556,6 +1556,22 @@ mod tests {
             cap.call(vec![Value::Int(-7)]).unwrap(),
             Some(Value::Float(-7.0))
         );
+        assert!(matches!(
+            cap.call(vec![Value::Float(f64::NAN)]).unwrap(),
+            Some(Value::Float(v)) if v.is_nan()
+        ));
+        assert_eq!(
+            cap.call(vec![Value::Float(f64::INFINITY)]).unwrap(),
+            Some(Value::Float(f64::INFINITY))
+        );
+        assert_eq!(
+            cap.call(vec![Value::Float(f64::NEG_INFINITY)]).unwrap(),
+            Some(Value::Float(f64::NEG_INFINITY))
+        );
+        assert!(matches!(
+            cap.call(vec![Value::Float(-0.0)]).unwrap(),
+            Some(Value::Float(v)) if v == 0.0 && v.is_sign_negative()
+        ));
     }
 
     #[test]

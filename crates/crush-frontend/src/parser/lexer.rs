@@ -382,7 +382,6 @@ impl Lexer {
                     Some('n') => value.push('\n'),
                     Some('t') => value.push('\t'),
                     Some('r') => value.push('\r'),
-                    Some('0') => value.push('\0'),
                     Some('\\') => value.push('\\'),
                     Some('"') => value.push('"'),
                     Some('\'') => value.push('\''),
@@ -1989,15 +1988,15 @@ mod tests {
     }
 
     #[test]
-    fn test_lex_unicode_and_nul_escapes() {
-        let mut lexer = Lexer::new(r#""caf\u00e9" "\U0001F600" "\u{1F600}" "a\0b""#);
-        let strings: Vec<String> = (0..4)
+    fn test_lex_unicode_escapes() {
+        let mut lexer = Lexer::new(r#""caf\u00e9" "\U0001F600" "\u{1F600}""#);
+        let strings: Vec<String> = (0..3)
             .map(|_| match lexer.next_token().unwrap() {
                 Token::String(s, _) => s,
                 other => panic!("expected a string, got {other:?}"),
             })
             .collect();
-        assert_eq!(strings, ["café", "😀", "😀", "a\0b"]);
+        assert_eq!(strings, ["café", "😀", "😀"]);
     }
 
     #[test]
@@ -2010,6 +2009,8 @@ mod tests {
             r#""\u{110000}""#,
             r#""\u{41"#,
             r#""\U0001""#,
+            r#""C:\Users\name""#,
+            r#""\user""#,
         ] {
             let mut lexer = Lexer::new(bad);
             assert!(
