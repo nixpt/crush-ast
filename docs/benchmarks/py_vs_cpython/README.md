@@ -42,7 +42,7 @@ vs the realpath'd `python3` binary).
 
 Append a row set here after material AOT / Python-walker changes land.
 
-### 2026-12-03 — `agent/vyoma/CRUSH-AOT-RUST-PERF` (PR #602 Phase 1 over `d8c67d32`), CPython 3.14.10, Linux x86_64
+### 2026-12-03 — PR #602 Phase 1 (`2109eab4` over `d8c67d32`), CPython 3.14.10, Linux x86_64
 
 Hardware/toolchain: AMD Ryzen 9 8940HX (32 threads), `gcc 16.2.1`, `clang 23.1.5`, `rustc 1.100.0`, CPython 3.14.10.
 Flat `Option<RuntimeValue>` local slots in `aot-rust` (replacing per-function `HashMap<String, RuntimeValue>`):
@@ -58,4 +58,4 @@ Flat `Option<RuntimeValue>` local slots in `aot-rust` (replacing per-function `H
 
 Peak RSS: 17.2 MiB small (all); sieve 2M: CPython 24.9 MiB, AOT gcc 35.8 MiB, AOT clang 33.3 MiB, AOT rustc 48.4 MiB.
 Artifacts: AOT gcc/clang 0.44–0.46 MiB, AOT rustc 2.52–2.55 MiB.
-Compared against same-machine `origin/main` (`d8c67d32`), `aot-rust` improved **1.57×** on `fib(30)` (360 → 228.6 ms), **1.46×** on `loop(20M)` (3393 → 2319.7 ms), and **1.51×** on `sieve(2M)` (1050 → 695.8 ms). (Note: the 2026-10-12 entry above was recorded on different hardware and is not directly comparable.) See [`../PATH-ANALYSIS.md`](../PATH-ANALYSIS.md) for why `aot-rust` still trails `aot-gcc`/`aot-clang` and what separates AOT C from V8.
+(Note: earlier 2026-10-12 entries were recorded on different hardware and are not directly comparable.) See [`../PATH-ANALYSIS.md`](../PATH-ANALYSIS.md) for why `aot-rust` still trails `aot-gcc`/`aot-clang` and what separates AOT C from V8.

@@ -1,6 +1,6 @@
 # Crush Execution Paths — Slow vs. Fast Breakdown
 
-Captured 2026-12-03 on Linux x86_64 (AMD Ryzen 9 8940HX, 32 threads; `gcc 16.2.1`, `clang 23.1.5`, `rustc 1.100.0`) against **CPython 3.14.10** and **Node.js v26.13.1**, measuring `origin/main` (`d8c67d32`) + PR #602 Phase 1 (flat local slots in `aot-rust`). See [`py_vs_cpython/README.md`](py_vs_cpython/README.md) and [`js_vs_node/README.md`](js_vs_node/README.md) for the full AOT tables.
+Captured 2026-12-03 on Linux x86_64 (AMD Ryzen 9 8940HX, 32 threads; `gcc 16.2.1`, `clang 23.1.5`, `rustc 1.100.0`) against **CPython 3.14.10** and **Node.js v26.13.1**, measuring PR #602 Phase 1 (`2109eab4` over `origin/main` `d8c67d32`, flat local slots in `aot-rust`). See [`py_vs_cpython/README.md`](py_vs_cpython/README.md) and [`js_vs_node/README.md`](js_vs_node/README.md) for the full AOT tables.
 
 ## Crush VM (Interpreter) Baseline
 
@@ -41,7 +41,7 @@ What makes it 2.0–3.8× faster than `aot-rust`:
 What held it back vs V8 (Node) on `d8c67d32`:
 1. **Per-instruction GC safepoint + `switch (_pc)`** (`codegen_c.rs:1375-1377`): `while (1) { _gc_safepoint(); switch (_pc) { ... } }` checks `_gc_stress || _gc_allocated >= _gc_threshold` on *every single instruction*, even in allocation-free arithmetic loops. Moving `_gc_safepoint()` to loop back-edges/allocations and emitting straight-line basic blocks with `goto` labels removes the dispatch loop (addressed in PR #611).
 2. **Global boxed operand stack (`_stack[_sp++]`)**: even when locals are unboxed `int64_t`, expressions still box (`mk_int(i)`) onto global `_stack[]` and unbox in the next `case`. Global aliasing limits register promotion across calls.
-3. **Boxed 16-byte `CrushArray` elements (`Value* data`)**: on `sieve(2M)`, the array is 32 MiB of tagged `Value` structs vs V8's packed SMI/byte array — ~4–16× more memory bandwidth, explaining why `sieve(2M)` trailed V8 by 6.9–8.5× while `loop(20M)` trailed by 2.3–3.1× (addressed for int arrays in PR #612).
+3. **Boxed 16-byte `CrushArray` elements (`Value* data`) (hypothesis)**: on `sieve(2M)`, the array is 32 MiB of tagged `Value` structs vs V8's packed SMI/byte array — ~4–16× more footprint. Memory bandwidth is one contributing factor (unboxing int arrays in PR #612 halved peak RSS and gained ~20% on `sieve(2M)`), while remaining gap vs V8 also reflects per-element bounds/tag checks and dispatch overhead.
 
 ### 4. Typed C AOT (`crates/crush-aotc`) — Register-Friendly Architecture (Narrow Subset)
 - Lowers the operand stack to **virtual C temporaries** (`int64_t _s0`, `double _s1`) with **direct `goto _L<n>` labels** — no `switch (_pc)`, no global `_stack[]`, no per-instruction `_gc_safepoint()`.
