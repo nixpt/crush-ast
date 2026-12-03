@@ -43,8 +43,9 @@ rustc backend adds more (CRUSH-259).
 
 Append a row set here after each of CRUSH-257 / 258 / 259 / 260 lands.
 
-### 2026-12-03 — `agent/vyoma/CRUSH-AOT-RUST-PERF` (PR #602), Node v26.13.1, Linux x86_64
+### 2026-12-03 — `agent/vyoma/CRUSH-AOT-RUST-PERF` (PR #602 Phase 1 over `d8c67d32`), Node v26.13.1, Linux x86_64
 
+Hardware/toolchain: AMD Ryzen 9 8940HX (32 threads), `gcc 16.2.1`, `clang 23.1.5`, `rustc 1.100.0`, Node v26.13.1.
 Flat `Option<RuntimeValue>` local slots in `aot-rust` (replacing per-function `HashMap<String, RuntimeValue>`):
 
 | program | n | Node v26.13.1 | AOT rustc | AOT gcc | AOT clang |
@@ -58,4 +59,4 @@ Flat `Option<RuntimeValue>` local slots in `aot-rust` (replacing per-function `H
 
 Peak RSS: Node 45.7–52.0 MiB (117.9 MiB on sieve 2M) vs AOT 16.8 MiB small (33.0–35.8 MiB C / 49.7 MiB rustc on sieve 2M).
 Artifacts: Node 56.12 MiB vs AOT gcc/clang 0.44–0.48 MiB, AOT rustc 2.60–2.69 MiB.
-Compared to the 2026-10-12 baseline, `aot-rust` improved **1.54×** on `fib(30)` (360.6 → 234.3 ms), **1.25×** on `loop(20M)` (3348 → 2682.2 ms), and **1.31×** on `sieve(2M)` (1053 → 802.6 ms). See [`../PATH-ANALYSIS.md`](../PATH-ANALYSIS.md) for the slow-vs-fast path breakdown.
+Compared against same-machine `origin/main` (`d8c67d32`), `aot-rust` improved **1.54×** on `fib(30)` (360.6 → 234.3 ms), **1.25×** on `loop(20M)` (3348 → 2682.2 ms), and **1.31×** on `sieve(2M)` (1053 → 802.6 ms). See [`../PATH-ANALYSIS.md`](../PATH-ANALYSIS.md) for the slow-vs-fast path breakdown.
