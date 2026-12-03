@@ -3625,8 +3625,9 @@ dependencies = [
 
 [[package]]
 name = "kaal"
-version = "0.1.0"
-source = "git+https://github.com/nixpt/kaal?rev=c63f7bd89cffe4e836099ebd503fc250ec60e69a#c63f7bd89cffe4e836099ebd503fc250ec60e69a"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "033d69f40d4a6471a20e1e9189f594f10c58578b78a491925c4801e55da1f2bf"
 
 [[package]]
 name = "keyboard-types"
