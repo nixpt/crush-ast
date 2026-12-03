@@ -952,7 +952,7 @@ impl GreenThread {
             stack: Vec::new(),
             call_stack: vec![Frame {
                 return_ip: None,
-                memory: HashMap::new(),
+                memory: FrameSlots::new(),
                 on_ret: RetValue::Keep,
             }],
             try_stack: Vec::new(),
@@ -974,7 +974,7 @@ impl GreenThread {
             stack: args,
             call_stack: vec![Frame {
                 return_ip: None,
-                memory: HashMap::new(),
+                memory: FrameSlots::new(),
                 on_ret: RetValue::Keep,
             }],
             try_stack: Vec::new(),
@@ -1162,9 +1162,68 @@ pub struct VmResult {
     pub return_value: Option<Value>,
 }
 
+/// Dense-fast local variable storage for a VM call frame.
+///
+/// Slots `0..INLINE_SLOTS` live in a flat `Vec<Option<Value>>` so `LOAD` and
+/// `STORE` compile to a bounds-checked array index with zero hashing. Higher
+/// sparse slot numbers (e.g. hand-written `.casm` `STORE 65000`) fall back to
+/// a lazy `HashMap<u16, Value>` without allocating a 65k-element table.
+#[derive(Debug, Clone, Default)]
+pub struct FrameSlots {
+    inline: Vec<Option<Value>>,
+    sparse: Option<HashMap<u16, Value>>,
+}
+
+impl FrameSlots {
+    const INLINE_LIMIT: usize = 256;
+
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn get(&self, slot: &u16) -> Option<&Value> {
+        let idx = *slot as usize;
+        if idx < Self::INLINE_LIMIT {
+            self.inline.get(idx).and_then(|v| v.as_ref())
+        } else {
+            self.sparse.as_ref().and_then(|m| m.get(slot))
+        }
+    }
+
+    #[inline]
+    pub fn insert(&mut self, slot: u16, value: Value) {
+        let idx = slot as usize;
+        if idx < Self::INLINE_LIMIT {
+            if idx >= self.inline.len() {
+                self.inline.resize(idx + 1, None);
+            }
+            self.inline[idx] = Some(value);
+        } else {
+            self.sparse.get_or_insert_with(HashMap::new).insert(slot, value);
+        }
+    }
+
+    pub fn keys_sorted(&self) -> Vec<u16> {
+        let mut out: Vec<u16> = self
+            .inline
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.as_ref().map(|_| i as u16))
+            .collect();
+        if let Some(m) = &self.sparse {
+            let mut extra: Vec<u16> = m.keys().copied().collect();
+            extra.sort_unstable();
+            out.extend(extra);
+        }
+        out
+    }
+}
+
 pub struct Frame {
     pub return_ip: Option<usize>,
-    pub memory: HashMap<u16, Value>,
+    pub memory: FrameSlots,
     /// What this frame's `RET` does with the callee's return value.
     /// Ordinary calls keep it (it is the call's result). An accessor
     /// call — run as an ordinary call on the same stack since the
@@ -1434,5 +1493,19 @@ mod cap_prefix_tests {
             matches!(&e, VmError::CapFailed { cap, message } if cap == "fs.read" && message == "No such file")
         );
         assert_eq!(e.to_string(), "fs.read: No such file");
+    }
+
+    #[test]
+    fn frame_slots_handles_dense_and_sparse_slots() {
+        use super::{FrameSlots, Value};
+        let mut slots = FrameSlots::new();
+        assert!(slots.get(&0).is_none());
+        slots.insert(3, Value::Int(30));
+        slots.insert(0, Value::Int(10));
+        slots.insert(60_000, Value::Int(99));
+        assert_eq!(slots.get(&0), Some(&Value::Int(10)));
+        assert_eq!(slots.get(&3), Some(&Value::Int(30)));
+        assert_eq!(slots.get(&60_000), Some(&Value::Int(99)));
+        assert_eq!(slots.keys_sorted(), vec![0, 3, 60_000]);
     }
 }

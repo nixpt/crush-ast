@@ -878,7 +878,7 @@ fn execute_one(
             }
             call_stack.push(Frame {
                 return_ip: Some(next_ip),
-                memory: HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: crate::vm::RetValue::Keep,
             });
             thread.ip = entry;
@@ -940,7 +940,7 @@ fn execute_one(
             }
             call_stack.push(Frame {
                 return_ip: Some(next_ip),
-                memory: HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: $on_ret,
             });
             thread.ip = entry;
@@ -1340,13 +1340,17 @@ fn execute_one(
                 }
                 Value::Str(s) => {
                     let idx = need_array_index(&idx_v)?;
-                    let len = s.chars().count();
-                    let actual = wrap_index(idx, len)?;
-                    let ch = s
-                        .chars()
-                        .nth(actual)
-                        .map(|c| c.to_string())
-                        .unwrap_or_default();
+                    let ch = if s.is_ascii() {
+                        let actual = wrap_index(idx, s.len())?;
+                        (s.as_bytes()[actual] as char).to_string()
+                    } else {
+                        let len = s.chars().count();
+                        let actual = wrap_index(idx, len)?;
+                        s.chars()
+                            .nth(actual)
+                            .map(|c| c.to_string())
+                            .unwrap_or_default()
+                    };
                     push!(Value::Str(ch));
                 }
                 _ => {
@@ -1656,7 +1660,7 @@ fn execute_one(
             }
             call_stack.push(Frame {
                 return_ip: Some(next_ip),
-                memory: HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: crate::vm::RetValue::Keep,
             });
             thread.ip = entry;
@@ -1715,7 +1719,7 @@ fn execute_one(
             }
             call_stack.push(Frame {
                 return_ip: Some(next_ip),
-                memory: HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: crate::vm::RetValue::Keep,
             });
             thread.ip = entry;
@@ -1743,7 +1747,7 @@ fn execute_one(
             }
             call_stack.push(Frame {
                 return_ip: Some(next_ip),
-                memory: HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: crate::vm::RetValue::Keep,
             });
             thread.ip = entry;

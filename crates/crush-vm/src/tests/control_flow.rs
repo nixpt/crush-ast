@@ -180,12 +180,12 @@ fn fault_unwinding_past_an_open_polyglot_capture_fails_the_block() {
     let mut call_stack = vec![
         Frame {
             return_ip: None,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         },
         Frame {
             return_ip: None,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         },
     ];
@@ -220,12 +220,12 @@ fn fault_unwinds_to_a_handler_inside_the_polyglot_block() {
     let mut call_stack = vec![
         Frame {
             return_ip: None,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         },
         Frame {
             return_ip: None,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         },
     ];
@@ -274,12 +274,12 @@ fn uncatchable_faults_are_refused_by_the_shared_unwinder() {
         let mut call_stack = vec![
             Frame {
                 return_ip: None,
-                memory: std::collections::HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: crate::vm::RetValue::Keep,
             },
             Frame {
                 return_ip: None,
-                memory: std::collections::HashMap::new(),
+                memory: crate::vm::FrameSlots::new(),
                 on_ret: crate::vm::RetValue::Keep,
             },
         ];
