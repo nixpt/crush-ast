@@ -3489,8 +3489,9 @@ mod tests {
 
     #[test]
     fn inline_int_add_48bit_overflow_errors() {
-        // INT48_MAX = (1 << 47) - 1; adding 1 must set ERR_ARITH_OVERFLOW ("arithmetic overflow"),
-        // matching FastVM's overflow error surface rather than wrapping silently.
+        // INT48_MAX = (1 << 47) - 1; the JIT NaN-boxes 48-bit ints, so adding 1
+        // must set ERR_ARITH_OVERFLOW ("arithmetic overflow") rather than wrapping
+        // (note: FastVM uses full i64 and yields Int(1 << 47) here).
         let int48_max: i64 = (1i64 << 47) - 1;
         let prog = make_prog(vec![
             (FastOp::PushInt, int48_max as u64, 0),
