@@ -37,7 +37,7 @@ js-sys = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 # `time.now_iso` for a run granted `time` (src/clock.rs), formatted as crush-lang-sdk does.
-kaal = "0.2.0"
+kaal = "0.2.1"
 console_error_panic_hook = { version = "0.1", optional = true }
 
 [features]

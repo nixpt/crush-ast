@@ -74,6 +74,31 @@ mod tests {
         );
     }
 
+    /// `%s` (Unix seconds) parsed with chrono, so it must keep working.
+    #[test]
+    fn parse_accepts_unix_seconds() {
+        let ok = |input: &str, fmt: &str| call("time.parse", vec![s(input), s(fmt)]);
+        assert_eq!(
+            ok("1790339696", "%s"),
+            Ok(Some(Value::Int(1_790_339_696_000)))
+        );
+        assert_eq!(ok("0", "%s"), Ok(Some(Value::Int(0))));
+        // Next to other fields it has to agree with them.
+        let both = "%s %Y-%m-%d %H:%M:%S";
+        assert_eq!(
+            ok("1790339696 2026-09-25 12:34:56", both),
+            Ok(Some(Value::Int(1_790_339_696_000)))
+        );
+        assert!(ok("1790339697 2026-09-25 12:34:56", both).is_err());
+        // Missing fields are filled in from it.
+        assert_eq!(
+            ok("1790339696 12:34:56", "%s %H:%M:%S"),
+            Ok(Some(Value::Int(1_790_339_696_000)))
+        );
+        assert!(ok("-5", "%s").is_err());
+        assert!(ok("soon", "%s").is_err());
+    }
+
     #[test]
     fn bad_inputs_are_errors_not_panics() {
         assert!(call("time.parse", vec![s("yesterday"), s("%Y-%m-%d %H:%M")]).is_err());

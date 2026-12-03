@@ -777,9 +777,9 @@ dependencies = [
 
 [[package]]
 name = "kaal"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "033d69f40d4a6471a20e1e9189f594f10c58578b78a491925c4801e55da1f2bf"
+checksum = "46cfc5045383cb0a72f1be6661b010f4ab7a7c34c2198a37ac525aedf32d1d88"
 
 [[package]]
 name = "lalrpop-util"
