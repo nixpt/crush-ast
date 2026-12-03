@@ -142,3 +142,53 @@ fn main() {
         .to_string();
     assert_eq!(first_line, "610|42|f|β");
 }
+
+#[test]
+fn unboxed_int_array_promotion_and_gc_safety() {
+    if !available("gcc") {
+        eprintln!("gcc not found; skipping unboxed_int_array_promotion_and_gc_safety");
+        return;
+    }
+    let source = r#"
+fn main() {
+    let a = [1, 2, 3, 9007199254740993];
+    a.push(3.5);
+    let b = [10, 20];
+    b.push(null);
+    let c = [100, 200];
+    c.push("hello");
+    let d = [1, 2, 3, 4];
+    d[1] = 2.5;
+    d[2] = "world";
+    d[3] = null;
+    let i = 0;
+    while i < 200 {
+        let tmp = "gc_" + "churn";
+        i = i + 1;
+    }
+    io.print(a[3], "|", a[4], "|", b[2], "|", c[2], "|", d[1], "|", d[2], "|", d[3]);
+    return 0;
+}
+"#;
+    let program = crush_frontend::compile_crush_source(source).expect("frontend");
+    let compiler = AotCompiler::new();
+    let so = compiler
+        .compile_c(&program, "unboxed_int_arr_promote_c", "gcc")
+        .expect("c backend");
+    let out = Command::new(env!("CARGO_BIN_EXE_crush-aot-runner"))
+        .env("CRUSH_GC_STRESS", "1")
+        .arg(&so)
+        .output()
+        .expect("run c binary");
+    assert!(
+        out.status.success(),
+        "C AOT promotion binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let first_line = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(first_line, "9007199254740993|3.5|null|hello|2.5|world|null");
+}
