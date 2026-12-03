@@ -1993,12 +1993,35 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                     "chained member/call after `?.` (`a?.b.c` / `a?.b()`)",
                 ));
             }
-            let pure_expr = |e: &Expr| -> bool {
-                matches!(e, Expr::Ident(_) | Expr::Lit(_) | Expr::This(_))
-            };
+            fn is_pure_opt_receiver(e: &Expr) -> bool {
+                match e {
+                    Expr::Ident(_) | Expr::Lit(_) | Expr::This(_) => true,
+                    Expr::Paren(p) => is_pure_opt_receiver(&p.expr),
+                    Expr::Member(m) => {
+                        is_pure_opt_receiver(&m.obj)
+                            && match &m.prop {
+                                MemberProp::Ident(_) => true,
+                                MemberProp::Computed(c) => is_pure_opt_receiver(&c.expr),
+                                MemberProp::PrivateName(_) => false,
+                            }
+                    }
+                    Expr::OptChain(o) => match o.base.as_ref() {
+                        OptChainBase::Member(m) => {
+                            is_pure_opt_receiver(&m.obj)
+                                && match &m.prop {
+                                    MemberProp::Ident(_) => true,
+                                    MemberProp::Computed(c) => is_pure_opt_receiver(&c.expr),
+                                    MemberProp::PrivateName(_) => false,
+                                }
+                        }
+                        OptChainBase::Call(_) => false,
+                    },
+                    _ => false,
+                }
+            }
             match base.as_ref() {
                 OptChainBase::Member(member) => {
-                    if !pure_expr(&member.obj) {
+                    if !is_pure_opt_receiver(&member.obj) {
                         return Err(unsupported(
                             "optional chaining through a complex/side-effecting expression",
                         ));
@@ -2038,7 +2061,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                     })
                 }
                 OptChainBase::Call(call) => {
-                    if !pure_expr(&call.callee) {
+                    if !is_pure_opt_receiver(&call.callee) {
                         return Err(unsupported(
                             "optional call through a complex/side-effecting callee",
                         ));
