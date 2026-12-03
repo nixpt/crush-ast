@@ -102,7 +102,9 @@ pub struct JitCompiler {
 impl JitCompiler {
     pub fn new() -> anyhow::Result<Self> {
         let mut flag_builder = settings::builder();
-        let _ = flag_builder.set("opt_level", "speed");
+        flag_builder
+            .set("opt_level", "speed")
+            .map_err(|e| anyhow::anyhow!("cranelift opt_level=speed: {e}"))?;
         let flags = settings::Flags::new(flag_builder);
         let b = cranelift_native::builder().map_err(|e| anyhow::anyhow!("{}", e))?;
         let isa = b.finish(flags).map_err(|e| anyhow::anyhow!("{:?}", e))?;
