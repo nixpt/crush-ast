@@ -14,6 +14,31 @@ add its entry after yours.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-03
+
+- Merge pull request #614 from nixpt/agent/vyoma/CRUSH-613-TRANSITIVE-DEPS
+- Merge pull request #603 from nixpt/agent/vyoma/CRUSH-AOTC-HARDEN
+- feat(crush-pkg): resolve transitive git/path dependencies with cycle & conflict detection
+- fix(crush-aotc): enforce 48-bit NaN-box int overflow and exclude CV_UNSET from cv_is_float
+- Merge pull request #598 from nixpt/agent/neo/KAAL-2D
+- Require kaal 0.2.1 and test time.parse with %s
+- Merge remote-tracking branch 'origin/main' into agent/neo/KAAL-2D
+- Merge pull request #597 from nixpt/agent/neo/KAAL-2B
+- Merge pull request #596 from nixpt/agent/vega/CRUSH-SECURITY-MD
+- crush-index, crush-frontend, crush-lang-sdk: use kaal instead of chrono
+- Merge remote-tracking branch 'origin/main' into agent/neo/KAAL-2B
+- Depend on the published kaal 0.2.0
+- Add SECURITY.md: scope, supported versions, private reporting
+- Merge pull request #595 from nixpt/agent/neo/KAAL-2B
+- crush-pkg, crush-web: read the clock through kaal instead of chrono
+- Merge pull request #594 from nixpt/agent/bhasha/SECFIX-3-ffi
+- Merge remote-tracking branch 'origin/main' into agent/bhasha/SECFIX-3-ffi
+- Merge main into agent/bhasha/SECFIX-3-ffi
+- feat(crush-ffi)!: soundness hardening of the safe API
+- crush-ffi 0.12: soundness hardening of the safe API
+
+
+
 - **Breaking** — soundness hardening of the crush-ffi safe API.
   - `FfiString::as_str` is now `unsafe fn` (with a `# Safety` section): `FfiString` is a
     plain `(ptr, len)` pair with public fields, so a safe dereference could not be sound.

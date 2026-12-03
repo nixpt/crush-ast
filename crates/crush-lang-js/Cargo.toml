@@ -32,7 +32,7 @@ js-boa = ["dep:boa_ast", "dep:boa_parser", "dep:boa_interner"]
 [dependencies]
 crush-cast.workspace = true
 crush-cosm.workspace = true
-crush-walker-core = { path = "../crush-walker-core", version = "0.12.0", default-features = false }
+crush-walker-core = { path = "../crush-walker-core", version = "0.13.0", default-features = false }
 anyhow.workspace = true
 serde_json.workspace = true
 swc_ecma_parser = { version = "41", optional = true }
