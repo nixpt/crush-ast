@@ -1,5 +1,7 @@
 //! CASM → Rust source code generator.
 
+use std::collections::HashMap;
+
 /// Transpile a CASM program to Rust source code.
 ///
 /// Fails with [`crate::UnsupportedOps`] if any instruction has no Rust
@@ -713,9 +715,26 @@ fn emit_function(
         out.push_str("args: &[RuntimeValue]) -> RuntimeValue {\n");
     }
 
-    // Locals map
+    // Collect all local variable names in deterministic instruction order and
+    // emit flat `Option<RuntimeValue>` slots instead of a HashMap<String, _>.
+    let mut local_slots: HashMap<String, usize> = HashMap::new();
+    let mut local_count: usize = 0;
+    for instr in &func.body {
+        if matches!(instr.op.as_str(), "load" | "store") {
+            let lname = instr.args["name"].as_str().unwrap_or("");
+            if !local_slots.contains_key(lname) {
+                local_slots.insert(lname.to_string(), local_count);
+                local_count += 1;
+            }
+        }
+    }
+
     out.push_str("    let mut stack: Vec<RuntimeValue> = Vec::with_capacity(64);\n");
-    out.push_str("    let mut locals: HashMap<String, RuntimeValue> = HashMap::new();\n");
+    for idx in 0..local_count {
+        out.push_str(&format!(
+            "    let mut __loc_{idx}: Option<RuntimeValue> = None;\n"
+        ));
+    }
 
     // Load parameters for non-main functions
     // Push function arguments onto the stack so that subsequent `store`
@@ -743,7 +762,7 @@ fn emit_function(
                 "                __pc = {};\n                continue;\n",
                 (i + 1).min(n)
             ));
-        } else if let Some(op) = emit_body(out, instr, i, n, to_check[i]) {
+        } else if let Some(op) = emit_body(out, instr, i, n, to_check[i], &local_slots) {
             unsupported.push(format!("{op} (fn {name}, instruction {i})"));
         }
         out.push_str("            }\n");
@@ -800,6 +819,7 @@ fn emit_body(
     this_pc: usize,
     total_instrs: usize,
     check_load: bool,
+    local_slots: &HashMap<String, usize>,
 ) -> Option<String> {
     let mut unsupported = None;
     let args = &instr.args;
@@ -859,25 +879,28 @@ fn emit_body(
 
         // ── Locals ──
         "load" => {
-            let name = rust_str_escape(args["name"].as_str().unwrap_or(""));
+            let raw_name = args["name"].as_str().unwrap_or("");
+            let slot = local_slots[raw_name];
+            let name = rust_str_escape(raw_name);
             if check_load {
                 // CRUSH-zorro-54: a local is unassigned until its first store
-                // (it isn't in `locals` yet); reading it then fails, as on the VM.
+                // (`None`); reading it then fails, as on the VM.
                 out.push_str(&format!(
-                    "{ind}stack.push(match locals.get(\"{name}\") {{ Some(v) => v.clone(), None => uninit_load(\"{name}\") }});\n"
+                    "{ind}stack.push(match &__loc_{slot} {{ Some(v) => v.clone(), None => uninit_load(\"{name}\") }});\n"
                 ));
             } else {
                 // Every path here stored to it first (`casm::assigned::loads_to_check`).
                 out.push_str(&format!(
-                    "{ind}stack.push(locals.get(\"{name}\").cloned().unwrap_or(RuntimeValue::Null));\n"
+                    "{ind}stack.push(__loc_{slot}.clone().unwrap_or(RuntimeValue::Null));\n"
                 ));
             }
             out.push_str(&next_pc_str);
         }
         "store" => {
-            let name = rust_str_escape(args["name"].as_str().unwrap_or(""));
+            let raw_name = args["name"].as_str().unwrap_or("");
+            let slot = local_slots[raw_name];
             out.push_str(&format!(
-                "{ind}let __v = stack.pop().unwrap_or(RuntimeValue::Null); locals.insert(\"{name}\".to_string(), __v);\n"
+                "{ind}__loc_{slot} = Some(stack.pop().unwrap_or(RuntimeValue::Null));\n"
             ));
             out.push_str(&next_pc_str);
         }
@@ -916,7 +939,7 @@ fn emit_body(
 
         // ── Math ops ──
         "math_pow" => {
-            out.push_str(&format!("{ind}{{ let (a,b)=pop2(&mut stack); let r=match (&a,&b) {{ (RuntimeValue::Float(x),RuntimeValue::Float(y))=>RuntimeValue::Float(x.powf(*y)), (RuntimeValue::Int(x),RuntimeValue::Int(y))=>RuntimeValue::Float((*x as f64).powf(*y as f64)), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
+            out.push_str(&format!("{ind}{{ let (a,b)=pop2(&mut stack); let r=match (&a,&b) {{ (RuntimeValue::Float(x),RuntimeValue::Float(y))=>RuntimeValue::Float(x.powf(*y)), (RuntimeValue::Int(x),RuntimeValue::Int(y))=>RuntimeValue::Float((*x as f64).powf(*y as f64)), (RuntimeValue::Int(x),RuntimeValue::Float(y))=>RuntimeValue::Float((*x as f64).powf(*y)), (RuntimeValue::Float(x),RuntimeValue::Int(y))=>RuntimeValue::Float(x.powf(*y as f64)), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
             out.push_str(&next_pc_str);
         }
         "math_sqrt" => {
@@ -924,7 +947,7 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "math_abs" => {
-            out.push_str(&format!("{ind}{{ let v=stack.pop().unwrap_or(RuntimeValue::Null); let r=match &v {{ RuntimeValue::Int(x)=>RuntimeValue::Int(x.abs()), RuntimeValue::Float(x)=>RuntimeValue::Float(x.abs()), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
+            out.push_str(&format!("{ind}{{ let v=stack.pop().unwrap_or(RuntimeValue::Null); let r=match &v {{ RuntimeValue::Int(x)=>x.checked_abs().map(RuntimeValue::Int).unwrap_or_else(|| arith_overflow()), RuntimeValue::Float(x)=>RuntimeValue::Float(x.abs()), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
             out.push_str(&next_pc_str);
         }
         "math_round" => {
@@ -1173,7 +1196,7 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "arr_get" | "index" => {
-            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM */ let __v = match __idx {{ RuntimeValue::Int(i) => wrap_index(i, s.chars().count()).and_then(|j| s.chars().nth(j)).map(|c| RuntimeValue::String(c.to_string())).unwrap_or(RuntimeValue::Null), _ => RuntimeValue::Null }}; stack.push(__v); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM */ let __v = match __idx {{ RuntimeValue::Int(i) => if s.is_ascii() {{ wrap_index(i, s.len()).map(|j| RuntimeValue::String((s.as_bytes()[j] as char).to_string())).unwrap_or(RuntimeValue::Null) }} else {{ wrap_index(i, s.chars().count()).and_then(|j| s.chars().nth(j)).map(|c| RuntimeValue::String(c.to_string())).unwrap_or(RuntimeValue::Null) }}, _ => RuntimeValue::Null }}; stack.push(__v); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
             out.push_str(&next_pc_str);
         }
         "arr_set" => {
@@ -1258,7 +1281,7 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_get" => {
-                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {
@@ -1516,6 +1539,8 @@ pub extern "C" fn crush_run_free(s: *mut std::ffi::c_char) {
         unsafe { drop(std::ffi::CString::from_raw(s)); }
     }
 }
+"#);
+}
 
 #[cfg(test)]
 mod tests {
@@ -1547,7 +1572,7 @@ mod tests {
     fn rust_aot_conv_chr_ord_are_emitted() {
         let source = "fn main() { return conv.ord(conv.chr(233)); }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("conv_chr_value"));
         assert!(rust_src.contains("conv_ord_value"));
     }
@@ -1556,16 +1581,16 @@ mod tests {
     fn rust_aot_io_print_emits_trailing_newline() {
         let source = "fn main() { print(\"hello\"); }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_print_line"), "generated Rust should contain io_print_line helper");
-        assert!(rust_src.contains("io_print_line(&[__v.to_string().as_str()])"), "io.print should use the newline helper via to_string");
+        assert!(rust_src.contains("io_print_line(&__refs)"), "io.print should use the newline helper via __refs");
     }
 
     #[test]
     fn rust_aot_io_read_emits_shared_line_semantics() {
         let source = "fn main() { let line = io.read(); return line; }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_read_line()"));
         assert!(rust_src.contains("RuntimeValue::String(io_read_line())"));
     }
@@ -1574,10 +1599,69 @@ mod tests {
     fn rust_aot_io_read_line_yields_null_at_eof() {
         let source = "fn main() { let line = io.read_line(); return line; }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_read_line_opt()"));
         assert!(rust_src.contains("io_read_line_opt().map_or(RuntimeValue::Null, RuntimeValue::String)"));
     }
-}
-"#);
+
+    #[test]
+    fn rust_aot_uses_flat_local_slots_deterministically() {
+        let source = "fn main() { let a = 1; let b = 2; a = a + b; return a; }";
+        let program = crush_frontend::compile_crush_source(source).expect("compile");
+        let src1 = gen_rust_source(&program).expect("codegen 1");
+        let src2 = gen_rust_source(&program).expect("codegen 2");
+        assert_eq!(src1, src2, "generated Rust source must be deterministic");
+        assert!(src1.contains("let mut __loc_0: Option<RuntimeValue> = None;"));
+        assert!(
+            !src1.contains("let mut locals: HashMap<String, RuntimeValue>"),
+            "functions must use flat local slots, not HashMap<String, RuntimeValue>"
+        );
+    }
+
+    #[test]
+    fn rust_aot_ascii_string_index_and_math_safety_emitted() {
+        let source = "fn main() { let s = \"abc\"; return s[1]; }";
+        let program = crush_frontend::compile_crush_source(source).expect("compile");
+        let rust_src = gen_rust_source(&program).expect("codegen");
+        assert!(rust_src.contains("if s.is_ascii()"), "string index should have O(1) ASCII fast path");
+
+        // Verify math_abs uses checked_abs and math_pow handles mixed int/float.
+        let func = casm::Function {
+            params: vec![],
+            locals: vec![],
+            type_hints: Default::default(),
+            body: vec![
+                casm::Instruction {
+                    op: "push_int".into(),
+                    args: serde_json::json!({"value": 2}),
+                    lang: None,
+                    meta: None,
+                },
+                casm::Instruction {
+                    op: "push_float".into(),
+                    args: serde_json::json!({"value": 3.0}),
+                    lang: None,
+                    meta: None,
+                },
+                casm::Instruction {
+                    op: "math_pow".into(),
+                    args: serde_json::json!({}),
+                    lang: None,
+                    meta: None,
+                },
+                casm::Instruction {
+                    op: "math_abs".into(),
+                    args: serde_json::json!({}),
+                    lang: None,
+                    meta: None,
+                },
+            ],
+        };
+        let mut prog = casm::Program::default();
+        prog.functions.insert("main".into(), func);
+        let math_src = gen_rust_source(&prog).expect("math codegen");
+        assert!(math_src.contains("x.checked_abs()"));
+        assert!(math_src.contains("(RuntimeValue::Int(x),RuntimeValue::Float(y))"));
+        assert!(math_src.contains("(RuntimeValue::Float(x),RuntimeValue::Int(y))"));
+    }
 }
