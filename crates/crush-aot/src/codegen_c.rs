@@ -638,7 +638,7 @@ static void _gc_collect(void) {
 }
 
 static inline void _gc_safepoint(void) {
-    if (_gc_stress || _gc_allocated >= _gc_threshold) _gc_collect();
+    if (__builtin_expect(_gc_stress || _gc_allocated >= _gc_threshold, 0)) _gc_collect();
 }
 
 static inline void  _push(Value v) { if (_sp == _stack_cap) _stack_grow(); _stack[_sp++] = v; }
@@ -1371,30 +1371,56 @@ fn emit_c_function(
         }
     }
 
-    out.push_str("    int _pc = 0;\n");
-    out.push_str("    while (1) {\n");
-    out.push_str("        _gc_safepoint();\n");
-    out.push_str("        switch (_pc) {\n");
+    // Pre-scan jump targets so we emit direct C labels `_L<i>:` only where
+    // jumped to, allowing straight-line basic blocks without a per-instruction
+    // `while (1) { switch (_pc) { ... } }` dispatch loop.
+    let mut jump_targets = std::collections::BTreeSet::new();
+    for instr in &func.body {
+        if matches!(instr.op.as_str(), "jmp" | "jmp_if" | "jmp_if_not")
+            && let Some(target) = instr.args["target"].as_u64()
+        {
+            jump_targets.insert((target as usize).min(n));
+        }
+    }
 
+    out.push_str("    _gc_safepoint();\n");
+
+    let mut instr_buf = String::new();
     for (i, instr) in func.body.iter().enumerate() {
-        out.push_str(&format!("            case {i}: {{\n"));
+        if jump_targets.contains(&i) {
+            out.push_str(&format!("    _L{i}:;\n"));
+        }
+        let next_pc = (i + 1).min(n);
         if let Some((kind, idx)) = sealed_new_obj(program, instr) {
             // COSM K1.4: a struct literal of a sealed Kind — the object
             // remembers the Kind's fields and refuses any other (as the VMs do).
-            let next_pc = (i + 1).min(n);
             out.push_str(&format!(
-                "                {{ int __oi = _alloc_object(); if (__oi >= 0) {{ _objects[__oi].sealed_kind = \"{}\"; _objects[__oi].sealed_fields = _cosm_sealed_{idx}; }} _push(__oi >= 0 ? mk_object(__oi) : mk_null()); }} _pc={next_pc}; break;\n",
+                "    {{ int __oi = _alloc_object(); if (__oi >= 0) {{ _objects[__oi].sealed_kind = \"{}\"; _objects[__oi].sealed_fields = _cosm_sealed_{idx}; }} _push(__oi >= 0 ? mk_object(__oi) : mk_null()); _gc_safepoint(); }}\n",
                 c_str_escape(kind)
             ));
-        } else if let Some(op) = emit_c_instr(out, instr, i, n, &local_index, to_check[i]) {
-            unsupported.push(format!("{op} (fn {name}, instruction {i})"));
+        } else {
+            instr_buf.clear();
+            if let Some(op) = emit_c_instr(&mut instr_buf, instr, i, n, &local_index, to_check[i])
+            {
+                unsupported.push(format!("{op} (fn {name}, instruction {i})"));
+            } else {
+                // Convert legacy fallthrough `_pc={next_pc}; break;` suffixes into
+                // straight-line execution; jump arms already emit `goto _L<t>;`.
+                let cleaned = instr_buf
+                    .replace(&format!("_pc={next_pc}; break;"), "")
+                    .replace(&format!("_pc = {next_pc}; break;"), "");
+                out.push_str(&cleaned);
+                if matches!(instr.op.as_str(), "new_array" | "new_obj" | "make_range") {
+                    out.push_str("    _gc_safepoint();\n");
+                }
+            }
         }
-        out.push_str("            }\n");
     }
 
-    out.push_str("            default: _lsp = __lb; return mk_null();\n");
-    out.push_str("        }\n");
-    out.push_str("    }\n");
+    if jump_targets.contains(&n) {
+        out.push_str(&format!("    _L{n}:;\n"));
+    }
+    out.push_str("    _lsp = __lb; return mk_null();\n");
     out.push_str("}\n\n");
 }
 
@@ -2070,34 +2096,34 @@ fn emit_c_instr(
         // ── Control flow ──
         "jmp" => {
             if let Some(target) = args["target"].as_u64() {
-                let t = target as usize;
-                out.push_str(&format!("                _pc = {t}; break;\n"));
-            } else {
-                out.push_str(&format!("                _pc = {next_pc}; break;\n"));
+                let t = (target as usize).min(total_instrs);
+                if t <= this_pc {
+                    out.push_str(&format!("                _gc_safepoint(); goto _L{t};\n"));
+                } else {
+                    out.push_str(&format!("                goto _L{t};\n"));
+                }
             }
         }
         "jmp_if" => {
             if let Some(target) = args["target"].as_u64() {
-                let t = target as usize;
+                let t = (target as usize).min(total_instrs);
+                let sp = if t <= this_pc { "_gc_safepoint(); " } else { "" };
                 out.push_str(&format!(
-                    "                if (_truthy(_peek())) {{ _pop(); _pc = {t}; break; }} else {{ _pop(); _pc = {next_pc}; break; }}\n"
+                    "                if (_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
             } else {
-                out.push_str(&format!(
-                    "                _pop(); _pc = {next_pc}; break;\n"
-                ));
+                out.push_str("                _pop();\n");
             }
         }
         "jmp_if_not" => {
             if let Some(target) = args["target"].as_u64() {
-                let t = target as usize;
+                let t = (target as usize).min(total_instrs);
+                let sp = if t <= this_pc { "_gc_safepoint(); " } else { "" };
                 out.push_str(&format!(
-                    "                if (!_truthy(_peek())) {{ _pop(); _pc = {t}; break; }} else {{ _pop(); _pc = {next_pc}; break; }}\n"
+                    "                if (!_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
             } else {
-                out.push_str(&format!(
-                    "                _pop(); _pc = {next_pc}; break;\n"
-                ));
+                out.push_str("                _pop();\n");
             }
         }
         // ── Green tasks without `spawn` (issue #161) ──
