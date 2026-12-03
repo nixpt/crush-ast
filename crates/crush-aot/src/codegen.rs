@@ -1,5 +1,7 @@
 //! CASM → Rust source code generator.
 
+use std::collections::HashMap;
+
 /// Transpile a CASM program to Rust source code.
 ///
 /// Fails with [`crate::UnsupportedOps`] if any instruction has no Rust
@@ -265,7 +267,41 @@ impl PartialEq for RuntimeValue {
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 fn emit_helpers(out: &mut String) {
-    out.push_str(r#"#[inline(always)]
+    out.push_str(r#"// Each call frame owns an isolated operand stack (an expression statement's
+// `pop` on an empty frame must never reach the caller's values), but the
+// buffers are recycled through a per-thread pool so a call does not hit the
+// allocator.
+thread_local! {
+    static __STACK_POOL: RefCell<Vec<Vec<RuntimeValue>>> = const { RefCell::new(Vec::new()) };
+}
+#[inline(always)]
+fn __stack_take() -> Vec<RuntimeValue> {
+    __STACK_POOL
+        .with(|p| p.borrow_mut().pop())
+        .unwrap_or_else(|| Vec::with_capacity(64))
+}
+#[inline(always)]
+fn __stack_give(mut s: Vec<RuntimeValue>) {
+    s.clear();
+    __STACK_POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() < 256 { p.push(s); }
+    });
+}
+/// Move a call's `argc` arguments off the caller's stack into the callee's,
+/// in order, padded or trimmed to `nparams` exactly like the old `&[args]`
+/// calling convention (missing arguments are `null`, extra ones dropped).
+#[inline(always)]
+fn __take_args(caller: &mut Vec<RuntimeValue>, argc: usize, nparams: usize, stack: &mut Vec<RuntimeValue>) {
+    let have = caller.len().min(argc);
+    let base = caller.len() - have;
+    for _ in have..argc { stack.push(RuntimeValue::Null); }
+    stack.extend(caller.drain(base..));
+    if stack.len() > nparams { stack.truncate(nparams); }
+    while stack.len() < nparams { stack.push(RuntimeValue::Null); }
+}
+
+#[inline(always)]
 fn truthy(v: &RuntimeValue) -> bool {
     // Canonical rule, same as every backend (CRUSH-134): null, false, 0,
     // 0.0, "" and empty collections are falsy.
@@ -280,6 +316,7 @@ fn truthy(v: &RuntimeValue) -> bool {
     }
 }
 
+#[inline(always)]
 fn pop2(stack: &mut Vec<RuntimeValue>) -> (RuntimeValue, RuntimeValue) {
     let b = stack.pop().unwrap_or(RuntimeValue::Null);
     let a = stack.pop().unwrap_or(RuntimeValue::Null);
@@ -464,6 +501,7 @@ fn bitnot(stack: &mut Vec<RuntimeValue>) {
     }
 }
 
+#[inline(always)]
 fn bin_arith(stack: &mut Vec<RuntimeValue>, iop: fn(i64,i64)->RuntimeValue, fop: fn(f64,f64)->f64) {
     let (a, b) = pop2(stack);
     let r = match (&a, &b) {
@@ -485,6 +523,7 @@ fn bin_arith(stack: &mut Vec<RuntimeValue>, iop: fn(i64,i64)->RuntimeValue, fop:
 ///
 /// MUST match crush-vm's scheduler.rs and portable_vm.rs exactly. These are separate
 /// implementations of the same language, and any divergence is a silent miscompile.
+#[inline(always)]
 fn bin_add(stack: &mut Vec<RuntimeValue>) {
     let is_str = |v: &RuntimeValue| matches!(v, RuntimeValue::String(_));
     let n = stack.len();
@@ -546,6 +585,7 @@ fn is_numeric_rtv(v: &RuntimeValue) -> bool {
     matches!(v, RuntimeValue::Int(_) | RuntimeValue::Float(_))
 }
 
+#[inline(always)]
 fn bin_cmp_eq_ne(stack: &mut Vec<RuntimeValue>, is_eq: bool) {
     let (a, b) = pop2(stack);
     let r = if is_numeric_rtv(&a) && is_numeric_rtv(&b) {
@@ -562,6 +602,7 @@ fn bin_cmp_eq_ne(stack: &mut Vec<RuntimeValue>, is_eq: bool) {
     stack.push(RuntimeValue::Bool(r));
 }
 
+#[inline(always)]
 fn bin_cmp_ordered(stack: &mut Vec<RuntimeValue>, icmp: fn(i64,i64)->bool, fcmp: fn(f64,f64)->bool) {
     let (a, b) = pop2(stack);
     // Two strings order lexicographically by code point (CRUSH-136); fed to
@@ -577,12 +618,14 @@ fn bin_cmp_ordered(stack: &mut Vec<RuntimeValue>, icmp: fn(i64,i64)->bool, fcmp:
     stack.push(RuntimeValue::Bool(cmp_numeric(&a, &b, icmp, fcmp)));
 }
 
+#[inline(always)]
 fn logic_op(stack: &mut Vec<RuntimeValue>, is_and: bool) {
     let (a, b) = pop2(stack);
     let ta = truthy(&a); let tb = truthy(&b);
     stack.push(RuntimeValue::Bool(if is_and { ta && tb } else { ta || tb }));
 }
 
+#[inline(always)]
 fn negate(stack: &mut Vec<RuntimeValue>) {
     match stack.pop().unwrap_or(RuntimeValue::Null) {
         RuntimeValue::Int(i) => stack.push(i.checked_neg().map(RuntimeValue::Int).unwrap_or_else(|| arith_overflow())),
@@ -594,11 +637,13 @@ fn negate(stack: &mut Vec<RuntimeValue>) {
     }
 }
 
+#[inline(always)]
 fn do_not(stack: &mut Vec<RuntimeValue>) {
     let v = !truthy(&stack.pop().unwrap_or(RuntimeValue::Null));
     stack.push(RuntimeValue::Bool(v));
 }
 
+#[inline(always)]
 fn wrap_index(idx: i64, len: usize) -> Option<usize> {
     let ilen = len as i64;
     let wrapped = if idx < 0 { ilen + idx } else { idx };
@@ -709,48 +754,116 @@ fn emit_function(
     out.push_str(&format!("#[inline(never)]\nfn {fn_name}("));
     if is_main {
         out.push_str(") -> RuntimeValue {\n");
+        out.push_str("    let mut stack: Vec<RuntimeValue> = __stack_take();\n");
     } else {
-        out.push_str("args: &[RuntimeValue]) -> RuntimeValue {\n");
+        let nparams = func.params.len();
+        out.push_str("__caller: &mut Vec<RuntimeValue>, __argc: usize) -> RuntimeValue {\n");
+        out.push_str("    let mut stack: Vec<RuntimeValue> = __stack_take();\n");
+        out.push_str(&format!(
+            "    __take_args(__caller, __argc, {nparams}, &mut stack);\n"
+        ));
     }
 
-    // Locals map
-    out.push_str("    let mut stack: Vec<RuntimeValue> = Vec::with_capacity(64);\n");
-    out.push_str("    let mut locals: HashMap<String, RuntimeValue> = HashMap::new();\n");
-
-    // Load parameters for non-main functions
-    // Push function arguments onto the stack so that subsequent `store`
-    // instructions (which pop from the stack into locals) work correctly.
-    if !is_main {
-        for (i, _param) in func.params.iter().enumerate() {
-            out.push_str(&format!(
-                "    stack.push(args.get({i}).cloned().unwrap_or(RuntimeValue::Null));\n"
-            ));
+    // Collect all local variable names in deterministic instruction order and
+    // emit flat `Option<RuntimeValue>` slots instead of a HashMap<String, _>.
+    let mut local_slots: HashMap<String, usize> = HashMap::new();
+    let mut local_count: usize = 0;
+    for instr in &func.body {
+        if matches!(instr.op.as_str(), "load" | "store") {
+            let lname = instr.args["name"].as_str().unwrap_or("");
+            if !local_slots.contains_key(lname) {
+                local_slots.insert(lname.to_string(), local_count);
+                local_count += 1;
+            }
         }
     }
 
-    // Dispatch loop
+    for idx in 0..local_count {
+        out.push_str(&format!(
+            "    let mut __loc_{idx}: Option<RuntimeValue> = None;\n"
+        ));
+    }
+
+    // Pre-compute basic-block leaders so straight-line instruction runs execute
+    // inside a single `match __pc` arm without per-instruction dispatch.
+    let mut leaders = std::collections::BTreeSet::new();
+    if n > 0 {
+        leaders.insert(0);
+    }
+    for (i, instr) in func.body.iter().enumerate() {
+        match instr.op.as_str() {
+            "jmp" | "jmp_if" | "jmp_if_not" => {
+                if let Some(target) = instr.args["target"].as_u64() {
+                    let t = target as usize;
+                    if t < n {
+                        leaders.insert(t);
+                    }
+                }
+                if i + 1 < n {
+                    leaders.insert(i + 1);
+                }
+            }
+            "ret" | "halt" if i + 1 < n => {
+                leaders.insert(i + 1);
+            }
+            _ => {}
+        }
+    }
+    let leader_vec: Vec<usize> = leaders.into_iter().collect();
+
+    // Dispatch loop (one arm per basic block)
     out.push_str("    let mut __pc: usize = 0;\n");
     out.push_str("    loop {\n");
     out.push_str("        match __pc {\n");
 
-    for (i, instr) in func.body.iter().enumerate() {
-        out.push_str(&format!("            {i} => {{\n"));
-        if let Some(sealed) = sealed_new_obj(program, instr) {
-            // COSM K1.4: a struct literal of a sealed Kind — the map
-            // remembers the Kind's fields and refuses any other (as the VMs do).
-            out.push_str(&format!("                stack.push(RuntimeValue::Object(Rc::new(RefCell::new({sealed}))));\n"));
+    let mut instr_buf = String::new();
+    for (bi, &start) in leader_vec.iter().enumerate() {
+        let end = leader_vec.get(bi + 1).copied().unwrap_or(n);
+        out.push_str(&format!("            {start} => {{\n"));
+        let mut terminated = false;
+        for i in start..end {
+            let instr = &func.body[i];
+            let next_pc = (i + 1).min(n);
+            if let Some(sealed) = sealed_new_obj(program, instr) {
+                // COSM K1.4: a struct literal of a sealed Kind — the map
+                // remembers the Kind's fields and refuses any other (as the VMs do).
+                out.push_str(&format!(
+                    "                stack.push(RuntimeValue::Object(Rc::new(RefCell::new({sealed}))));\n"
+                ));
+            } else {
+                instr_buf.clear();
+                if let Some(op) =
+                    emit_body(&mut instr_buf, instr, i, n, to_check[i], &local_slots)
+                {
+                    unsupported.push(format!("{op} (fn {name}, instruction {i})"));
+                } else {
+                    let is_ctrl = matches!(
+                        instr.op.as_str(),
+                        "jmp" | "jmp_if" | "jmp_if_not" | "ret" | "halt"
+                    );
+                    if is_ctrl {
+                        out.push_str(&instr_buf);
+                        terminated = true;
+                    } else {
+                        let suffix = format!(
+                            "                __pc = {next_pc};\n                continue;\n"
+                        );
+                        let stripped = instr_buf.strip_suffix(&suffix).unwrap_or(&instr_buf);
+                        out.push_str(stripped);
+                    }
+                }
+            }
+        }
+        if !terminated {
             out.push_str(&format!(
-                "                __pc = {};\n                continue;\n",
-                (i + 1).min(n)
+                "                __pc = {end};\n                continue;\n"
             ));
-        } else if let Some(op) = emit_body(out, instr, i, n, to_check[i]) {
-            unsupported.push(format!("{op} (fn {name}, instruction {i})"));
         }
         out.push_str("            }\n");
     }
 
     // Default case: halt
-    out.push_str("            _ => return stack.pop().unwrap_or(RuntimeValue::Null),\n");
+    out.push_str("            _ => { let __ret = stack.pop().unwrap_or(RuntimeValue::Null); __stack_give(stack); return __ret; }\n");
     out.push_str("        }\n");
     out.push_str("    }\n");
     out.push_str("}\n\n");
@@ -800,6 +913,7 @@ fn emit_body(
     this_pc: usize,
     total_instrs: usize,
     check_load: bool,
+    local_slots: &HashMap<String, usize>,
 ) -> Option<String> {
     let mut unsupported = None;
     let args = &instr.args;
@@ -859,25 +973,28 @@ fn emit_body(
 
         // ── Locals ──
         "load" => {
-            let name = rust_str_escape(args["name"].as_str().unwrap_or(""));
+            let raw_name = args["name"].as_str().unwrap_or("");
+            let slot = local_slots[raw_name];
+            let name = rust_str_escape(raw_name);
             if check_load {
                 // CRUSH-zorro-54: a local is unassigned until its first store
-                // (it isn't in `locals` yet); reading it then fails, as on the VM.
+                // (`None`); reading it then fails, as on the VM.
                 out.push_str(&format!(
-                    "{ind}stack.push(match locals.get(\"{name}\") {{ Some(v) => v.clone(), None => uninit_load(\"{name}\") }});\n"
+                    "{ind}stack.push(match &__loc_{slot} {{ Some(v) => v.clone(), None => uninit_load(\"{name}\") }});\n"
                 ));
             } else {
                 // Every path here stored to it first (`casm::assigned::loads_to_check`).
                 out.push_str(&format!(
-                    "{ind}stack.push(locals.get(\"{name}\").cloned().unwrap_or(RuntimeValue::Null));\n"
+                    "{ind}stack.push(__loc_{slot}.clone().unwrap_or(RuntimeValue::Null));\n"
                 ));
             }
             out.push_str(&next_pc_str);
         }
         "store" => {
-            let name = rust_str_escape(args["name"].as_str().unwrap_or(""));
+            let raw_name = args["name"].as_str().unwrap_or("");
+            let slot = local_slots[raw_name];
             out.push_str(&format!(
-                "{ind}let __v = stack.pop().unwrap_or(RuntimeValue::Null); locals.insert(\"{name}\".to_string(), __v);\n"
+                "{ind}__loc_{slot} = Some(stack.pop().unwrap_or(RuntimeValue::Null));\n"
             ));
             out.push_str(&next_pc_str);
         }
@@ -916,7 +1033,7 @@ fn emit_body(
 
         // ── Math ops ──
         "math_pow" => {
-            out.push_str(&format!("{ind}{{ let (a,b)=pop2(&mut stack); let r=match (&a,&b) {{ (RuntimeValue::Float(x),RuntimeValue::Float(y))=>RuntimeValue::Float(x.powf(*y)), (RuntimeValue::Int(x),RuntimeValue::Int(y))=>RuntimeValue::Float((*x as f64).powf(*y as f64)), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
+            out.push_str(&format!("{ind}{{ let (a,b)=pop2(&mut stack); let r=match (&a,&b) {{ (RuntimeValue::Float(x),RuntimeValue::Float(y))=>RuntimeValue::Float(x.powf(*y)), (RuntimeValue::Int(x),RuntimeValue::Int(y))=>RuntimeValue::Float((*x as f64).powf(*y as f64)), (RuntimeValue::Int(x),RuntimeValue::Float(y))=>RuntimeValue::Float((*x as f64).powf(*y)), (RuntimeValue::Float(x),RuntimeValue::Int(y))=>RuntimeValue::Float(x.powf(*y as f64)), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
             out.push_str(&next_pc_str);
         }
         "math_sqrt" => {
@@ -924,7 +1041,7 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "math_abs" => {
-            out.push_str(&format!("{ind}{{ let v=stack.pop().unwrap_or(RuntimeValue::Null); let r=match &v {{ RuntimeValue::Int(x)=>RuntimeValue::Int(x.abs()), RuntimeValue::Float(x)=>RuntimeValue::Float(x.abs()), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
+            out.push_str(&format!("{ind}{{ let v=stack.pop().unwrap_or(RuntimeValue::Null); let r=match &v {{ RuntimeValue::Int(x)=>x.checked_abs().map(RuntimeValue::Int).unwrap_or_else(|| arith_overflow()), RuntimeValue::Float(x)=>RuntimeValue::Float(x.abs()), _=>RuntimeValue::Null }}; stack.push(r); }}\n"));
             out.push_str(&next_pc_str);
         }
         "math_round" => {
@@ -1137,7 +1254,7 @@ fn emit_body(
 
         "ret" | "halt" => {
             out.push_str(&format!(
-                "{ind}return stack.pop().unwrap_or(RuntimeValue::Null);\n"
+                "{ind}{{ let __ret = stack.pop().unwrap_or(RuntimeValue::Null); __stack_give(stack); return __ret; }}\n"
             ));
         }
 
@@ -1152,14 +1269,17 @@ fn emit_body(
             let target = args["function"].as_str().unwrap_or("");
             let argc = args.get("argc").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let fn_name = sanitize_fn_name(target);
-            out.push_str(&format!(
-                "{ind}{{ let mut __args = Vec::with_capacity({argc});\n\
-                 {ind}  for _ in 0..{argc} {{ __args.push(stack.pop().unwrap_or(RuntimeValue::Null)); }}\n\
-                 {ind}  __args.reverse();\n\
-                 {ind}  let __result = {fn_name}(&__args);\n\
-                 {ind}  stack.push(__result);\n\
-                 {ind}}}\n"
-            ));
+            if target == "main" {
+                // `main` takes no arguments; the old convention popped and
+                // discarded any the call site passed.
+                out.push_str(&format!(
+                    "{ind}{{ for _ in 0..{argc} {{ stack.pop(); }} let __result = {fn_name}(); stack.push(__result); }}\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{ind}{{ let __result = {fn_name}(&mut stack, {argc}); stack.push(__result); }}\n"
+                ));
+            }
             out.push_str(&next_pc_str);
         }
 
@@ -1173,7 +1293,7 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "arr_get" | "index" => {
-            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM */ let __v = match __idx {{ RuntimeValue::Int(i) => wrap_index(i, s.chars().count()).and_then(|j| s.chars().nth(j)).map(|c| RuntimeValue::String(c.to_string())).unwrap_or(RuntimeValue::Null), _ => RuntimeValue::Null }}; stack.push(__v); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM */ let __v = match __idx {{ RuntimeValue::Int(i) => if s.is_ascii() {{ wrap_index(i, s.len()).map(|j| RuntimeValue::String((s.as_bytes()[j] as char).to_string())).unwrap_or(RuntimeValue::Null) }} else {{ wrap_index(i, s.chars().count()).and_then(|j| s.chars().nth(j)).map(|c| RuntimeValue::String(c.to_string())).unwrap_or(RuntimeValue::Null) }}, _ => RuntimeValue::Null }}; stack.push(__v); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
             out.push_str(&next_pc_str);
         }
         "arr_set" => {
@@ -1258,7 +1378,7 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_get" => {
-                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {
@@ -1516,6 +1636,8 @@ pub extern "C" fn crush_run_free(s: *mut std::ffi::c_char) {
         unsafe { drop(std::ffi::CString::from_raw(s)); }
     }
 }
+"#);
+}
 
 #[cfg(test)]
 mod tests {
@@ -1547,7 +1669,7 @@ mod tests {
     fn rust_aot_conv_chr_ord_are_emitted() {
         let source = "fn main() { return conv.ord(conv.chr(233)); }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("conv_chr_value"));
         assert!(rust_src.contains("conv_ord_value"));
     }
@@ -1556,16 +1678,16 @@ mod tests {
     fn rust_aot_io_print_emits_trailing_newline() {
         let source = "fn main() { print(\"hello\"); }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_print_line"), "generated Rust should contain io_print_line helper");
-        assert!(rust_src.contains("io_print_line(&[__v.to_string().as_str()])"), "io.print should use the newline helper via to_string");
+        assert!(rust_src.contains("io_print_line(&__refs)"), "io.print should use the newline helper via __refs");
     }
 
     #[test]
     fn rust_aot_io_read_emits_shared_line_semantics() {
         let source = "fn main() { let line = io.read(); return line; }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_read_line()"));
         assert!(rust_src.contains("RuntimeValue::String(io_read_line())"));
     }
@@ -1574,10 +1696,69 @@ mod tests {
     fn rust_aot_io_read_line_yields_null_at_eof() {
         let source = "fn main() { let line = io.read_line(); return line; }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
-        let rust_src = gen_rust_source(&program);
+        let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_read_line_opt()"));
         assert!(rust_src.contains("io_read_line_opt().map_or(RuntimeValue::Null, RuntimeValue::String)"));
     }
-}
-"#);
+
+    #[test]
+    fn rust_aot_uses_flat_local_slots_deterministically() {
+        let source = "fn main() { let a = 1; let b = 2; a = a + b; return a; }";
+        let program = crush_frontend::compile_crush_source(source).expect("compile");
+        let src1 = gen_rust_source(&program).expect("codegen 1");
+        let src2 = gen_rust_source(&program).expect("codegen 2");
+        assert_eq!(src1, src2, "generated Rust source must be deterministic");
+        assert!(src1.contains("let mut __loc_0: Option<RuntimeValue> = None;"));
+        assert!(
+            !src1.contains("let mut locals: HashMap<String, RuntimeValue>"),
+            "functions must use flat local slots, not HashMap<String, RuntimeValue>"
+        );
+    }
+
+    #[test]
+    fn rust_aot_ascii_string_index_and_math_safety_emitted() {
+        let source = "fn main() { let s = \"abc\"; return s[1]; }";
+        let program = crush_frontend::compile_crush_source(source).expect("compile");
+        let rust_src = gen_rust_source(&program).expect("codegen");
+        assert!(rust_src.contains("if s.is_ascii()"), "string index should have O(1) ASCII fast path");
+
+        // Verify math_abs uses checked_abs and math_pow handles mixed int/float.
+        let func = casm::Function {
+            params: vec![],
+            locals: vec![],
+            type_hints: Default::default(),
+            body: vec![
+                casm::Instruction {
+                    op: "push_int".into(),
+                    args: serde_json::json!({"value": 2}),
+                    lang: None,
+                    meta: None,
+                },
+                casm::Instruction {
+                    op: "push_float".into(),
+                    args: serde_json::json!({"value": 3.0}),
+                    lang: None,
+                    meta: None,
+                },
+                casm::Instruction {
+                    op: "math_pow".into(),
+                    args: serde_json::json!({}),
+                    lang: None,
+                    meta: None,
+                },
+                casm::Instruction {
+                    op: "math_abs".into(),
+                    args: serde_json::json!({}),
+                    lang: None,
+                    meta: None,
+                },
+            ],
+        };
+        let mut prog = casm::Program::default();
+        prog.functions.insert("main".into(), func);
+        let math_src = gen_rust_source(&prog).expect("math codegen");
+        assert!(math_src.contains("x.checked_abs()"));
+        assert!(math_src.contains("(RuntimeValue::Int(x),RuntimeValue::Float(y))"));
+        assert!(math_src.contains("(RuntimeValue::Float(x),RuntimeValue::Int(y))"));
+    }
 }
