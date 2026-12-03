@@ -115,9 +115,15 @@ fn index_str(s: &str, key: &RuntimeValue, arena: &mut Arena) -> Result<RuntimeVa
     let RuntimeValue::Int(idx) = *key else {
         return Err(FastError::BadIndex(cvm1_type_name(key, arena)));
     };
-    let len = s.chars().count();
-    let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
-    let c = s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default();
+    let c = if s.is_ascii() {
+        let len = s.len();
+        let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+        (s.as_bytes()[i] as char).to_string()
+    } else {
+        let len = s.chars().count();
+        let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+        s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default()
+    };
     Ok(RuntimeValue::Ref(arena.alloc(Object::Str(c))))
 }
 

@@ -77,7 +77,7 @@ pub struct Frame {
     /// Return instruction pointer (None for entry function).
     pub return_ip: Option<usize>,
     /// Local memory slots.
-    pub memory: std::collections::HashMap<u16, Value>,
+    pub memory: crate::vm::FrameSlots,
     /// What this frame's `RET` does with the callee's return value (see
     /// `crate::vm::RetValue`): accessor calls run as ordinary calls on
     /// this stack since the CRUSH-285 review.
@@ -88,7 +88,7 @@ impl Frame {
     pub fn new(return_ip: Option<usize>) -> Self {
         Self {
             return_ip,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         }
     }
@@ -263,7 +263,7 @@ impl PortableVm {
         // Initialize call stack with entry frame
         let call_stack = vec![Frame {
             return_ip: None,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         }];
 
@@ -550,15 +550,14 @@ impl PortableVm {
             Some(callee) => callee.return_ip?,
             None => self.ip,
         };
-        let mut slots: Vec<u16> = frame.memory.keys().copied().collect();
-        slots.sort_unstable();
+        let slots = frame.memory.keys_sorted();
         Some(crate::debug::FrameSnapshot {
             depth,
             function: self.function_at(ip).map(str::to_string),
             ip,
             locals: slots
                 .into_iter()
-                .map(|slot| (slot, redactor.view(&frame.memory[&slot])))
+                .filter_map(|slot| Some((slot, redactor.view(frame.memory.get(&slot)?))))
                 .collect(),
         })
     }
@@ -1473,13 +1472,17 @@ impl PortableVm {
                     }
                     Value::Str(s) => {
                         let idx = need_array_index(&idx_v)?;
-                        let len = s.chars().count();
-                        let actual = wrap_index(idx, len)?;
-                        let ch = s
-                            .chars()
-                            .nth(actual)
-                            .map(|c| c.to_string())
-                            .unwrap_or_default();
+                        let ch = if s.is_ascii() {
+                            let actual = wrap_index(idx, s.len())?;
+                            (s.as_bytes()[actual] as char).to_string()
+                        } else {
+                            let len = s.chars().count();
+                            let actual = wrap_index(idx, len)?;
+                            s.chars()
+                                .nth(actual)
+                                .map(|c| c.to_string())
+                                .unwrap_or_default()
+                        };
                         self.push(Value::Str(ch));
                     }
                     _ => {

@@ -419,17 +419,33 @@ str_cap!(StrRepeatCap, "repeat", 2, |args: &[Value]| {
 
 str_cap!(StrSubstringCap, "substring", 3, |args: &[Value]| {
     let s = get_str(args, 0)?;
-    let start = get_int(args, 1)? as usize;
-    let end = get_int(args, 2)? as usize;
+    let start_i = get_int(args, 1)?;
+    let end_i = get_int(args, 2)?;
+    let start = start_i.max(0) as usize;
+    let end = end_i.max(0) as usize;
     let end = end.min(s.len());
     let start = start.min(end);
+    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        return Err(format!(
+            "str.substring: byte range {start}..{end} is not on a UTF-8 character boundary"
+        ));
+    }
     Ok(Some(Value::Str(s[start..end].to_string())))
 });
 
 str_cap!(StrCharAtCap, "char_at", 2, |args: &[Value]| {
     let s = get_str(args, 0)?;
-    let idx = get_int(args, 1)? as usize;
-    match s.chars().nth(idx) {
+    let idx_i = get_int(args, 1)?;
+    if idx_i < 0 {
+        return Ok(Some(Value::Str(String::new())));
+    }
+    let idx = idx_i as usize;
+    let ch = if s.is_ascii() {
+        s.as_bytes().get(idx).map(|&b| b as char)
+    } else {
+        s.chars().nth(idx)
+    };
+    match ch {
         Some(c) => Ok(Some(Value::Str(c.to_string()))),
         None => Ok(Some(Value::Str(String::new()))),
     }
@@ -2811,6 +2827,52 @@ mod tests {
                 Value::Str("b".to_string()),
                 Value::Str("c".to_string()),
             ]))
+        );
+    }
+
+    #[cfg(feature = "stdlib")]
+    #[test]
+    fn test_str_substring_rejects_non_utf8_boundary_and_clamps_negatives() {
+        let caps = setup_caps();
+        let cap = caps.get("str.substring").unwrap();
+        // "héllo": 'h' is byte 0, 'é' is bytes 1..3 — slicing at byte 2 used to panic
+        let err = cap.call(vec![
+            Value::Str("héllo".to_string()),
+            Value::Int(1),
+            Value::Int(2),
+        ]);
+        assert!(err.is_err(), "mid-UTF-8-char slice must return Err, not panic");
+
+        // Negative end index must clamp to 0 (empty), not wrap to usize::MAX
+        let res = cap
+            .call(vec![
+                Value::Str("hello".to_string()),
+                Value::Int(0),
+                Value::Int(-1),
+            ])
+            .unwrap();
+        assert_eq!(res, Some(Value::Str(String::new())));
+    }
+
+    #[cfg(feature = "stdlib")]
+    #[test]
+    fn test_str_char_at_ascii_utf8_and_negative() {
+        let caps = setup_caps();
+        let cap = caps.get("str.char_at").unwrap();
+        assert_eq!(
+            cap.call(vec![Value::Str("hello".to_string()), Value::Int(4)])
+                .unwrap(),
+            Some(Value::Str("o".to_string()))
+        );
+        assert_eq!(
+            cap.call(vec![Value::Str("héllo".to_string()), Value::Int(1)])
+                .unwrap(),
+            Some(Value::Str("é".to_string()))
+        );
+        assert_eq!(
+            cap.call(vec![Value::Str("hello".to_string()), Value::Int(-1)])
+                .unwrap(),
+            Some(Value::Str(String::new()))
         );
     }
 }
