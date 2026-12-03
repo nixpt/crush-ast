@@ -267,7 +267,41 @@ impl PartialEq for RuntimeValue {
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 fn emit_helpers(out: &mut String) {
-    out.push_str(r#"#[inline(always)]
+    out.push_str(r#"// Each call frame owns an isolated operand stack (an expression statement's
+// `pop` on an empty frame must never reach the caller's values), but the
+// buffers are recycled through a per-thread pool so a call does not hit the
+// allocator.
+thread_local! {
+    static __STACK_POOL: RefCell<Vec<Vec<RuntimeValue>>> = const { RefCell::new(Vec::new()) };
+}
+#[inline(always)]
+fn __stack_take() -> Vec<RuntimeValue> {
+    __STACK_POOL
+        .with(|p| p.borrow_mut().pop())
+        .unwrap_or_else(|| Vec::with_capacity(64))
+}
+#[inline(always)]
+fn __stack_give(mut s: Vec<RuntimeValue>) {
+    s.clear();
+    __STACK_POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() < 256 { p.push(s); }
+    });
+}
+/// Move a call's `argc` arguments off the caller's stack into the callee's,
+/// in order, padded or trimmed to `nparams` exactly like the old `&[args]`
+/// calling convention (missing arguments are `null`, extra ones dropped).
+#[inline(always)]
+fn __take_args(caller: &mut Vec<RuntimeValue>, argc: usize, nparams: usize, stack: &mut Vec<RuntimeValue>) {
+    let have = caller.len().min(argc);
+    let base = caller.len() - have;
+    for _ in have..argc { stack.push(RuntimeValue::Null); }
+    stack.extend(caller.drain(base..));
+    if stack.len() > nparams { stack.truncate(nparams); }
+    while stack.len() < nparams { stack.push(RuntimeValue::Null); }
+}
+
+#[inline(always)]
 fn truthy(v: &RuntimeValue) -> bool {
     // Canonical rule, same as every backend (CRUSH-134): null, false, 0,
     // 0.0, "" and empty collections are falsy.
@@ -282,6 +316,7 @@ fn truthy(v: &RuntimeValue) -> bool {
     }
 }
 
+#[inline(always)]
 fn pop2(stack: &mut Vec<RuntimeValue>) -> (RuntimeValue, RuntimeValue) {
     let b = stack.pop().unwrap_or(RuntimeValue::Null);
     let a = stack.pop().unwrap_or(RuntimeValue::Null);
@@ -466,6 +501,7 @@ fn bitnot(stack: &mut Vec<RuntimeValue>) {
     }
 }
 
+#[inline(always)]
 fn bin_arith(stack: &mut Vec<RuntimeValue>, iop: fn(i64,i64)->RuntimeValue, fop: fn(f64,f64)->f64) {
     let (a, b) = pop2(stack);
     let r = match (&a, &b) {
@@ -487,6 +523,7 @@ fn bin_arith(stack: &mut Vec<RuntimeValue>, iop: fn(i64,i64)->RuntimeValue, fop:
 ///
 /// MUST match crush-vm's scheduler.rs and portable_vm.rs exactly. These are separate
 /// implementations of the same language, and any divergence is a silent miscompile.
+#[inline(always)]
 fn bin_add(stack: &mut Vec<RuntimeValue>) {
     let is_str = |v: &RuntimeValue| matches!(v, RuntimeValue::String(_));
     let n = stack.len();
@@ -548,6 +585,7 @@ fn is_numeric_rtv(v: &RuntimeValue) -> bool {
     matches!(v, RuntimeValue::Int(_) | RuntimeValue::Float(_))
 }
 
+#[inline(always)]
 fn bin_cmp_eq_ne(stack: &mut Vec<RuntimeValue>, is_eq: bool) {
     let (a, b) = pop2(stack);
     let r = if is_numeric_rtv(&a) && is_numeric_rtv(&b) {
@@ -564,6 +602,7 @@ fn bin_cmp_eq_ne(stack: &mut Vec<RuntimeValue>, is_eq: bool) {
     stack.push(RuntimeValue::Bool(r));
 }
 
+#[inline(always)]
 fn bin_cmp_ordered(stack: &mut Vec<RuntimeValue>, icmp: fn(i64,i64)->bool, fcmp: fn(f64,f64)->bool) {
     let (a, b) = pop2(stack);
     // Two strings order lexicographically by code point (CRUSH-136); fed to
@@ -579,12 +618,14 @@ fn bin_cmp_ordered(stack: &mut Vec<RuntimeValue>, icmp: fn(i64,i64)->bool, fcmp:
     stack.push(RuntimeValue::Bool(cmp_numeric(&a, &b, icmp, fcmp)));
 }
 
+#[inline(always)]
 fn logic_op(stack: &mut Vec<RuntimeValue>, is_and: bool) {
     let (a, b) = pop2(stack);
     let ta = truthy(&a); let tb = truthy(&b);
     stack.push(RuntimeValue::Bool(if is_and { ta && tb } else { ta || tb }));
 }
 
+#[inline(always)]
 fn negate(stack: &mut Vec<RuntimeValue>) {
     match stack.pop().unwrap_or(RuntimeValue::Null) {
         RuntimeValue::Int(i) => stack.push(i.checked_neg().map(RuntimeValue::Int).unwrap_or_else(|| arith_overflow())),
@@ -596,11 +637,13 @@ fn negate(stack: &mut Vec<RuntimeValue>) {
     }
 }
 
+#[inline(always)]
 fn do_not(stack: &mut Vec<RuntimeValue>) {
     let v = !truthy(&stack.pop().unwrap_or(RuntimeValue::Null));
     stack.push(RuntimeValue::Bool(v));
 }
 
+#[inline(always)]
 fn wrap_index(idx: i64, len: usize) -> Option<usize> {
     let ilen = len as i64;
     let wrapped = if idx < 0 { ilen + idx } else { idx };
@@ -711,8 +754,14 @@ fn emit_function(
     out.push_str(&format!("#[inline(never)]\nfn {fn_name}("));
     if is_main {
         out.push_str(") -> RuntimeValue {\n");
+        out.push_str("    let mut stack: Vec<RuntimeValue> = __stack_take();\n");
     } else {
-        out.push_str("args: &[RuntimeValue]) -> RuntimeValue {\n");
+        let nparams = func.params.len();
+        out.push_str("__caller: &mut Vec<RuntimeValue>, __argc: usize) -> RuntimeValue {\n");
+        out.push_str("    let mut stack: Vec<RuntimeValue> = __stack_take();\n");
+        out.push_str(&format!(
+            "    __take_args(__caller, __argc, {nparams}, &mut stack);\n"
+        ));
     }
 
     // Collect all local variable names in deterministic instruction order and
@@ -729,47 +778,92 @@ fn emit_function(
         }
     }
 
-    out.push_str("    let mut stack: Vec<RuntimeValue> = Vec::with_capacity(64);\n");
     for idx in 0..local_count {
         out.push_str(&format!(
             "    let mut __loc_{idx}: Option<RuntimeValue> = None;\n"
         ));
     }
 
-    // Load parameters for non-main functions
-    // Push function arguments onto the stack so that subsequent `store`
-    // instructions (which pop from the stack into locals) work correctly.
-    if !is_main {
-        for (i, _param) in func.params.iter().enumerate() {
-            out.push_str(&format!(
-                "    stack.push(args.get({i}).cloned().unwrap_or(RuntimeValue::Null));\n"
-            ));
+    // Pre-compute basic-block leaders so straight-line instruction runs execute
+    // inside a single `match __pc` arm without per-instruction dispatch.
+    let mut leaders = std::collections::BTreeSet::new();
+    if n > 0 {
+        leaders.insert(0);
+    }
+    for (i, instr) in func.body.iter().enumerate() {
+        match instr.op.as_str() {
+            "jmp" | "jmp_if" | "jmp_if_not" => {
+                if let Some(target) = instr.args["target"].as_u64() {
+                    let t = target as usize;
+                    if t < n {
+                        leaders.insert(t);
+                    }
+                }
+                if i + 1 < n {
+                    leaders.insert(i + 1);
+                }
+            }
+            "ret" | "halt" if i + 1 < n => {
+                leaders.insert(i + 1);
+            }
+            _ => {}
         }
     }
+    let leader_vec: Vec<usize> = leaders.into_iter().collect();
 
-    // Dispatch loop
+    // Dispatch loop (one arm per basic block)
     out.push_str("    let mut __pc: usize = 0;\n");
     out.push_str("    loop {\n");
     out.push_str("        match __pc {\n");
 
-    for (i, instr) in func.body.iter().enumerate() {
-        out.push_str(&format!("            {i} => {{\n"));
-        if let Some(sealed) = sealed_new_obj(program, instr) {
-            // COSM K1.4: a struct literal of a sealed Kind — the map
-            // remembers the Kind's fields and refuses any other (as the VMs do).
-            out.push_str(&format!("                stack.push(RuntimeValue::Object(Rc::new(RefCell::new({sealed}))));\n"));
+    let mut instr_buf = String::new();
+    for (bi, &start) in leader_vec.iter().enumerate() {
+        let end = leader_vec.get(bi + 1).copied().unwrap_or(n);
+        out.push_str(&format!("            {start} => {{\n"));
+        let mut terminated = false;
+        for i in start..end {
+            let instr = &func.body[i];
+            let next_pc = (i + 1).min(n);
+            if let Some(sealed) = sealed_new_obj(program, instr) {
+                // COSM K1.4: a struct literal of a sealed Kind — the map
+                // remembers the Kind's fields and refuses any other (as the VMs do).
+                out.push_str(&format!(
+                    "                stack.push(RuntimeValue::Object(Rc::new(RefCell::new({sealed}))));\n"
+                ));
+            } else {
+                instr_buf.clear();
+                if let Some(op) =
+                    emit_body(&mut instr_buf, instr, i, n, to_check[i], &local_slots)
+                {
+                    unsupported.push(format!("{op} (fn {name}, instruction {i})"));
+                } else {
+                    let is_ctrl = matches!(
+                        instr.op.as_str(),
+                        "jmp" | "jmp_if" | "jmp_if_not" | "ret" | "halt"
+                    );
+                    if is_ctrl {
+                        out.push_str(&instr_buf);
+                        terminated = true;
+                    } else {
+                        let suffix = format!(
+                            "                __pc = {next_pc};\n                continue;\n"
+                        );
+                        let stripped = instr_buf.strip_suffix(&suffix).unwrap_or(&instr_buf);
+                        out.push_str(stripped);
+                    }
+                }
+            }
+        }
+        if !terminated {
             out.push_str(&format!(
-                "                __pc = {};\n                continue;\n",
-                (i + 1).min(n)
+                "                __pc = {end};\n                continue;\n"
             ));
-        } else if let Some(op) = emit_body(out, instr, i, n, to_check[i], &local_slots) {
-            unsupported.push(format!("{op} (fn {name}, instruction {i})"));
         }
         out.push_str("            }\n");
     }
 
     // Default case: halt
-    out.push_str("            _ => return stack.pop().unwrap_or(RuntimeValue::Null),\n");
+    out.push_str("            _ => { let __ret = stack.pop().unwrap_or(RuntimeValue::Null); __stack_give(stack); return __ret; }\n");
     out.push_str("        }\n");
     out.push_str("    }\n");
     out.push_str("}\n\n");
@@ -1160,7 +1254,7 @@ fn emit_body(
 
         "ret" | "halt" => {
             out.push_str(&format!(
-                "{ind}return stack.pop().unwrap_or(RuntimeValue::Null);\n"
+                "{ind}{{ let __ret = stack.pop().unwrap_or(RuntimeValue::Null); __stack_give(stack); return __ret; }}\n"
             ));
         }
 
@@ -1175,14 +1269,17 @@ fn emit_body(
             let target = args["function"].as_str().unwrap_or("");
             let argc = args.get("argc").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let fn_name = sanitize_fn_name(target);
-            out.push_str(&format!(
-                "{ind}{{ let mut __args = Vec::with_capacity({argc});\n\
-                 {ind}  for _ in 0..{argc} {{ __args.push(stack.pop().unwrap_or(RuntimeValue::Null)); }}\n\
-                 {ind}  __args.reverse();\n\
-                 {ind}  let __result = {fn_name}(&__args);\n\
-                 {ind}  stack.push(__result);\n\
-                 {ind}}}\n"
-            ));
+            if target == "main" {
+                // `main` takes no arguments; the old convention popped and
+                // discarded any the call site passed.
+                out.push_str(&format!(
+                    "{ind}{{ for _ in 0..{argc} {{ stack.pop(); }} let __result = {fn_name}(); stack.push(__result); }}\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{ind}{{ let __result = {fn_name}(&mut stack, {argc}); stack.push(__result); }}\n"
+                ));
+            }
             out.push_str(&next_pc_str);
         }
 
