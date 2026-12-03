@@ -84,7 +84,7 @@ impl HostCap for Clock {
             Clock::Now => Ok(Some(Value::Int(now_ms().div_euclid(1000)))),
             Clock::NowMs => Ok(Some(Value::Int(now_ms()))),
             Clock::NowIso => {
-                let now = chrono::DateTime::from_timestamp_millis(now_ms())
+                let now = kaal::compat::DateTime::from_timestamp_millis(now_ms())
                     .ok_or_else(|| "time.now_iso: clock out of range".to_string())?;
                 Ok(Some(Value::Str(now.to_rfc3339())))
             }

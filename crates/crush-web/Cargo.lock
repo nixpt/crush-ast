@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "casm"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "crush-cosm",
  "crush-errors",
@@ -358,7 +358,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crush-caison"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "caison",
  "crush-vm",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "crush-cast"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "cbor4ii",
  "crush-caison",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "crush-cosm"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "crush-diagnostics"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "crush-errors"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "regex",
  "serde",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "crush-frontend"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "casm",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "crush-index"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "crush-caison",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-js"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "boa_ast",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-python"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "crush-cast",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-sdk"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "crush-vm"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "casm",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "crush-walker-core"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "crush-cast",
@@ -514,11 +514,11 @@ dependencies = [
 name = "crush-web"
 version = "0.3.0"
 dependencies = [
- "chrono",
  "console_error_panic_hook",
  "crush-lang-sdk",
  "crush-vm",
  "js-sys",
+ "kaal",
  "serde",
  "serde-wasm-bindgen",
  "wasm-bindgen",
@@ -840,6 +840,11 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "kaal"
+version = "0.1.0"
+source = "git+https://github.com/nixpt/kaal?rev=c63f7bd89cffe4e836099ebd503fc250ec60e69a#c63f7bd89cffe4e836099ebd503fc250ec60e69a"
 
 [[package]]
 name = "lalrpop-util"

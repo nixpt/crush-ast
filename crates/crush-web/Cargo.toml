@@ -37,7 +37,7 @@ js-sys = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 # `time.now_iso` for a run granted `time` (src/clock.rs), formatted as crush-lang-sdk does.
-chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+kaal = { git = "https://github.com/nixpt/kaal", rev = "c63f7bd89cffe4e836099ebd503fc250ec60e69a" }
 console_error_panic_hook = { version = "0.1", optional = true }
 
 [features]

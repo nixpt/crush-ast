@@ -101,6 +101,8 @@ thiserror   = "1.0"
 tree-sitter = "0.25"
 clap        = { version = "4.0", features = ["derive"] }
 chrono      = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# std-only time library that replaces chrono, pinned by commit until it is on crates.io.
+kaal = { git = "https://github.com/nixpt/kaal", rev = "c63f7bd89cffe4e836099ebd503fc250ec60e69a" }
 indexmap    = "2.0"
 
 [profile.release]
