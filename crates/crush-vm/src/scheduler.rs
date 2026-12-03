@@ -1850,7 +1850,7 @@ fn execute_one(
                 outputs: &outputs,
                 deps: &deps,
                 gate: &gate,
-                deadline_ms: crate::wall::remaining_ms(quotas.max_wall_time_ms),
+                deadline_ms: crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
                 crush_line,
             };
             let executor = host_caps
@@ -1913,7 +1913,7 @@ fn execute_one(
                 operands,
                 host_caps,
                 quotas,
-                crate::wall::remaining_ms(quotas.max_wall_time_ms),
+                crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
             );
             // CRUSH-165 hook: an AI opcode, as cap `ai_native.<kind>`.
             #[cfg(feature = "transcript")]
@@ -1945,7 +1945,7 @@ fn execute_one(
                 kind,
                 host_caps,
                 quotas,
-                crate::wall::remaining_ms(quotas.max_wall_time_ms),
+                crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
             );
             // CRUSH-165 hook: a DOM opcode, as cap `dom_native.<kind>`.
             #[cfg(feature = "transcript")]
@@ -2691,7 +2691,10 @@ fn dispatch_cap(
             });
         }
         return match handler
-            .call_with_deadline(args, crate::wall::remaining_ms(quotas.max_wall_time_ms))
+            .call_with_deadline(
+                args,
+                crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
+            )
         {
             // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
             // leaves Null: the compiler only knows the built-ins' arity, so it pops

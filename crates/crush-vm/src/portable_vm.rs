@@ -704,12 +704,13 @@ impl PortableVm {
         self.check_step_quota()?;
         let limit_ms = self.quotas.max_wall_time_ms;
         if self.wall_deadline.is_none() && self.steps == 0 {
-            self.wall_deadline = crate::wall::deadline_in(limit_ms);
+            self.wall_deadline = crate::wall::effective_deadline(limit_ms).map(|(d, _)| d);
         }
         if let Some(deadline) = self.wall_deadline
             && self.steps.is_multiple_of(crate::wall::CHECK_EVERY)
         {
-            crate::wall::check(deadline, limit_ms)?;
+            let report_limit = crate::wall::limit_ms().unwrap_or(limit_ms);
+            crate::wall::check(deadline, report_limit)?;
         }
         self.check_stack_quota()?;
 
@@ -2075,9 +2076,9 @@ impl PortableVm {
                                 outputs: &outputs,
                                 deps: &deps,
                                 gate: &gate,
-                                deadline_ms: crate::wall::remaining_ms(
+                                deadline_ms: crate::wall::remaining_ms_checked(
                                     self.quotas.max_wall_time_ms,
-                                ),
+                                )?,
                                 crush_line,
                             };
                             let executor = self
@@ -2152,7 +2153,7 @@ impl PortableVm {
                     operands,
                     self.host_caps.as_ref(),
                     &self.quotas,
-                    crate::wall::remaining_ms(self.quotas.max_wall_time_ms),
+                    crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
                 );
                 // CRUSH-165 hook: an AI opcode, as cap `ai_native.<kind>`.
                 #[cfg(feature = "transcript")]
@@ -2181,7 +2182,7 @@ impl PortableVm {
                     kind,
                     self.host_caps.as_ref(),
                     &self.quotas,
-                    crate::wall::remaining_ms(self.quotas.max_wall_time_ms),
+                    crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
                 );
                 // CRUSH-165 hook: a DOM opcode, as cap `dom_native.<kind>`.
                 #[cfg(feature = "transcript")]
@@ -2546,7 +2547,7 @@ impl PortableVm {
             }
             return match handler.call_with_deadline(
                 args,
-                crate::wall::remaining_ms(self.quotas.max_wall_time_ms),
+                crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
             ) {
                 // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
                 // leaves Null: the compiler only knows the built-ins' arity, so it pops
@@ -2614,6 +2615,7 @@ impl PortableVm {
             let entry = self.get_function_entry(f)?;
             let mut vm = PortableVm::new(self.program.clone());
             vm.quotas = self.quotas.clone();
+            vm.wall_deadline = self.wall_deadline;
             vm.ip = entry;
             vm.stack = vec![recv];
             // CRUSH-165: the hook's instructions go into this VM's chain, as

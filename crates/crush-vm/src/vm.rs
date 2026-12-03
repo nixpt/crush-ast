@@ -1255,6 +1255,11 @@ pub fn run_fastvm_with_caps(
 
     let mut vm = crate::fastvm::FastVM::new(lowered, capabilities, hal);
 
+    // Install a wall-clock guard (inheriting any stricter enclosing deadline),
+    // covering `run_fastvm`, `run_fastvm_with_caps`, and `run_casm_json`.
+    let _wall_guard = crate::wall::effective_deadline(Quotas::default().max_wall_time_ms)
+        .map(|(deadline, limit_ms)| crate::wall::enter(deadline, limit_ms));
+
     // Give it a large budget to run to completion
     Ok(vm.run(1_000_000))
 }
