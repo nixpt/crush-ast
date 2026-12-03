@@ -303,6 +303,9 @@ fn lower_class(class: &Class, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                         "a class getter or setter (`get x()` / `set x(v)`)",
                     ));
                 }
+                if method.function.is_async {
+                    return Err(unsupported("an `async` class method"));
+                }
                 let key = prop_name_to_string(&method.key)?;
                 check_function(&method.function)?;
                 let params = lower_params(method.function.params.iter().map(|p| &p.pat))?;
@@ -378,6 +381,11 @@ fn lower_module_decl(decl: &ModuleDecl, ctx: &LowerCtx) -> anyhow::Result<Lowere
             for specifier in &import.specifiers {
                 match specifier {
                     ImportSpecifier::Named(named) => {
+                        if named.imported.is_some() {
+                            return Err(unsupported(
+                                "an aliased named import (`import { x as y } from …`)",
+                            ));
+                        }
                         selective.push(named.local.sym.to_string());
                     }
                     ImportSpecifier::Default(default) => {
@@ -540,13 +548,9 @@ fn lower_module_decl(decl: &ModuleDecl, ctx: &LowerCtx) -> anyhow::Result<Lowere
             }])
         }
         ModuleDecl::ExportNamed(named) => {
-            let src = named.src.as_ref().map(|s| wtf8_str(&s.value).to_string());
-            if let Some(ref module) = src {
-                // re-export from another module: emit as import
-                let mut selective = Vec::new();
+            if named.src.is_some() {
                 for spec in &named.specifiers {
                     match spec {
-                        ExportSpecifier::Named(ns) => selective.push(ns.orig.atom().to_string()),
                         ExportSpecifier::Namespace(_) => {
                             return Err(unsupported(
                                 "a namespace re-export (`export * as ns from …`)",
@@ -555,16 +559,10 @@ fn lower_module_decl(decl: &ModuleDecl, ctx: &LowerCtx) -> anyhow::Result<Lowere
                         ExportSpecifier::Default(_) => {
                             return Err(unsupported("a default re-export (`export x from …`)"));
                         }
+                        ExportSpecifier::Named(_) => {}
                     }
                 }
-                stmts!(vec![Statement::Import {
-                    import: ImportStatement::CrushModule {
-                        module_path: module.clone(),
-                        alias: None,
-                        selective,
-                    },
-                    meta: meta(&named.span, ctx),
-                }])
+                Err(unsupported("a module re-export (`export { … } from …`)"))
             } else {
                 // One Export per named specifier — `export { a, b }` must export both.
                 let mut out = Vec::new();
@@ -590,16 +588,8 @@ fn lower_module_decl(decl: &ModuleDecl, ctx: &LowerCtx) -> anyhow::Result<Lowere
                 stmts!(out)
             }
         }
-        ModuleDecl::ExportAll(all) => {
-            let src = wtf8_str(&all.src.value).to_string();
-            stmts!(vec![Statement::Import {
-                import: ImportStatement::CrushModule {
-                    module_path: src,
-                    alias: None,
-                    selective: vec![],
-                },
-                meta: meta(&all.span, ctx),
-            }])
+        ModuleDecl::ExportAll(_) => {
+            Err(unsupported("a wildcard re-export (`export * from …`)"))
         }
         // `import type X = …` is type-only; a value `import x = require(…)` /
         // `import x = N.y` used to become a comment-only polyglot block.
@@ -1659,11 +1649,9 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                         meta: m,
                     })
                 }
-                MemberProp::PrivateName(pn) => Ok(Expression::GetField {
-                    target: Box::new(target),
-                    field: format!("#{}", pn.name),
-                    meta: m,
-                }),
+                MemberProp::PrivateName(_) => {
+                    Err(unsupported("private field access (`#field`)"))
+                }
             }
         }
         Expr::Array(ArrayLit { elems, .. }) => {
@@ -1745,7 +1733,15 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                 meta: m,
             })
         }
-        Expr::Arrow(ArrowExpr { params, body, .. }) => {
+        Expr::Arrow(ArrowExpr {
+            params,
+            body,
+            is_async,
+            ..
+        }) => {
+            if *is_async {
+                return Err(unsupported("an `async` arrow function"));
+            }
             let lowered_params = lower_params(params)?;
             let body = match body.as_ref() {
                 BlockStmtOrExpr::BlockStmt(block) => {
@@ -1768,6 +1764,9 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         Expr::Fn(FnExpr {
             ident: _, function, ..
         }) => {
+            if function.is_async {
+                return Err(unsupported("an `async` function expression"));
+            }
             check_function(function)?;
             let params = lower_params(function.params.iter().map(|p| &p.pat))?;
             let body = match &function.body {
@@ -1977,14 +1976,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         }),
         // Both `import.meta` and `new.target` read a variable named `import.meta`.
         Expr::MetaProp(_) => Err(unsupported("`import.meta` / `new.target`")),
-        Expr::PrivateName(priv_name) => Ok(Expression::GetField {
-            target: Box::new(Expression::Var {
-                name: "this".to_string(),
-                meta: m.clone(),
-            }),
-            field: format!("#{}", priv_name.name),
-            meta: m,
-        }),
+        Expr::PrivateName(_) => Err(unsupported("private field access (`#field`)")),
         Expr::Paren(ParenExpr { expr, .. }) => lower_expr(expr, ctx),
         Expr::TsTypeAssertion(TsTypeAssertion { expr, .. }) => lower_expr(expr, ctx),
         Expr::TsAs(TsAsExpr { expr, .. }) => lower_expr(expr, ctx),
@@ -1992,38 +1984,109 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         Expr::TsSatisfies(TsSatisfiesExpr { expr, .. }) => lower_expr(expr, ctx),
         Expr::TsConstAssertion(TsConstAssertion { expr, .. }) => lower_expr(expr, ctx),
         Expr::TsInstantiation(TsInstantiation { expr, .. }) => lower_expr(expr, ctx),
-        Expr::OptChain(OptChainExpr { base, .. }) => match base.as_ref() {
-            OptChainBase::Member(member) => {
-                let target = lower_expr(&member.obj, ctx)?;
-                match &member.prop {
-                    MemberProp::Ident(i) if is_length_read(i.sym.as_ref(), &member.obj) => {
-                        Ok(length_of(target, m))
+        Expr::OptChain(OptChainExpr { base, optional, .. }) => {
+            if !*optional {
+                // Non-shorting tail of an optional chain (`a?.b.c` or `a?.b()`):
+                // short-circuiting the tail when the inner `?.` yielded `null`
+                // requires propagating the short-circuit across the chain.
+                return Err(unsupported(
+                    "chained member/call after `?.` (`a?.b.c` / `a?.b()`)",
+                ));
+            }
+            fn is_pure_opt_receiver(e: &Expr) -> bool {
+                match e {
+                    Expr::Ident(_) | Expr::Lit(_) | Expr::This(_) => true,
+                    Expr::Paren(p) => is_pure_opt_receiver(&p.expr),
+                    Expr::Member(m) => {
+                        is_pure_opt_receiver(&m.obj)
+                            && match &m.prop {
+                                MemberProp::Ident(_) => true,
+                                MemberProp::Computed(c) => is_pure_opt_receiver(&c.expr),
+                                MemberProp::PrivateName(_) => false,
+                            }
                     }
-                    MemberProp::Ident(i) => Ok(Expression::GetField {
-                        target: Box::new(target),
-                        field: i.sym.to_string(),
-                        meta: m,
-                    }),
-                    MemberProp::Computed(c) => {
-                        let index = lower_expr(&c.expr, ctx)?;
-                        Ok(Expression::Index {
-                            target: Box::new(target),
-                            index: Box::new(index),
-                            meta: m,
-                        })
-                    }
-                    MemberProp::PrivateName(pn) => Ok(Expression::GetField {
-                        target: Box::new(target),
-                        field: format!("#{}", pn.name),
-                        meta: m,
-                    }),
+                    Expr::OptChain(o) => match o.base.as_ref() {
+                        OptChainBase::Member(m) => {
+                            is_pure_opt_receiver(&m.obj)
+                                && match &m.prop {
+                                    MemberProp::Ident(_) => true,
+                                    MemberProp::Computed(c) => is_pure_opt_receiver(&c.expr),
+                                    MemberProp::PrivateName(_) => false,
+                                }
+                        }
+                        OptChainBase::Call(_) => false,
+                    },
+                    _ => false,
                 }
             }
-            OptChainBase::Call(call) => {
-                let callee = Callee::Expr(call.callee.clone());
-                lower_call_expr(&callee, &call.args, m, ctx)
+            match base.as_ref() {
+                OptChainBase::Member(member) => {
+                    if !is_pure_opt_receiver(&member.obj) {
+                        return Err(unsupported(
+                            "optional chaining through a complex/side-effecting expression",
+                        ));
+                    }
+                    let target = lower_expr(&member.obj, ctx)?;
+                    let access = match &member.prop {
+                        MemberProp::Ident(i) if is_length_read(i.sym.as_ref(), &member.obj) => {
+                            length_of(target.clone(), m.clone())
+                        }
+                        MemberProp::Ident(i) => Expression::GetField {
+                            target: Box::new(target.clone()),
+                            field: i.sym.to_string(),
+                            meta: m.clone(),
+                        },
+                        MemberProp::Computed(c) => {
+                            let index = lower_expr(&c.expr, ctx)?;
+                            Expression::Index {
+                                target: Box::new(target.clone()),
+                                index: Box::new(index),
+                                meta: m.clone(),
+                            }
+                        }
+                        MemberProp::PrivateName(_) => {
+                            return Err(unsupported("private field access (`#field`)"));
+                        }
+                    };
+                    let is_null = Expression::BinaryOp {
+                        left: Box::new(target),
+                        operator: "==".to_string(),
+                        right: Box::new(Expression::NullLiteral { meta: m.clone() }),
+                        meta: m.clone(),
+                    };
+                    Ok(Expression::Call {
+                        function: "__crush_ternary__".to_string(),
+                        args: vec![is_null, Expression::NullLiteral { meta: m.clone() }, access],
+                        meta: m,
+                    })
+                }
+                OptChainBase::Call(call) => {
+                    if !is_pure_opt_receiver(&call.callee) {
+                        return Err(unsupported(
+                            "optional call through a complex/side-effecting callee",
+                        ));
+                    }
+                    let target = lower_expr(&call.callee, ctx)?;
+                    let callee = Callee::Expr(call.callee.clone());
+                    let call_expr = lower_call_expr(&callee, &call.args, m.clone(), ctx)?;
+                    let is_null = Expression::BinaryOp {
+                        left: Box::new(target),
+                        operator: "==".to_string(),
+                        right: Box::new(Expression::NullLiteral { meta: m.clone() }),
+                        meta: m.clone(),
+                    };
+                    Ok(Expression::Call {
+                        function: "__crush_ternary__".to_string(),
+                        args: vec![
+                            is_null,
+                            Expression::NullLiteral { meta: m.clone() },
+                            call_expr,
+                        ],
+                        meta: m,
+                    })
+                }
             }
-        },
+        }
         // Same lowering (and the same refusals) as a class declaration; it
         // used to keep only the methods and drop every other member.
         Expr::Class(ClassExpr { class, .. }) => lower_class(class, ctx),
