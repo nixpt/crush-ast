@@ -31,10 +31,7 @@ fn cast_of_effectful_operand_runs_once() {
 #[test]
 fn unproven_returns_and_call_arguments_cannot_enter_a_cast() {
     for source in [
-        "fn bump(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", bump(250) as u16); }",
-        "fn cast(n: u8) -> i64 { n as i64 } fn bump(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", cast(bump(250))); }",
         "fn bad(n: i64) -> i64 { n + 1 } fn main() { println!(\"{}\", bad(9223372036854775807) as u8); }",
-        "fn __crush_rust_value__(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", __crush_rust_value__(250) as u16); }",
         "fn main() { let mut n = 300i64; n = 400; println!(\"{}\", n as u8); }",
     ] {
         let error = format!("{:#}", compile_rust_source(source).unwrap_err());
@@ -43,6 +40,40 @@ fn unproven_returns_and_call_arguments_cannot_enter_a_cast() {
             error.contains(boundary) && error.contains(ticket),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn narrow_overflow_wraps_like_rustc_release() {
+    // CRUSH-xps-8: `rustc -O` wraps narrow arithmetic at the operand's width;
+    // the guest computes in i64, so the typed operation lowers with the
+    // shared cast normalization instead of printing the widened value (260
+    // where rustc prints 4). The wrap flows through casts and call
+    // arguments, which now see a proven canonical producer.
+    for (source, expected) in [
+        (
+            "fn bump(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", bump(250)); }",
+            "4\n",
+        ),
+        (
+            "fn bump(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", bump(250) as u16); }",
+            "4\n",
+        ),
+        (
+            "fn cast(n: u8) -> i64 { n as i64 } fn bump(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", cast(bump(250))); }",
+            "4\n",
+        ),
+        (
+            "fn __crush_rust_value__(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", __crush_rust_value__(250) as u16); }",
+            "4\n",
+        ),
+    ] {
+        let program = compile_rust_source(source).unwrap();
+        let result = Runtime::new()
+            .with_host_caps(HostCapsBuilder::new().stdlib(true).build())
+            .run(&program)
+            .unwrap();
+        assert_eq!(result.output, expected, "{source}");
     }
 }
 

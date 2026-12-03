@@ -349,8 +349,8 @@ mod tests {
                 "proven canonical integer",
             ),
             (
-                "fn value(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", value(250) as u16); }",
-                "proven canonical integer",
+                "fn main() { let mut n: u8 = 250; n = 255; println!(\"{}\", (n + 10) as u16); }",
+                "narrow integer arithmetic needs proven canonical operands",
             ),
             (
                 "fn value(n: i64) -> i64 { n + 1 } fn main() { let x = value(300) as u8; }",

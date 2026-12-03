@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-8 |
 | **Priority** | P1 |
-| **Status** | In Progress; proven dynamic casts and bounded unsigned slice |
+| **Status** | In Progress; proven dynamic casts, bounded unsigned slice, overflow silent policy removed |
 | **Phase** | M2 / Rust parity |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-3, CRUSH-xps-5, CRUSH-xps-6, CRUSH-xps-7 |
@@ -130,6 +130,50 @@ Validation (Rust 1.98.1, Rust oracle edition 2021 with `-O`, x86_64 host):
   refuses four unproven cases before output, and runs `.crush` with return Int(42).
 - Targeted formatting and `git diff --check` pass. Full workspace tests were not
   run; verification covers the changed Rust pipeline and shared frontend.
+
+## Third implementation slice
+
+Branch: `agent/makalu/616` (crush-ast#616 suggested-order step 2), based on
+`15ce1049`. Removes the overflow silent policy the corpus pinned as the only
+known silent wrong in Tier A.
+
+- Narrow typed arithmetic (`+`/`-`/`*` where both operands carry the same
+  proven i8/i16/i32/u8/u16/u32 fact) normalizes at the typed operation: the
+  numeric fact pass rewrites the binary node into the shared
+  `__crush_rust_int_cast__` intrinsic, so the guest i64 intermediate wraps
+  exactly like `rustc -O` on the SDK VM and both AOT backends. Unrestricted
+  `u32 *` still refuses when the product range could overflow the i64
+  intermediate.
+- The proof domain now also activates when a `rust_numeric_*` hint names
+  i8/i16/u8/u16; i32/u32-only programs keep the legacy generic arithmetic,
+  so no proven program regresses and closures with i32 parameters are
+  unaffected (lambda parameters stay unproven in the fact pass).
+- Narrow `+`/`-`/`*` with unproven operands — written bindings, mixed
+  widths, closure bodies — is refused at its source position, never silent.
+  Division, remainder and shifts remain legacy (8c follow-up).
+- Corpus: `audit_integer_overflow` prints `4` (was the pinned silent
+  `260`); `numeric_cast_overflow_producer` and `numeric_cast_bad_argument`
+  are exact — their refusals existed only because the producer was
+  unproven. `debug_unproven_integer` becomes exact on the VM and Rust AOT
+  because its Debug operand is now proven; the C backend's formatter-bridge
+  refusal is pinned in C_ONLY. No silent entries remain in the corpus
+  policy.
+- Wrap results stay conservative: both operands must be proven canonical;
+  written narrow bindings still refuse downstream casts; closure wraps are
+  out of scope until capture analysis exists.
+
+Validation (host rustc 1.100.0, oracle `.out` files unchanged):
+
+- crush-lang-rust 19, SDK `rustc_corpus` + `rust_numeric` 17,
+  `rust_formatting` 6, AOT `rust_parity` 6 — green.
+- Full workspace `cargo test` green after the formatting pin update above;
+  `cargo clippy --all-targets` clean; `rustfmt` clean on changed files (the
+  SDK package carries pre-existing fmt drift in
+  `src/{codebase,runtime,stdlib}.rs`, untouched).
+- New coverage: `narrow_overflow_wraps_like_rustc_release` (four sources,
+  including through casts, call arguments and the reserved-helper-name
+  form), and a written-binding refusal case in
+  `unproven_casts_fail_at_the_source_boundary`.
 
 ## First implementation slice
 
