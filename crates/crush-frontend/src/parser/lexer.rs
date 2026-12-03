@@ -472,6 +472,13 @@ impl Lexer {
             col,
             msg: format!("invalid unicode escape hex `{hex}`"),
         })?;
+        if code == 0 {
+            return Err(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: "NUL unicode escape (U+0000) is not supported in string literals".to_string(),
+            });
+        }
         char::from_u32(code).ok_or_else(|| ParseError::UnexpectedToken {
             line,
             col,
@@ -2011,6 +2018,9 @@ mod tests {
             r#""\U0001""#,
             r#""C:\Users\name""#,
             r#""\user""#,
+            r#""a\u0000b""#,
+            r#""\u{0}""#,
+            r#""\U00000000""#,
         ] {
             let mut lexer = Lexer::new(bad);
             assert!(
