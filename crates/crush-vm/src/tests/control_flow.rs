@@ -319,8 +319,10 @@ fn string_indexing_ascii_unicode_negative_and_oob_across_engines() {
         let asm = format!("PUSH_STR \"{s}\"\nPUSH {idx}\nARR_GET\nHALT");
         let prog = assemble(&asm, None, None).expect("assemble");
 
-        // 1. PortableVm
-        let p_res = run(&prog, &Quotas::default()).expect("PortableVm");
+        // 1. PortableVm (direct — not via vm::run which routes through the scheduler)
+        let p_res = crate::portable_vm::PortableVm::new(prog.clone())
+            .run()
+            .expect("PortableVm");
         assert_eq!(p_res.stack, vec![Value::Str(want.to_string())], "PortableVm {s}[{idx}]");
 
         // 2. Scheduler
@@ -359,7 +361,10 @@ fn string_indexing_ascii_unicode_negative_and_oob_across_engines() {
         let asm = format!("PUSH_STR \"{s}\"\nPUSH {idx}\nARR_GET\nHALT");
         let prog = assemble(&asm, None, None).expect("assemble");
 
-        assert!(run(&prog, &Quotas::default()).is_err(), "PortableVm OOB {s}[{idx}]");
+        assert!(
+            crate::portable_vm::PortableVm::new(prog.clone()).run().is_err(),
+            "PortableVm OOB {s}[{idx}]"
+        );
         assert!(
             crate::scheduler::run_scheduled(&prog, &Quotas::default(), None).is_err(),
             "Scheduler OOB {s}[{idx}]"
