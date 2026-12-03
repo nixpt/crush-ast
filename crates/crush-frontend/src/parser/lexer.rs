@@ -375,6 +375,8 @@ impl Lexer {
                     },
                 ));
             } else if ch == '\\' {
+                let esc_line = self.line;
+                let esc_col = self.col;
                 self.advance();
                 match self.advance() {
                     Some('n') => value.push('\n'),
@@ -383,6 +385,8 @@ impl Lexer {
                     Some('\\') => value.push('\\'),
                     Some('"') => value.push('"'),
                     Some('\'') => value.push('\''),
+                    Some('u') => value.push(self.read_unicode_escape(false, esc_line, esc_col)?),
+                    Some('U') => value.push(self.read_unicode_escape(true, esc_line, esc_col)?),
                     Some(c) => value.push(c),
                     None => {
                         return Err(ParseError::UnterminatedString {
@@ -400,6 +404,85 @@ impl Lexer {
         Err(ParseError::UnterminatedString {
             line: start_line,
             col: start_col,
+        })
+    }
+
+    /// Parse `\uXXXX`, `\u{X..XXXXXX}`, or `\UXXXXXXXX` Unicode scalar escape.
+    fn read_unicode_escape(
+        &mut self,
+        long_form: bool,
+        line: usize,
+        col: usize,
+    ) -> Result<char, ParseError> {
+        let mut hex = String::new();
+        if !long_form && self.peek() == Some('{') {
+            self.advance(); // consume '{'
+            let mut closed = false;
+            while let Some(c) = self.peek() {
+                if c == '}' {
+                    self.advance();
+                    closed = true;
+                    break;
+                }
+                if c.is_ascii_hexdigit() && hex.len() < 6 {
+                    hex.push(c);
+                    self.advance();
+                } else {
+                    return Err(ParseError::UnexpectedToken {
+                        line,
+                        col,
+                        msg: format!("invalid unicode escape `\\u{{{hex}{c}...`"),
+                    });
+                }
+            }
+            if !closed {
+                return Err(ParseError::UnexpectedToken {
+                    line,
+                    col,
+                    msg: format!("unterminated unicode escape `\\u{{{hex}`"),
+                });
+            }
+            if hex.is_empty() {
+                return Err(ParseError::UnexpectedToken {
+                    line,
+                    col,
+                    msg: "empty unicode escape `\\u{}`".to_string(),
+                });
+            }
+        } else {
+            let expected = if long_form { 8 } else { 4 };
+            let prefix = if long_form { "\\U" } else { "\\u" };
+            for _ in 0..expected {
+                match self.advance() {
+                    Some(c) if c.is_ascii_hexdigit() => hex.push(c),
+                    _ => {
+                        return Err(ParseError::UnexpectedToken {
+                            line,
+                            col,
+                            msg: format!(
+                                "invalid unicode escape `{prefix}{hex}`: expected {expected} hex digits"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        let code = u32::from_str_radix(&hex, 16).map_err(|_| ParseError::UnexpectedToken {
+            line,
+            col,
+            msg: format!("invalid unicode escape hex `{hex}`"),
+        })?;
+        if code == 0 {
+            return Err(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: "NUL unicode escape (U+0000) is not supported in string literals".to_string(),
+            });
+        }
+        char::from_u32(code).ok_or_else(|| ParseError::UnexpectedToken {
+            line,
+            col,
+            msg: format!("invalid unicode scalar value U+{code:04X}"),
         })
     }
 
@@ -1909,5 +1992,41 @@ mod tests {
             })
             .collect();
         assert_eq!(strings, ["", "", "\"\"", "''"]);
+    }
+
+    #[test]
+    fn test_lex_unicode_escapes() {
+        let mut lexer = Lexer::new(r#""caf\u00e9" "\U0001F600" "\u{1F600}""#);
+        let strings: Vec<String> = (0..3)
+            .map(|_| match lexer.next_token().unwrap() {
+                Token::String(s, _) => s,
+                other => panic!("expected a string, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(strings, ["café", "😀", "😀"]);
+    }
+
+    #[test]
+    fn test_lex_invalid_unicode_escapes_error() {
+        for bad in [
+            r#""\u00""#,
+            r#""\uZZZZ""#,
+            r#""\uD800""#,
+            r#""\u{}""#,
+            r#""\u{110000}""#,
+            r#""\u{41"#,
+            r#""\U0001""#,
+            r#""C:\Users\name""#,
+            r#""\user""#,
+            r#""a\u0000b""#,
+            r#""\u{0}""#,
+            r#""\U00000000""#,
+        ] {
+            let mut lexer = Lexer::new(bad);
+            assert!(
+                lexer.next_token().is_err(),
+                "expected error for invalid escape {bad}"
+            );
+        }
     }
 }

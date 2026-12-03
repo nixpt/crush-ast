@@ -67,6 +67,7 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
     caps.register(Box::new(MathFloorCap));
     caps.register(Box::new(MathCeilCap));
     caps.register(Box::new(MathRoundCap));
+    caps.register(Box::new(MathTruncCap));
     caps.register(Box::new(MathSinCap));
     caps.register(Box::new(MathCosCap));
     caps.register(Box::new(MathTanCap));
@@ -542,6 +543,7 @@ math_unary_cap!(MathRoundCap, "round", |x| shared_math_unary(
     "math.round",
     x
 ));
+math_unary_cap!(MathTruncCap, "trunc", f64::trunc);
 math_unary_cap!(MathSinCap, "sin", f64::sin);
 math_unary_cap!(MathCosCap, "cos", f64::cos);
 math_unary_cap!(MathTanCap, "tan", f64::tan);
@@ -1557,6 +1559,35 @@ mod tests {
             cap.call(vec![Value::Float(3.5)]).unwrap(),
             Some(Value::Float(4.0))
         );
+        let cap = caps.get("math.trunc").unwrap();
+        assert_eq!(
+            cap.call(vec![Value::Float(3.9)]).unwrap(),
+            Some(Value::Float(3.0))
+        );
+        assert_eq!(
+            cap.call(vec![Value::Float(-3.9)]).unwrap(),
+            Some(Value::Float(-3.0))
+        );
+        assert_eq!(
+            cap.call(vec![Value::Int(-7)]).unwrap(),
+            Some(Value::Float(-7.0))
+        );
+        assert!(matches!(
+            cap.call(vec![Value::Float(f64::NAN)]).unwrap(),
+            Some(Value::Float(v)) if v.is_nan()
+        ));
+        assert_eq!(
+            cap.call(vec![Value::Float(f64::INFINITY)]).unwrap(),
+            Some(Value::Float(f64::INFINITY))
+        );
+        assert_eq!(
+            cap.call(vec![Value::Float(f64::NEG_INFINITY)]).unwrap(),
+            Some(Value::Float(f64::NEG_INFINITY))
+        );
+        assert!(matches!(
+            cap.call(vec![Value::Float(-0.0)]).unwrap(),
+            Some(Value::Float(v)) if v == 0.0 && v.is_sign_negative()
+        ));
     }
 
     #[test]
