@@ -133,7 +133,11 @@ be installed. The checkout is cached, then treated like a path dependency
 - **Errors:** an unknown tag/branch/revision names the remote; a network
   failure suggests `--offline`; a dependency whose `capsule.toml` has no
   readable `entry` says which one.
-- Dependencies of dependencies are not followed yet; list each one.
+- **Transitive dependencies:** each dependency's own `[[dependencies]]` are
+  resolved recursively into one graph, with every direct and transitive git
+  commit pinned in `capsule.lock` (so `--offline` and `CRUSH_PKG_CACHE` work
+  for transitive entries too). Cycles are rejected, and requiring the same
+  dependency name with two different sources/tags/revs is an error.
 
 ## Starting a command-line program
 
