@@ -1245,4 +1245,89 @@ mod tests {
             "generated C should use CV_CMP_EQ for equality"
         );
     }
+
+    #[test]
+    fn rt_header_checks_48bit_overflow_and_excludes_cv_unset_from_float() {
+        assert!(RT_HEADER.contains("CV_INT48_MIN"));
+        assert!(RT_HEADER.contains("CV_INT48_MAX"));
+        assert!(RT_HEADER.contains("cv_int_checked"));
+        assert!(RT_HEADER.contains("(uint64_t)v != (uint64_t)CV_UNSET"));
+
+        // If a C compiler is available on PATH, compile & execute a live harness
+        // exercising cv_is_float(CV_UNSET) and 48-bit overflow on add/div/neg.
+        let cc = std::process::Command::new("cc").arg("--version").output();
+        if cc.map(|o| o.status.success()).unwrap_or(false) {
+            let dir = std::env::temp_dir().join(format!(
+                "crush-aotc-rt-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            let c_path = dir.join("rt_test.c");
+            let bin_path = dir.join("rt_test");
+            let harness = format!(
+                r#"{RT_HEADER}
+int main(int argc, char **argv) {{
+    if (argc < 2) return 2;
+    if (strcmp(argv[1], "unset") == 0) {{
+        return cv_is_float(CV_UNSET) == 0 ? 0 : 1;
+    }}
+    if (strcmp(argv[1], "add") == 0) {{
+        (void)cv_add(cv_int(CV_INT48_MAX), cv_int(1));
+        return 0;
+    }}
+    if (strcmp(argv[1], "div") == 0) {{
+        (void)cv_div(cv_int(CV_INT48_MIN), cv_int(-1));
+        return 0;
+    }}
+    if (strcmp(argv[1], "neg") == 0) {{
+        (void)cv_neg(cv_int(CV_INT48_MIN));
+        return 0;
+    }}
+    if (strcmp(argv[1], "ok") == 0) {{
+        CrushValue r = cv_add(cv_int(CV_INT48_MAX - 1), cv_int(1));
+        return cv_as_int(r) == CV_INT48_MAX ? 0 : 1;
+    }}
+    return 3;
+}}
+"#
+            );
+            std::fs::write(&c_path, harness).expect("write harness");
+            let compile = std::process::Command::new("cc")
+                .args(["-O1", "-o"])
+                .arg(&bin_path)
+                .arg(&c_path)
+                .arg("-lm")
+                .output()
+                .expect("run cc");
+            assert!(
+                compile.status.success(),
+                "cc failed: {}",
+                String::from_utf8_lossy(&compile.stderr)
+            );
+
+            for ok_case in ["unset", "ok"] {
+                let out = std::process::Command::new(&bin_path)
+                    .arg(ok_case)
+                    .output()
+                    .expect("run ok case");
+                assert!(out.status.success(), "case {ok_case} should succeed");
+            }
+            for overflow_case in ["add", "div", "neg"] {
+                let out = std::process::Command::new(&bin_path)
+                    .arg(overflow_case)
+                    .output()
+                    .expect("run overflow case");
+                assert!(
+                    !out.status.success(),
+                    "case {overflow_case} must fail with arithmetic overflow"
+                );
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    stderr.contains("arithmetic overflow"),
+                    "case {overflow_case} stderr missing message: {stderr}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

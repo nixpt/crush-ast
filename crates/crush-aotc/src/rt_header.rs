@@ -23,6 +23,8 @@ typedef int64_t CrushValue;
 #define TAG_INT  ((int64_t)0x7FFD000000000000LL)
 #define TAG_REF  ((int64_t)0x7FFE000000000000LL)
 #define MASK_TAG ((uint64_t)0xFFFF000000000000ULL)
+#define CV_INT48_MIN (-(1LL << 47))
+#define CV_INT48_MAX ((1LL << 47) - 1)
 
 static inline CrushValue cv_int(int64_t v) {
     return TAG_INT | (v & (int64_t)0x0000FFFFFFFFFFFFLL);
@@ -47,14 +49,15 @@ static inline int cv_is_int(CrushValue v) {
 }
 static inline int cv_is_float(CrushValue v) {
     /* A genuine IEEE-754 double: not an integer tag, not a reference tag,
-       and not one of the special NaN-boxed constants (null/true/false). */
+       and not one of the special NaN-boxed constants (null/true/false/unset). */
     uint64_t u; memcpy(&u, &v, 8);
     uint64_t tag = u & MASK_TAG;
     return tag != (uint64_t)TAG_INT &&
            tag != (uint64_t)TAG_REF &&
            (uint64_t)v != (uint64_t)CV_NULL &&
            (uint64_t)v != (uint64_t)CV_TRUE &&
-           (uint64_t)v != (uint64_t)CV_FALSE;
+           (uint64_t)v != (uint64_t)CV_FALSE &&
+           (uint64_t)v != (uint64_t)CV_UNSET;
 }
 static inline int cv_is_null(CrushValue v)   { return v == CV_NULL; }
 static inline int cv_is_true(CrushValue v)   { return v == CV_TRUE; }
@@ -149,11 +152,17 @@ static inline CrushValue cv_cmp_ne(CrushValue a, CrushValue b) {
 static inline double cv_to_double(CrushValue v) {
     return cv_is_int(v) ? (double)cv_as_int(v) : cv_as_float(v);
 }
+static inline CrushValue cv_int_checked(int64_t v) {
+    if (v < CV_INT48_MIN || v > CV_INT48_MAX) {
+        crush_arith_error("arithmetic overflow");
+    }
+    return cv_int(v);
+}
 static inline CrushValue cv_add(CrushValue a, CrushValue b) {
     if (cv_is_int(a) && cv_is_int(b)) {
         int64_t ai = cv_as_int(a), bi = cv_as_int(b), out;
         if (__builtin_add_overflow(ai, bi, &out)) crush_arith_error("arithmetic overflow");
-        return cv_int(out);
+        return cv_int_checked(out);
     }
     cv_require_numeric(a, b);
     return cv_float(cv_to_double(a) + cv_to_double(b));
@@ -162,7 +171,7 @@ static inline CrushValue cv_sub(CrushValue a, CrushValue b) {
     if (cv_is_int(a) && cv_is_int(b)) {
         int64_t ai = cv_as_int(a), bi = cv_as_int(b), out;
         if (__builtin_sub_overflow(ai, bi, &out)) crush_arith_error("arithmetic overflow");
-        return cv_int(out);
+        return cv_int_checked(out);
     }
     cv_require_numeric(a, b);
     return cv_float(cv_to_double(a) - cv_to_double(b));
@@ -171,16 +180,16 @@ static inline CrushValue cv_mul(CrushValue a, CrushValue b) {
     if (cv_is_int(a) && cv_is_int(b)) {
         int64_t ai = cv_as_int(a), bi = cv_as_int(b), out;
         if (__builtin_mul_overflow(ai, bi, &out)) crush_arith_error("arithmetic overflow");
-        return cv_int(out);
+        return cv_int_checked(out);
     }
     cv_require_numeric(a, b);
     return cv_float(cv_to_double(a) * cv_to_double(b));
 }
 static inline CrushValue cv_div(CrushValue a, CrushValue b) {
     if (cv_is_int(a) && cv_is_int(b)) {
-        int64_t bv = cv_as_int(b);
+        int64_t ai = cv_as_int(a), bv = cv_as_int(b);
         if (bv == 0) crush_div_zero();
-        return cv_int(cv_as_int(a) / bv);
+        return cv_int_checked(ai / bv);
     }
     cv_require_numeric(a, b);
     double bf = cv_to_double(b);
@@ -191,7 +200,7 @@ static inline CrushValue cv_mod(CrushValue a, CrushValue b) {
     if (cv_is_int(a) && cv_is_int(b)) {
         int64_t bv = cv_as_int(b);
         if (bv == 0) crush_div_zero();
-        return cv_int(cv_as_int(a) % bv);
+        return cv_int_checked(cv_as_int(a) % bv);
     }
     cv_require_numeric(a, b);
     double bf = cv_to_double(b);
@@ -202,7 +211,7 @@ static inline CrushValue cv_neg(CrushValue a) {
     if (cv_is_int(a)) {
         int64_t ai = cv_as_int(a), out;
         if (__builtin_mul_overflow(ai, -1, &out)) crush_arith_error("arithmetic overflow");
-        return cv_int(out);
+        return cv_int_checked(out);
     }
     cv_require_numeric(a, a);
     return cv_float(-cv_as_float(a));
@@ -314,7 +323,7 @@ static inline CrushValue cap_math_pow(CrushValue base, CrushValue exp) {
     return cv_float(pow(b, e));
 }
 static inline CrushValue cap_math_abs(CrushValue v) {
-    if (cv_is_int(v)) { int64_t i = cv_as_int(v); return cv_int(i < 0 ? -i : i); }
+    if (cv_is_int(v)) { int64_t i = cv_as_int(v); return cv_int_checked(i < 0 ? -i : i); }
     return cv_float(fabs(cv_as_float(v)));
 }
 static inline CrushValue cap_math_floor(CrushValue v)  { return cv_float(floor(cv_as_float(v))); }
