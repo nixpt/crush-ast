@@ -42,3 +42,21 @@ rustc backend adds more (CRUSH-259).
 ## Results log
 
 Append a row set here after each of CRUSH-257 / 258 / 259 / 260 lands.
+
+### 2026-12-03 — PR #602 Phase 1 (`2109eab4` over `d8c67d32`), Node v26.13.1, Linux x86_64
+
+Hardware/toolchain: AMD Ryzen 9 8940HX (32 threads), `gcc 16.2.1`, `clang 23.1.5`, `rustc 1.100.0`, Node v26.13.1.
+Flat `Option<RuntimeValue>` local slots in `aot-rust` (replacing per-function `HashMap<String, RuntimeValue>`):
+
+| program | n | Node v26.13.1 | AOT rustc | AOT gcc | AOT clang |
+|---|---|---|---|---|---|
+| fib | 5 (startup) | 20.2 ms | **0.6** | 0.7 | **0.6** |
+| fib | 30 | **25.4 ms** | 234.3 | 61.3 | 72.4 |
+| loop | 10 (startup) | 18.7 ms | **0.6** | 0.8 | 0.7 |
+| loop | 20,000,000 | **324.3 ms** | 2682.2 | 996.8 | 749.3 |
+| sieve | 10 (startup) | 19.9 ms | **0.6** | 0.7 | **0.6** |
+| sieve | 2,000,000 | **47.1 ms** | 802.6 | 323.5 | 401.9 |
+
+Peak RSS: Node 45.7–52.0 MiB (117.9 MiB on sieve 2M) vs AOT 16.8 MiB small (33.0–35.8 MiB C / 49.7 MiB rustc on sieve 2M).
+Artifacts: Node 56.12 MiB vs AOT gcc/clang 0.44–0.48 MiB, AOT rustc 2.60–2.69 MiB.
+(Note: earlier 2026-10-12 entries were recorded on different hardware and are not directly comparable.) See [`../PATH-ANALYSIS.md`](../PATH-ANALYSIS.md) for the slow-vs-fast path breakdown.
