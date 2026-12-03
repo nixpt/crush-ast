@@ -146,14 +146,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                     }
                 );
             }
-            if args.defaults().next().is_some()
-                || args.kwonlyargs.iter().any(|a| a.default.is_some())
-            {
-                anyhow::bail!(
-                    "default argument values are not yet supported — calling a def with \
-                     defaults currently underflows the stack at runtime"
-                );
-            }
+            validate_def_args(args)?;
             let params: Vec<(String, CastType)> = args
                 .args
                 .iter()
@@ -222,6 +215,9 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 py_ast::Expr::Subscript(py_ast::ExprSubscript {
                     value: obj, slice, ..
                 }) => {
+                    if matches!(slice.as_ref(), py_ast::Expr::Slice(_)) {
+                        anyhow::bail!("slice assignment is not yet supported");
+                    }
                     let target = lower_expr(obj, ctx)?;
                     let index = lower_expr(slice, ctx)?;
                     Statement::ExprStmt {
@@ -402,6 +398,11 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
             if names.is_empty() {
                 anyhow::bail!("empty import");
             }
+            if names.len() > 1 {
+                anyhow::bail!(
+                    "multi-module `import a, b` is not yet supported — use separate `import` statements"
+                );
+            }
             let name = &names[0];
             Ok(Statement::Import {
                 import: ImportStatement::CrushModule {
@@ -412,7 +413,18 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 meta,
             })
         }
-        py_ast::Stmt::ImportFrom(py_ast::StmtImportFrom { module, names, .. }) => {
+        py_ast::Stmt::ImportFrom(py_ast::StmtImportFrom {
+            module,
+            names,
+            level,
+            ..
+        }) => {
+            if level.is_some_and(|l| l.to_u32() > 0) {
+                anyhow::bail!("relative `from .module import ...` is not yet supported");
+            }
+            if names.iter().any(|n| n.asname.is_some()) {
+                anyhow::bail!("aliased `from module import x as y` is not yet supported");
+            }
             let module_path = module.as_ref().map(|s| s.to_string()).unwrap_or_default();
             let selective: Vec<String> = names.iter().map(|n| n.name.to_string()).collect();
             Ok(Statement::Import {
@@ -453,20 +465,16 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
             if !decorator_list.is_empty() {
                 anyhow::bail!("decorators are not yet supported on async def");
             }
-            if args.defaults().next().is_some()
-                || args.kwonlyargs.iter().any(|a| a.default.is_some())
-            {
-                anyhow::bail!("default argument values are not yet supported");
+            if DEF_DEPTH.with(|d| d.get()) > 0 {
+                anyhow::bail!("nested `async def` is not yet supported");
             }
+            validate_def_args(args)?;
             let params: Vec<(String, CastType)> = args
                 .args
                 .iter()
                 .map(|a| (a.def.arg.to_string(), CastType::Any))
                 .collect();
-            let mut lowered_body = Vec::new();
-            for s in body {
-                lowered_body.push(lower_stmt(s, ctx)?);
-            }
+            let lowered_body = lower_def_body(body, ctx)?;
             Ok(Statement::FunctionDef {
                 name: name.to_string(),
                 params,
@@ -479,6 +487,31 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
         py_ast::Stmt::AnnAssign { .. } => anyhow::bail!("annotated assignment not yet supported"),
         py_ast::Stmt::TryStar { .. } => anyhow::bail!("try* not yet supported"),
     }
+}
+
+/// Reject parameter forms (`*args`, `**kwargs`, positional-only, keyword-only,
+/// defaults) that CAST `FunctionDef` cannot represent, rather than silently
+/// dropping them from the parameter list (issue #605).
+fn validate_def_args(args: &py_ast::Arguments) -> anyhow::Result<()> {
+    if args.vararg.is_some() {
+        anyhow::bail!("`*args` vararg parameters are not yet supported");
+    }
+    if args.kwarg.is_some() {
+        anyhow::bail!("`**kwargs` keyword vararg parameters are not yet supported");
+    }
+    if !args.posonlyargs.is_empty() {
+        anyhow::bail!("positional-only parameters (`/`) are not yet supported");
+    }
+    if !args.kwonlyargs.is_empty() {
+        anyhow::bail!("keyword-only parameters (`*`) are not yet supported");
+    }
+    if args.defaults().next().is_some() {
+        anyhow::bail!(
+            "default argument values are not yet supported — calling a def with \
+             defaults currently underflows the stack at runtime"
+        );
+    }
+    Ok(())
 }
 
 // ── try / except / finally ──────────────────────────────────────────────────
@@ -1267,5 +1300,58 @@ mod match_lowering_tests {
         let c = ctx();
         let err = lower_stmt(&stmts[0], &c).unwrap_err();
         assert!(err.to_string().contains("positional"));
+    }
+
+    #[test]
+    fn def_vararg_kwarg_posonly_kwonly_bail_loud() {
+        let c = ctx();
+        for (src, needle) in [
+            ("def f(*args):\n    return 1\n", "*args"),
+            ("def f(**kwargs):\n    return 1\n", "**kwargs"),
+            ("def f(a, /, b):\n    return a\n", "positional-only"),
+            ("def f(*, a):\n    return a\n", "keyword-only"),
+            ("async def f(*args):\n    return 1\n", "*args"),
+        ] {
+            let stmts = parse_source(src).unwrap();
+            let err = lower_stmt(&stmts[0], &c).unwrap_err();
+            assert!(
+                err.to_string().contains(needle),
+                "expected `{needle}` in error for `{src}`, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_async_def_bails_loud() {
+        let stmts =
+            parse_source("def outer():\n    async def inner():\n        return 1\n").unwrap();
+        let c = ctx();
+        let err = lower_stmt(&stmts[0], &c).unwrap_err();
+        assert!(err.to_string().contains("nested `async def`"));
+    }
+
+    #[test]
+    fn multi_import_relative_and_aliased_from_import_bail_loud() {
+        let c = ctx();
+        for (src, needle) in [
+            ("import a, b\n", "multi-module"),
+            ("from .m import x\n", "relative"),
+            ("from m import x as y\n", "aliased"),
+        ] {
+            let stmts = parse_source(src).unwrap();
+            let err = lower_stmt(&stmts[0], &c).unwrap_err();
+            assert!(
+                err.to_string().contains(needle),
+                "expected `{needle}` in error for `{src}`, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn slice_assignment_bails_loud() {
+        let stmts = parse_source("a[1:3] = [4, 5]\n").unwrap();
+        let c = ctx();
+        let err = lower_stmt(&stmts[0], &c).unwrap_err();
+        assert!(err.to_string().contains("slice assignment"));
     }
 }
