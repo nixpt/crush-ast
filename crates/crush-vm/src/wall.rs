@@ -65,7 +65,38 @@ pub fn remaining() -> Option<Duration> {
 /// deadline, or `limit_ms` when no run is active. Never 0 (0 reads as
 /// "no time at all" to some callers); the step loop reports the real expiry.
 pub fn remaining_ms(limit_ms: u64) -> u64 {
-    remaining().map_or(limit_ms, |r| (r.as_millis() as u64).max(1))
+    remaining().map_or(limit_ms, |r| {
+        u64::try_from(r.as_millis()).unwrap_or(u64::MAX).max(1)
+    })
+}
+
+/// Fail-closed variant of [`remaining_ms`] for launching blocking capabilities.
+/// If the active run's deadline has already elapsed, returns
+/// `Err(VmError::WallTimeQuota)` instead of handing out a 1 ms grace slice.
+pub fn remaining_ms_checked(limit_ms: u64) -> Result<u64, VmError> {
+    let Some((deadline, active_limit)) = current() else {
+        return Ok(limit_ms);
+    };
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(expired(active_limit));
+    }
+    let left = deadline.saturating_duration_since(now);
+    Ok(u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1))
+}
+
+/// Effective deadline for a run with configured budget `limit_ms`: if an
+/// enclosing run on this thread already installed an earlier deadline, the
+/// earlier deadline (and its limit) wins.
+pub fn effective_deadline(limit_ms: u64) -> Option<(Instant, u64)> {
+    let local = deadline_in(limit_ms).map(|d| (d, limit_ms));
+    match (current(), local) {
+        (Some((outer, outer_limit)), Some((inner, _))) if outer <= inner => {
+            Some((outer, outer_limit))
+        }
+        (Some(outer), None) => Some(outer),
+        (_, inner) => inner,
+    }
 }
 
 /// A deadline `limit_ms` from now, or `None` on `wasm32-unknown-unknown`, where
@@ -86,10 +117,18 @@ pub fn deadline_in(limit_ms: u64) -> Option<Instant> {
 }
 
 /// `Instant::now() + ms`, or `None` when that is not representable (an
-/// unlimited wall budget hands caps `u64::MAX`, #505): the caller then waits
-/// without a bound instead of panicking on `Instant + Duration` overflow.
+/// unlimited wall budget hands caps `u64::MAX`, #505) or on `wasm32`, where
+/// `Instant::now()` panics.
 pub fn instant_after(ms: u64) -> Option<Instant> {
-    Instant::now().checked_add(Duration::from_millis(ms))
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ms;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Instant::now().checked_add(Duration::from_millis(ms))
+    }
 }
 
 /// Error for a run that outlived `Quotas::max_wall_time_ms`.
@@ -103,4 +142,43 @@ pub fn check(deadline: Instant, limit_ms: u64) -> Result<(), VmError> {
         return Err(expired(limit_ms));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remaining_ms_checked_fails_closed_after_deadline() {
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(5))
+            .unwrap_or_else(Instant::now);
+        let _guard = enter(past, 42);
+        assert!(matches!(
+            remaining_ms_checked(999),
+            Err(VmError::WallTimeQuota(42))
+        ));
+    }
+
+    #[test]
+    fn remaining_ms_checked_returns_remaining_before_deadline() {
+        let future = Instant::now() + Duration::from_secs(5);
+        let _guard = enter(future, 5000);
+        let left = remaining_ms_checked(99_000).expect("not expired");
+        assert!((1..=5000).contains(&left), "unexpected remaining {left}");
+    }
+
+    #[test]
+    fn effective_deadline_inherits_earlier_enclosing_deadline() {
+        let outer = Instant::now() + Duration::from_millis(50);
+        let _guard = enter(outer, 50);
+        let (eff, eff_limit) = effective_deadline(60_000).expect("deadline");
+        assert_eq!(eff, outer);
+        assert_eq!(eff_limit, 50);
+    }
+
+    #[test]
+    fn instant_after_u64_max_does_not_panic() {
+        let _ = instant_after(u64::MAX);
+    }
 }
