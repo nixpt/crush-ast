@@ -1531,8 +1531,8 @@ impl PortableVm {
                     Value::Array(arr_rc) => {
                         self.push(Value::Int(arr_rc.borrow().len() as i64));
                     }
-                    // CRUSH-114: len() accepts strings (byte length, shared
-                    // with str.len and every other backend via crate::str_len).
+                    // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
+                    // length, shared with str.len and every other backend via crate::str_len).
                     Value::Str(s) => {
                         self.push(Value::Int(crate::str_len::str_len(&s)));
                     }

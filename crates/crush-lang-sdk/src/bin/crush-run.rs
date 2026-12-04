@@ -535,7 +535,7 @@ fn list_caps() {
         "  io.flush      push everything written so far to the real output (streaming hosts flush per part; the AOT flushes stdout)"
     );
     println!("  str.concat    concatenate args → string");
-    println!("  str.len       byte length of a string");
+    println!("  str.len       character length of a string (use str.byte_len for UTF-8 bytes)");
     println!("  str.ord/chr   character ↔ codepoint (the str.* names for conv.ord/conv.chr)");
     println!(
         "  push/pop      array push (returns the array) / pop (returns the element; a.pop() method form)"
@@ -685,7 +685,7 @@ fn list_caps() {
     {
         println!("Standard library capabilities (on by default; --no-stdlib to disable):");
         println!(
-            "  str.len/split/join/trim/replace/contains/starts_with/ends_with/to_upper/to_lower"
+            "  str.len/byte_len/split/join/trim/replace/contains/starts_with/ends_with/to_upper/to_lower"
         );
         println!("  str.pad_left/pad_right/repeat/substring/char_at/index_of/format");
         println!("  math.sqrt/abs/floor/ceil/round/sin/cos/tan/pow/min/max/pi");
