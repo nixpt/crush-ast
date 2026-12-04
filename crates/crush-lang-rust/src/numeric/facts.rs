@@ -226,6 +226,7 @@ fn inspect(
     casts: &mut bool,
     narrow: &mut bool,
     methods: &mut bool,
+    sig_i64: bool,
 ) {
     fn wide(v: &Value, pointer: bool) -> bool {
         match v {
@@ -258,6 +259,24 @@ fn inspect(
         Value::Object(o) => {
             if o.get("name").and_then(Value::as_str) == Some("__crush_rust_numeric_method__") {
                 *methods = true;
+            }
+            // An i64 `<<` must reach the wrapping kernel, but an i64 hint
+            // alone must not activate the whole proof domain (its length and
+            // bounded checks would refuse programs that never entered it).
+            // Activate only when a left shift coexists with an i64 hint:
+            // either the shift's own left operand is an i64-suffixed
+            // literal, or the enclosing function's signature is i64.
+            if o.get("operator").and_then(Value::as_str) == Some("<<") && !*narrow {
+                let lhs_i64 = o
+                    .get("left")
+                    .and_then(|l| l.get("meta"))
+                    .and_then(|m| m.get("rust_numeric_suffix"))
+                    .and_then(Value::as_str)
+                    == Some("i64")
+                    || sig_i64;
+                if lhs_i64 {
+                    *narrow = true;
+                }
             }
             if o.get("function").and_then(Value::as_str) == Some(CAST) {
                 *casts = true;
@@ -310,12 +329,12 @@ fn inspect(
                 writes.insert(target.into());
             }
             for v in o.values() {
-                inspect(v, writes, casts, narrow, methods);
+                inspect(v, writes, casts, narrow, methods, sig_i64);
             }
         }
         Value::Array(a) => {
             for v in a {
-                inspect(v, writes, casts, narrow, methods);
+                inspect(v, writes, casts, narrow, methods, sig_i64);
             }
         }
         _ => {}
@@ -329,12 +348,19 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
     let mut writes = HashMap::new();
     for (name, f) in &program.functions {
         let mut set = HashSet::new();
+        let sig = signature(f);
+        let sig_i64 = matches!(&sig.result, Ty::Int(i) if i.bits == 64 && i.signed)
+            || sig
+                .params
+                .iter()
+                .any(|p| matches!(p, Ty::Int(i) if i.bits == 64 && i.signed));
         inspect(
             &serde_json::to_value(&f.body)?,
             &mut set,
             &mut casts_active,
             &mut narrow_active,
             &mut methods,
+            sig_i64,
         );
         inspect(
             &serde_json::to_value(&f.meta)?,
@@ -342,6 +368,7 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
             &mut casts_active,
             &mut narrow_active,
             &mut methods,
+            sig_i64,
         );
         writes.insert(name.clone(), set);
     }
@@ -433,6 +460,10 @@ struct Check<'a> {
     /// its fact is computed and consumed right after the node's walk: the
     /// rewrite replaces the node once its operands have been visited.
     pending_wrap: Option<(Integer, Meta)>,
+    /// A binary node whose *operation itself* overflows the guest i64 (i64
+    /// `<<`, u32 `*`): rewritten into the shared `rust.num` kernel, which
+    /// computes in i128/u64. Consumed like `pending_wrap`.
+    pending_rustnum: Option<(String, Integer, Meta)>,
 }
 
 impl<'a> Check<'a> {
@@ -457,6 +488,7 @@ impl<'a> Check<'a> {
             final_pass: false,
             method_domain: false,
             pending_wrap: None,
+            pending_rustnum: None,
         }
     }
     fn bind(&mut self, name: &str, mut fact: Fact) -> Fact {
@@ -775,13 +807,15 @@ impl<'a> Check<'a> {
                 } else {
                     // `wrapping_*` must wrap where rustc wraps, or be refused.
                     // Narrow receivers are exact (the wrap below is the same
-                    // modular result rustc gives) and unsuffixed integer
-                    // operands resolve to Rust's default i32, which the wrap
-                    // below uses as the fallback width; an i64-width operand
-                    // has no width below the guest's own i64 (where the guest
-                    // refuses overflow loudly), so it is refused rather than
-                    // wrapped somewhere else. Shifts are exempt: masking is
-                    // already width-correct.
+                    // modular result rustc gives). An unsuffixed receiver is
+                    // E0689 in rustc — inherent methods need a concrete type,
+                    // the i32 fallback never rescues one — so the lowering
+                    // refuses bare literals and a fallback-bound variable is
+                    // the one documented accepted-divergence. An i64-width
+                    // operand has no width below the guest's own i64 (where
+                    // the guest refuses overflow loudly), so it is refused
+                    // rather than wrapped somewhere else. Shifts are exempt:
+                    // masking is already width-correct.
                     let wide =
                         |ty: &Ty| matches!(ty, Ty::Int(i) if i.bits == 64) || matches!(ty, Ty::F64);
                     if meta.get("rust_wrapping_op").is_some()
@@ -790,7 +824,7 @@ impl<'a> Check<'a> {
                     {
                         return Err(error(
                             meta,
-                            "wrapping arithmetic needs a narrow integer receiver (i8..u32) or unsuffixed literals (Rust's default i32); an i64-width operand would wrap somewhere other than where rustc wraps it",
+                            "wrapping arithmetic needs a narrow integer receiver (i8..u32): annotate the type; rustc refuses unsuffixed receivers outright (E0689) and an i64 receiver would wrap somewhere other than where rustc wraps it",
                         ));
                     }
                     let numeric = |f: &Fact| matches!(f.ty, Ty::Int(_) | Ty::LiteralInt | Ty::F64);
@@ -824,6 +858,9 @@ impl<'a> Check<'a> {
                     // extreme `u32 *` product can still hit the VM's loud
                     // arithmetic-overflow error where rustc -O wraps —
                     // loud, never silent.
+                    let mul32 = operator.as_str() == "*"
+                        && matches!(&l.ty, Ty::Int(i) if i.bits == 32 && !i.signed)
+                        && matches!(&r.ty, Ty::Int(i) if i.bits == 32 && !i.signed);
                     let narrow = narrow_width(&l.ty).or_else(|| narrow_width(&r.ty));
                     let proven_in_width = match (narrow, l.range, r.range) {
                         (Some(i), Some((a, b)), Some((c, d))) => {
@@ -855,6 +892,7 @@ impl<'a> Check<'a> {
                         && l.ty != Ty::F64
                         && r.ty != Ty::F64
                         && !proven_in_width
+                        && !mul32
                     {
                         // `wrapping_*` on unsuffixed integer operands wraps at
                         // Rust's default i32 — that is where the method
@@ -889,6 +927,40 @@ impl<'a> Check<'a> {
                     } else {
                         binary(operator, l.clone(), r.clone(), ty)
                     };
+                    // u32 * u32 is the one narrow multiply whose full product
+                    // (~1.8e19) overflows the guest i64, so the multiply
+                    // itself must wrap, not just its result (the #651
+                    // review): rewrite it into the rust.num kernel's
+                    // `mul_wrap`, which computes the product in i128 and
+                    // reduces mod 2^32. Constant products rustc refuses
+                    // (deny(arithmetic_overflow)) stay refused at source.
+                    if mul32 {
+                        if meta.get("rust_wrapping_op").is_none()
+                            && l.exact
+                            && r.exact
+                            && let (Some((lo1, hi1)), Some((lo2, hi2))) = (l.range, r.range)
+                            && lo1 == hi1
+                            && lo2 == hi2
+                            && lo1 * lo2 > u32::MAX as i128
+                        {
+                            return Err(error(
+                                meta,
+                                "constant arithmetic overflows u32; rustc refuses this at compile time (CRUSH-xps-8)",
+                            ));
+                        }
+                        if self.final_pass {
+                            self.pending_rustnum = Some((
+                                "mul_wrap".to_string(),
+                                Integer::parse("u32")?,
+                                meta.clone(),
+                            ));
+                        }
+                        fact = Fact {
+                            ty: Ty::Int(Integer::parse("u32")?),
+                            range: Some(Integer::parse("u32")?.bounds()),
+                            exact: true,
+                        };
+                    }
                     // Shifts and division boundaries (CRUSH-xps-8, last
                     // slice). rustc masks a shift count by the operand width
                     // and wraps `<<` at that width — `1i32 << 33` is 2,
@@ -928,33 +1000,53 @@ impl<'a> Check<'a> {
                                     ),
                                 ));
                             }
-                            // `b & (bits - 1)` is exactly the wrap-around
-                            // rustc -O emits for a runtime count.
-                            let mask = E::IntLiteral {
-                                value: (i.bits - 1) as i64,
-                                meta: Meta::new(),
-                            };
-                            let count: Box<E> = std::mem::replace(
-                                right,
-                                Box::new(E::IntLiteral {
-                                    value: 0,
-                                    meta: Meta::new(),
-                                }),
-                            );
-                            **right = E::BinaryOp {
-                                operator: "&".to_string(),
-                                left: count,
-                                right: Box::new(mask),
-                                meta: Meta::new(),
-                            };
-                            meta.insert(MASKED.into(), json!(true));
-                            if *operator == "<<" {
-                                self.pending_wrap = Some((i, meta.clone()));
+                            // An i64 `<<` wraps at the bit pattern in rustc
+                            // -O, and the VM's checked SHL would raise at the
+                            // sign bit (the #650 review: `1i64 << 63` is
+                            // i64::MIN, not an overflow; shifts never check
+                            // the bits they shift out). Lower it to the
+                            // rust.num kernel's `shl_wrap`; the handler masks
+                            // the count like rustc -O does. `>>` is
+                            // arithmetic and never overflows.
+                            if *operator == "<<" && i.bits == 64 && i.signed {
+                                if self.final_pass {
+                                    self.pending_rustnum =
+                                        Some(("shl_wrap".to_string(), i, meta.clone()));
+                                }
                                 fact = Fact {
                                     ty: Ty::Int(i),
                                     range: Some(i.bounds()),
                                     exact: true,
                                 };
+                            } else {
+                                // `b & (bits - 1)` is exactly the wrap-around
+                                // rustc -O emits for a runtime count.
+                                let mask = E::IntLiteral {
+                                    value: (i.bits - 1) as i64,
+                                    meta: Meta::new(),
+                                };
+                                let count: Box<E> = std::mem::replace(
+                                    right,
+                                    Box::new(E::IntLiteral {
+                                        value: 0,
+                                        meta: Meta::new(),
+                                    }),
+                                );
+                                **right = E::BinaryOp {
+                                    operator: "&".to_string(),
+                                    left: count,
+                                    right: Box::new(mask),
+                                    meta: Meta::new(),
+                                };
+                                meta.insert(MASKED.into(), json!(true));
+                                if *operator == "<<" {
+                                    self.pending_wrap = Some((i, meta.clone()));
+                                    fact = Fact {
+                                        ty: Ty::Int(i),
+                                        range: Some(i.bounds()),
+                                        exact: true,
+                                    };
+                                }
                             }
                         }
                     }
@@ -1525,6 +1617,41 @@ impl<'a> Check<'a> {
                         value: i.signed,
                         meta: Meta::new(),
                     },
+                ],
+                meta,
+            };
+        }
+        if let Some((method, i, rn_meta)) = self.pending_rustnum.take() {
+            // Rewrite the visited binary node into the shared `rust.num`
+            // kernel call `[method, descriptor, left, right]`. The operands
+            // MOVE into the call, so each source operand is evaluated
+            // exactly once, and every engine runs the same i128/u64 kernel
+            // (both AOT backends embed this source verbatim).
+            let inner = std::mem::replace(
+                e,
+                E::BoolLiteral {
+                    value: false,
+                    meta: Meta::new(),
+                },
+            );
+            let E::BinaryOp { left, right, .. } = inner else {
+                anyhow::bail!("internal: rust.num rewrite over a non-binary node");
+            };
+            let mut meta = rn_meta;
+            meta.insert("rust_numeric_fact".into(), fact.json());
+            *e = E::CapabilityCall {
+                name: "rust.num".to_string(),
+                args: vec![
+                    E::StringLiteral {
+                        value: method,
+                        meta: Meta::new(),
+                    },
+                    E::StringLiteral {
+                        value: i.name.to_string(),
+                        meta: Meta::new(),
+                    },
+                    *left,
+                    *right,
                 ],
                 meta,
             };

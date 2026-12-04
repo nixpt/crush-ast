@@ -73,6 +73,13 @@ const ALL_ENGINES: &[(&str, Expected)] = &[
         },
     ),
     (
+        "numeric_mul_const_overflow",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "constant arithmetic overflows u32",
+        },
+    ),
+    (
         "methods_async",
         Expected::Loud {
             ticket: "CRUSH-xps-13",

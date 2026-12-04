@@ -135,6 +135,30 @@ fn numeric(args: &[Input<'_>]) -> Result<Output, String> {
     let mask = u64::MAX >> (64 - bits);
     let raw = match method {
         "abs" if signed => a.wrapping_abs() as u64,
+        "shl_wrap" => {
+            // rustc -O's `<<`: the count is masked by the width and the bit
+            // pattern shifts mod 2^bits — a left shift never checks the bits
+            // it shifts out. The VM's own `<<` stays checked (ruling 46);
+            // this is the wrapping form the rust walker lowers i64 shifts
+            // to, where no wider guest type exists.
+            let n = (integer(args, 3)? as u64 & (bits as u64 - 1)) as u32;
+            (a as u64) << n
+        }
+        "mul_wrap" => {
+            // wrapping_mul: the full product is computed in i128 and reduced
+            // mod 2^bits, so a u32*u32 near MAX (~1.8e19, past the guest
+            // i64) wraps instead of raising.
+            let b = integer(args, 3)?;
+            let b_in_range = if signed {
+                bits == 64 || b >= -(1i64 << (bits - 1)) && b < (1i64 << (bits - 1))
+            } else {
+                b >= 0 && (bits == 64 || (b as u64) < (1u64 << bits))
+            };
+            if !b_in_range {
+                return Err("noncanonical integer operand".into());
+            }
+            ((a as i128) * (b as i128)) as u128 as u64
+        }
         "pow" => {
             let mut e = u32::try_from(integer(args, 3)?).map_err(|_| "pow exponent outside u32")?;
             let mut base = a as u64;
@@ -208,6 +232,15 @@ mod tests {
             ("abs", "i8", -128, 0, -128),
             ("pow", "i64", 2, 3, 8),
             ("pow", "usize", 2, 3, 8),
+            // wrapping forms: u32*u32 past i64 wraps mod 2^32; i64 shifts
+            // wrap at the sign bit like rustc -O.
+            ("mul_wrap", "u32", 4294967295, 4294967295, 1),
+            ("mul_wrap", "u32", 4294967294, 4294967294, 4),
+            ("mul_wrap", "u32", 4294967295, 4294967294, 2),
+            ("shl_wrap", "i64", 1, 63, -9223372036854775808),
+            ("shl_wrap", "i64", -1, 63, -9223372036854775808),
+            ("shl_wrap", "i64", -9223372036854775808, 1, 0),
+            ("shl_wrap", "i64", 1, 100, 68719476736),
         ] {
             assert_eq!(
                 call(

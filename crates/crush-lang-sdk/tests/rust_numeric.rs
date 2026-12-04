@@ -122,6 +122,24 @@ fn wrapping_methods_wrap_at_their_width_like_rustc_release() {
             r#"fn main() { println!("{}", (200u8).wrapping_mul(2)); }"#,
             format!("144{NL}"),
         ),
+        (
+            // u32*u32 past the guest i64 wraps mod 2^32 (the #651 review).
+            r#"fn main() { println!("{}", 4294967295u32.wrapping_mul(4294967295)); }"#,
+            format!("1{NL}"),
+        ),
+        (
+            r#"fn mul(a: u32, b: u32) -> u32 { a.wrapping_mul(b) } fn main() { println!("{}", mul(4294967294, 4294967294)); }"#,
+            format!("4{NL}"),
+        ),
+        (
+            // i64 `<<` wraps at the sign bit like rustc -O.
+            r#"fn main() { println!("{}", 1i64 << 63); }"#,
+            format!("-9223372036854775808{NL}"),
+        ),
+        (
+            r#"fn main() { println!("{}", (-9223372036854775808i64).wrapping_shl(1)); }"#,
+            format!("0{NL}"),
+        ),
     ] {
         let program = compile_rust_source(source).unwrap();
         let result = Runtime::new()
