@@ -625,14 +625,14 @@ mod tests {
 
     #[test]
     fn fixed_loud_and_silent_entries_must_be_removed() {
-        for (name, expected) in [("audit_value_block", "42\n")] {
-            let error =
-                check(name, Engine::Vm, expected, Outcome::Output(expected.into())).unwrap_err();
-            assert!(
-                error.contains("now exact") && error.contains("remove it"),
-                "{error}"
-            );
-        }
+        let error = check(
+            "audit_value_block",
+            Engine::Vm,
+            "42\n",
+            Outcome::Output("42\n".into()),
+        )
+        .unwrap_err();
+        assert!(error.contains("now exact") && error.contains("remove it"), "{error}");
     }
 
     #[test]

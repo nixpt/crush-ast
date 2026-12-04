@@ -370,48 +370,75 @@ impl<'a> Visitor<'a> {
                 let switch_cond = self.visit_expression(cond_node)?;
                 let body_node = node.child_by_field_name("body").unwrap();
 
-                // Collect cases from body
-                let mut cases: Vec<(Option<Expression>, Vec<Statement>)> = Vec::new();
+                // Collect cases from body. Label grouping (`case 1: case 2:
+                // body`) parses as an empty case_statement followed by the
+                // real one: the empty label's value joins the next case's
+                // condition instead of matching nothing. A case with no
+                // values is the default.
+                let mut cases: Vec<(Vec<Expression>, Vec<Statement>)> = Vec::new();
+                let mut grouped: Vec<Expression> = Vec::new();
 
                 for child in body_node.children(&mut body_node.walk()) {
                     match child.kind() {
+                        // `case 1: …` and `default: …` — tree-sitter-c
+                        // parses both as case_statement; a default has no
+                        // `value` field.
                         "case_statement" => {
                             let mut case_body = Vec::new();
                             let val_node = child.child_by_field_name("value");
-                            let case_val = if let Some(vn) = val_node {
+                            let own_val = if let Some(vn) = val_node {
                                 Some(self.visit_expression(vn)?)
                             } else {
                                 None
                             };
                             for case_child in child.children(&mut child.walk()) {
-                                if case_child.kind() != "case"
-                                    && case_child.kind() != "value"
-                                    && case_child.kind() != ":"
-                                    && let Ok(stmts) = self.visit_statement(case_child) {
-                                        case_body.extend(stmts);
-                                    }
+                                if matches!(case_child.kind(), "case" | "default" | ":" | "comment")
+                                {
+                                    continue;
+                                }
+                                // The case label's value was already consumed
+                                // as the case's test; without the position
+                                // check it would reach visit_statement and
+                                // fail as a bare `number_literal`.
+                                if let Some(vn) = val_node
+                                    && vn.start_position() == case_child.start_position()
+                                {
+                                    continue;
+                                }
+                                // A case-body statement that cannot be
+                                // lowered fails the whole program: the old
+                                // `let Ok(...)` silently dropped everything
+                                // that refused — the label's value node,
+                                // assignments with unsupported values
+                                // (`x = (1, 2)` printed 0 where gcc prints
+                                // 2), … (crush-ast#606).
+                                case_body.extend(self.visit_statement(case_child)?);
                             }
-                            // Filter out break/continue — they belong to the switch, not a loop
-                            case_body.retain(|s| {
-                                !matches!(s, Statement::Break { .. } | Statement::Continue { .. })
-                            });
-                            cases.push((case_val, case_body));
-                        }
-                        "default_statement" => {
-                            let mut case_body = Vec::new();
-                            for case_child in child.children(&mut child.walk()) {
-                                if case_child.kind() != "default" && case_child.kind() != ":"
-                                    && let Ok(stmts) = self.visit_statement(case_child) {
-                                        case_body.extend(stmts);
-                                    }
+                            if case_body.is_empty() {
+                                // A grouped label with no body of its own.
+                                // An empty trailing case matches nothing,
+                                // like gcc.
+                                if let Some(v) = own_val {
+                                    grouped.push(v);
+                                }
+                            } else {
+                                // `case 1: default: body` — the default
+                                // already covers every grouped value.
+                                let mut values = std::mem::take(&mut grouped);
+                                if let Some(v) = own_val {
+                                    values.push(v);
+                                }
+                                cases.push((values, case_body));
                             }
-                            case_body.retain(|s| {
-                                !matches!(s, Statement::Break { .. } | Statement::Continue { .. })
-                            });
-                            cases.push((None, case_body));
                         }
-                        "{" | "}" => {} // skip braces
-                        _ => {}         // ignore other nodes inside switch body
+                        "{" | "}" | "comment" | ";" => {} // carry nothing
+                        // CRUSH-201: anything else directly inside a switch
+                        // body (a label, a declaration, a parse error) used
+                        // to be dropped silently.
+                        other => anyhow::bail!(
+                            "C statement `{other}` directly inside a switch body is not supported yet (line {})",
+                            child.start_position().row + 1
+                        ),
                     }
                 }
 
@@ -419,24 +446,97 @@ impl<'a> Visitor<'a> {
                     return Ok(vec![]);
                 }
 
+                // Fallthrough: the desugar gives every case its own body, so
+                // a case that can reach the next one would compute a
+                // different answer (`case 1: x += 1; case 2: x += 10; break;`
+                // prints 11 under gcc, 1 here — crush-ast#606 review).
+                // Every non-last case must end in `break`, `continue` or
+                // `return`.
+                let last = cases.len().saturating_sub(1);
+                for (idx, (_, body)) in cases.iter_mut().enumerate() {
+                    if idx < last {
+                        anyhow::ensure!(
+                            matches!(
+                                body.last(),
+                                Some(
+                                    Statement::Break { .. }
+                                        | Statement::Continue { .. }
+                                        | Statement::Return { .. }
+                                )
+                            ),
+                            "C switch fallthrough is not supported yet (line {}): every case but the last must end in break, return or continue",
+                            meta.get("line").and_then(|v| v.as_u64()).unwrap_or(0)
+                        );
+                    }
+                    if body_has_continue(body) {
+                        // A body containing a `continue` for the enclosing
+                        // loop stays flat (a wrapper would capture the
+                        // continue); a `break` nested inside an `if` would
+                        // then target the loop, so it is refused.
+                        anyhow::ensure!(
+                            !nested_break(body),
+                            "C `break` nested inside an if within a case that also contains `continue` is not supported yet (line {})",
+                            meta.get("line").and_then(|v| v.as_u64()).unwrap_or(0)
+                        );
+                        if let Some(pos) = body
+                            .iter()
+                            .position(|s| matches!(s, Statement::Break { .. }))
+                        {
+                            // The break ends this case; code after it is
+                            // unreachable and dropped.
+                            body.truncate(pos);
+                            body.retain(|s| !matches!(s, Statement::Break { .. }));
+                        }
+                    } else {
+                        // One-shot loop wrapper: every Break in the body —
+                        // top-level or nested in an if — exits the case, and
+                        // code after a break stays unreachable, exactly as
+                        // gcc sees it.
+                        let mut inner = std::mem::take(body);
+                        inner.push(Statement::Break { meta: meta.clone() });
+                        *body = vec![Statement::While {
+                            condition: Box::new(Expression::BoolLiteral {
+                                value: true,
+                                meta: meta.clone(),
+                            }),
+                            body: inner,
+                            meta: meta.clone(),
+                        }];
+                    }
+                }
+
                 // Build if-else chain from the cases
-                // For each case with a value: if (switch_cond == val) { stmts }
-                // For the default case (value = None): else { stmts }
+                // For each case with values: if (switch_cond == v0 ||
+                // switch_cond == v1 …) { stmts }
+                // For the default case (no values): else { stmts }
                 let first = &cases[0];
                 let mut result_stmts: Vec<Statement> = Vec::new();
 
-                if first.0.is_some() {
+                if !first.0.is_empty() {
                     // First case: if (switch_cond == val1) { body1 }
                     let mut else_chain: Option<Vec<Statement>> = None;
                     // Build from the end
-                    for (i, (case_val, case_body)) in cases.iter().enumerate().rev() {
-                        if let Some(val) = case_val {
-                            let condition = Expression::BinaryOp {
+                    for (i, (values, case_body)) in cases.iter().enumerate().rev() {
+                        if !values.is_empty() {
+                            let mut condition = Expression::BinaryOp {
                                 operator: "==".to_string(),
                                 left: Box::new(switch_cond.clone()),
-                                right: Box::new(val.clone()),
+                                right: Box::new(values[0].clone()),
                                 meta: meta.clone(),
                             };
+                            for val in &values[1..] {
+                                condition = Expression::BinaryOp {
+                                    operator: "||".to_string(),
+                                    left: Box::new(condition),
+                                    right: Box::new(Expression::BinaryOp {
+                                        operator: "==".to_string(),
+                                        left: Box::new(switch_cond.clone()),
+                                        right: Box::new(val.clone()),
+                                        meta: meta.clone(),
+                                    }),
+                                    meta: meta.clone(),
+                                };
+                            }
                             let if_stmt = Statement::If {
                                 condition,
                                 then_body: case_body.clone(),
@@ -465,14 +565,27 @@ impl<'a> Visitor<'a> {
                     let remaining = &cases[1..];
                     if !remaining.is_empty() {
                         let mut else_chain: Option<Vec<Statement>> = None;
-                        for (i, (case_val, case_body)) in remaining.iter().enumerate().rev() {
-                            if let Some(val) = case_val {
-                                let condition = Expression::BinaryOp {
+                        for (i, (values, case_body)) in remaining.iter().enumerate().rev() {
+                            if !values.is_empty() {
+                                let mut condition = Expression::BinaryOp {
                                     operator: "==".to_string(),
                                     left: Box::new(switch_cond.clone()),
-                                    right: Box::new(val.clone()),
+                                    right: Box::new(values[0].clone()),
                                     meta: meta.clone(),
                                 };
+                                for val in &values[1..] {
+                                    condition = Expression::BinaryOp {
+                                        operator: "||".to_string(),
+                                        left: Box::new(condition),
+                                        right: Box::new(Expression::BinaryOp {
+                                            operator: "==".to_string(),
+                                            left: Box::new(switch_cond.clone()),
+                                            right: Box::new(val.clone()),
+                                            meta: meta.clone(),
+                                        }),
+                                        meta: meta.clone(),
+                                    };
+                                }
                                 let if_stmt = Statement::If {
                                     condition,
                                     then_body: case_body.clone(),
@@ -601,8 +714,16 @@ impl<'a> Visitor<'a> {
                 }
             }
             "initializer_list" => self.initializer_list(node),
-            // `(int) x` — the walker is untyped; keep the value.
-            "cast_expression" => self.visit_expression(node.child_by_field_name("value").unwrap()),
+            // `(int) x` — C conversions change values (truncation, sign
+            // interpretation) and the walker is untyped: erasing the cast
+            // ran float math where C truncates (`(int)7.9 / 2` printed 3.95
+            // where gcc prints 3 — crush-ast#606). Refuse until conversions
+            // are modeled.
+            "cast_expression" => anyhow::bail!(
+                "C cast expression is not supported yet (line {}): `{}`",
+                node.start_position().row + 1,
+                self.base.text(node)?.chars().take(60).collect::<String>()
+            ),
             "true" => Ok(Expression::BoolLiteral { value: true, meta }),
             "false" => Ok(Expression::BoolLiteral { value: false, meta }),
             "null" => Ok(Expression::NullLiteral { meta }),
@@ -1122,6 +1243,50 @@ fn rewrite_continue(stmts: Vec<Statement>, prefix: &[Statement]) -> Vec<Statemen
         }
     }
     out
+}
+
+/// Does this statement list contain a `continue` that belongs to the
+/// enclosing loop? Descends through `if` only: a `continue` inside a
+/// nested loop belongs to that loop.
+fn body_has_continue(stmts: &[Statement]) -> bool {
+    stmts.iter().any(|s| match s {
+        Statement::Continue { .. } => true,
+        Statement::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            body_has_continue(then_body) || else_body.as_ref().is_some_and(|e| body_has_continue(e))
+        }
+        _ => false,
+    })
+}
+
+/// Is there a `break` nested inside an `if` (at any `if` depth)? In C it
+/// targets the switch, but in the flat desugar it would target the
+/// enclosing loop. Descends through `if` only: a `break` inside a nested
+/// loop belongs to that loop.
+fn nested_break(stmts: &[Statement]) -> bool {
+    stmts.iter().any(|s| match s {
+        Statement::If {
+            then_body,
+            else_body,
+            ..
+        } => contains_break(then_body) || else_body.as_ref().is_some_and(|e| contains_break(e)),
+        _ => false,
+    })
+}
+
+fn contains_break(stmts: &[Statement]) -> bool {
+    stmts.iter().any(|s| match s {
+        Statement::Break { .. } => true,
+        Statement::If {
+            then_body,
+            else_body,
+            ..
+        } => contains_break(then_body) || else_body.as_ref().is_some_and(|e| contains_break(e)),
+        _ => false,
+    })
 }
 
 // ── Adapter ──────────────────────────────────────────────────────────────────
