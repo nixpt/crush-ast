@@ -55,6 +55,7 @@ pub mod host_caps;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod repl;
+pub mod repl_capsule;
 #[cfg(feature = "repl-helper")]
 pub mod repl_helper;
 pub mod repl_util;

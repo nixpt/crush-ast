@@ -12,6 +12,43 @@ use crate::cli::MessageFormat;
 use crate::compile;
 use crate::theme::{JsonDiagnostic, JsonDiagnosticExt};
 
+/// Opt-in host capability grants for a REPL session. Every grant defaults to
+/// `false` (never ambient) — matching `crush-run`.
+#[derive(Debug, Clone)]
+pub struct ReplGrants {
+    pub fs: bool,
+    pub fs_root: std::path::PathBuf,
+    pub env: bool,
+    pub time: bool,
+    pub net: bool,
+    pub net_max_response_bytes: usize,
+    pub tcp: bool,
+    pub tcp_listen: bool,
+    pub crypto: bool,
+    pub process: bool,
+    pub term: bool,
+    pub polyglot: bool,
+}
+
+impl Default for ReplGrants {
+    fn default() -> Self {
+        Self {
+            fs: false,
+            fs_root: std::path::PathBuf::from("."),
+            env: false,
+            time: false,
+            net: false,
+            net_max_response_bytes: 1_048_576,
+            tcp: false,
+            tcp_listen: false,
+            crypto: false,
+            process: false,
+            term: false,
+            polyglot: false,
+        }
+    }
+}
+
 pub struct ReplConfig {
     pub quotas: Quotas,
     /// Register the standard library capabilities. Defaults to on when the
@@ -28,19 +65,77 @@ pub struct ReplConfig {
     /// `CRUSH_PATH`): an `import a.b` line loads `a/b.crush` from the first of
     /// them that has it (CRUSH-110).
     pub import_paths: Vec<std::path::PathBuf>,
+    /// Named capsule packages (from `capsule.toml` + `capsule.lock` or
+    /// `--capsule` / `.capsule`), consulted before `import_paths`.
+    pub packages: Vec<crush_frontend::import_system::ImportPackage>,
+    /// The `packages` entry for the active capsule itself (if any), used for
+    /// same-package visibility checks.
+    pub home_package: Option<String>,
+    /// Opt-in host capability grants (`--fs`, `--net`, `--time`, `--tcp`, etc.).
+    pub grants: ReplGrants,
     /// An index to serve the read-only `codebase.*` capabilities from
     /// (`crush-repl --codebase`). `None` = not granted.
     pub codebase: Option<std::sync::Arc<crush_index::CrushIndex>>,
 }
 
-/// The host capabilities a REPL line runs with: the stdlib when enabled and
-/// the `codebase.*` caps when an index was granted. `None` = bare VM.
+/// The host capabilities a REPL line runs with: stdlib when enabled, plus any
+/// explicitly opted-in grants (`--fs`, `--time`, `--net`, `--tcp`, etc.) and
+/// `--codebase`. `None` = bare VM.
 fn repl_host_caps(config: &ReplConfig) -> Option<crush_vm::HostCaps> {
     let mut builder = crate::HostCapsBuilder::new();
     let mut any = false;
     #[cfg(feature = "stdlib")]
     if config.stdlib {
         builder = builder.stdlib(true);
+        any = true;
+    }
+    let g = &config.grants;
+    if g.fs {
+        builder = builder
+            .fs(true)
+            .fs_root(g.fs_root.to_string_lossy().into_owned());
+        any = true;
+    }
+    if g.env {
+        builder = builder.env(true);
+        any = true;
+    }
+    if g.time {
+        builder = builder.time(true);
+        any = true;
+    }
+    if g.crypto {
+        builder = builder.crypto(true);
+        any = true;
+    }
+    if g.process {
+        builder = builder.process(true);
+        any = true;
+    }
+    if g.polyglot {
+        builder = builder.polyglot(&["python", "javascript", "bash"]);
+        any = true;
+    }
+    #[cfg(feature = "net")]
+    if g.net {
+        builder = builder
+            .net(true)
+            .net_max_response_bytes(g.net_max_response_bytes);
+        any = true;
+    }
+    #[cfg(feature = "tcp")]
+    if g.tcp {
+        builder = builder.tcp(true);
+        any = true;
+    }
+    #[cfg(feature = "tcp")]
+    if g.tcp_listen {
+        builder = builder.tcp_listen(true);
+        any = true;
+    }
+    #[cfg(feature = "term")]
+    if g.term {
+        builder = builder.term(true);
         any = true;
     }
     if let Some(index) = &config.codebase {
@@ -64,6 +159,9 @@ impl Default for ReplConfig {
             stdlib: cfg!(feature = "stdlib"),
             message_format: MessageFormat::Text,
             import_paths: Vec::new(),
+            packages: Vec::new(),
+            home_package: None,
+            grants: ReplGrants::default(),
             codebase: None,
         }
     }
@@ -441,6 +539,8 @@ fn resolve_snippet_imports(
         .join("<repl>");
     let opts = crush_frontend::import_system::ImportOptions {
         search_paths: config.import_paths.clone(),
+        packages: config.packages.clone(),
+        home_package: config.home_package.clone(),
         ..Default::default()
     };
     crush_frontend::import_system::resolve_imports(&mut snippet, &origin, &opts)?;
@@ -460,10 +560,15 @@ fn compile_pipeline(program: Program) -> anyhow::Result<casm::Program> {
 fn print_help() {
     println!(".help               Show this help");
     println!(".quit               Exit the REPL");
+    println!(".reset              Clear session variables, functions, structs & imports");
+    println!(".imports            Show active imports, capsule packages & search paths");
+    println!(".lib <dir>          Add a directory to the import search path");
+    println!(".capsule <dir>      Load a capsule.toml (and its dependencies) into scope");
+    println!(".load <file>        Load and evaluate a .crush file into the session");
     println!(".type <expr>        Show inferred expression type");
     println!(".ast <expr>         Print parsed expression AST");
     println!(".casm <expr>        Print CASM instructions for expression");
-    println!(".caps               Show available capabilities");
+    println!(".caps               Show active capabilities");
     println!(".clear              Clear the screen");
 }
 
@@ -471,7 +576,11 @@ fn is_meta_command(input: &str) -> bool {
     input.starts_with('.')
 }
 
-fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaCommandError> {
+fn handle_meta_command(
+    input: &str,
+    state: &mut ReplState,
+    config: &mut ReplConfig,
+) -> Result<bool, MetaCommandError> {
     let trimmed = input.trim();
     match trimmed {
         ".help" => {
@@ -479,12 +588,104 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
             return Ok(false);
         }
         ".quit" | ".exit" => return Ok(true),
+        ".reset" => {
+            *state = ReplState::new();
+            println!("reset: cleared session state");
+            return Ok(false);
+        }
+        ".imports" => {
+            if config.packages.is_empty() {
+                println!("Capsules: (none)");
+            } else {
+                println!("Capsules:");
+                for pkg in &config.packages {
+                    println!("  {} -> {}", pkg.name, pkg.entry.display());
+                }
+            }
+            if config.import_paths.is_empty() {
+                println!("Search paths: (cwd only)");
+            } else {
+                println!("Search paths:");
+                for p in &config.import_paths {
+                    println!("  {}", p.display());
+                }
+            }
+            if state.imports.is_empty() {
+                println!("Active imports: (none)");
+            } else {
+                println!("Active imports:");
+                for stmt in &state.imports {
+                    if let Statement::Import {
+                        import:
+                            crush_cast::ImportStatement::CrushModule {
+                                module_path,
+                                alias,
+                                selective,
+                            },
+                        ..
+                    } = stmt
+                    {
+                        let mut line = format!("  import {module_path}");
+                        if let Some(a) = alias {
+                            line.push_str(&format!(" as {a}"));
+                        }
+                        if !selective.is_empty() {
+                            line.push_str(&format!(" {{ {} }}", selective.join(", ")));
+                        }
+                        println!("{line}");
+                    }
+                }
+            }
+            return Ok(false);
+        }
         ".caps" => {
             println!("Built-in: io.print, str.concat, str.len");
             #[cfg(feature = "stdlib")]
-            println!(
-                "Stdlib (on unless --no-stdlib): str.*, math.*, conv.*, collections.*, json.*, path.*, regex.*"
-            );
+            if config.stdlib {
+                println!(
+                    "Stdlib (on unless --no-stdlib): str.*, math.*, conv.*, collections.*, json.*, path.*, regex.*, bytes.*, buffer.*, binary.*, result.*"
+                );
+            }
+            let g = &config.grants;
+            let mut active = Vec::new();
+            if g.fs {
+                active.push(format!("fs (root: {})", g.fs_root.display()));
+            }
+            if g.env {
+                active.push("env".into());
+            }
+            if g.time {
+                active.push("time (incl. async.sleep)".into());
+            }
+            if g.net {
+                active.push("net (http)".into());
+            }
+            if g.tcp {
+                active.push("tcp (client + net.resolve)".into());
+            }
+            if g.tcp_listen {
+                active.push("tcp-listen (server)".into());
+            }
+            if g.crypto {
+                active.push("crypto".into());
+            }
+            if g.process {
+                active.push("process".into());
+            }
+            if g.term {
+                active.push("term".into());
+            }
+            if g.polyglot {
+                active.push("polyglot (@python/@javascript/@bash)".into());
+            }
+            if config.codebase.is_some() {
+                active.push("codebase".into());
+            }
+            if active.is_empty() {
+                println!("Granted host caps: (none — pass --fs/--time/--net/--tcp/--env/--crypto/--process/--term/--polyglot)");
+            } else {
+                println!("Granted host caps: {}", active.join(", "));
+            }
             return Ok(false);
         }
         ".clear" => {
@@ -493,6 +694,60 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
             return Ok(false);
         }
         _ => {}
+    }
+
+    if let Some(dir_arg) = trimmed.strip_prefix(".lib ") {
+        let dir = std::path::PathBuf::from(dir_arg.trim());
+        if !dir.is_dir() {
+            return Err(MetaCommandError::Other(anyhow::anyhow!(
+                ".lib: not a directory: {}",
+                dir.display()
+            )));
+        }
+        if !config.import_paths.contains(&dir) {
+            config.import_paths.push(dir.clone());
+        }
+        println!("added lib path: {}", dir.display());
+        return Ok(false);
+    }
+
+    if let Some(dir_arg) = trimmed.strip_prefix(".capsule ") {
+        let dir = std::path::PathBuf::from(dir_arg.trim());
+        let Some(ctx) = crate::repl_capsule::discover_capsule(&dir) else {
+            return Err(MetaCommandError::Other(anyhow::anyhow!(
+                ".capsule: no capsule.toml found in {}",
+                dir.display()
+            )));
+        };
+        let mut added = Vec::new();
+        if config.home_package.is_none() {
+            config.home_package = ctx.home_package;
+        }
+        for p in ctx.search_paths {
+            if !config.import_paths.contains(&p) {
+                config.import_paths.push(p);
+            }
+        }
+        for pkg in ctx.packages {
+            if !config.packages.iter().any(|existing| existing.name == pkg.name) {
+                added.push(pkg.name.clone());
+                config.packages.push(pkg);
+            }
+        }
+        for w in ctx.warnings {
+            eprintln!("warning: {w}");
+        }
+        println!("loaded capsule packages: {}", added.join(", "));
+        return Ok(false);
+    }
+
+    if let Some(file_arg) = trimmed.strip_prefix(".load ") {
+        let path = std::path::PathBuf::from(file_arg.trim());
+        let src = std::fs::read_to_string(&path).map_err(|e| {
+            MetaCommandError::Other(anyhow::anyhow!(".load {}: {e}", path.display()))
+        })?;
+        evaluate_input(&src, state, config).map_err(MetaCommandError::Other)?;
+        return Ok(false);
     }
 
     if let Some(expr_src) = trimmed.strip_prefix(".type ") {
@@ -739,7 +994,7 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
     Ok(())
 }
 
-pub fn run(config: ReplConfig) -> anyhow::Result<()> {
+pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
     check_stdlib_available(&config)?;
     crate::theme::init_styling();
     let stdin = io::stdin();
@@ -794,7 +1049,7 @@ pub fn run(config: ReplConfig) -> anyhow::Result<()> {
         let trimmed = line.trim();
 
         if pending.is_empty() && is_meta_command(trimmed) {
-            match handle_meta_command(trimmed, &mut state) {
+            match handle_meta_command(trimmed, &mut state, &mut config) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(err) => {
@@ -1098,8 +1353,9 @@ mod tests {
     #[test]
     fn test_repl_help_and_quit() {
         let mut state = ReplState::new();
-        assert!(handle_meta_command(".quit", &mut state).unwrap());
-        assert!(!handle_meta_command(".help", &mut state).unwrap());
+        let mut config = ReplConfig::default();
+        assert!(handle_meta_command(".quit", &mut state, &mut config).unwrap());
+        assert!(!handle_meta_command(".help", &mut state, &mut config).unwrap());
     }
 
     #[test]
