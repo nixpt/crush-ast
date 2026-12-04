@@ -291,3 +291,34 @@ fn main() {
         "two 60ms async.sleep tasks in a scope should overlap (<115ms), took {elapsed:?}"
     );
 }
+
+/// Pins the lexical v1 limit of `scope { ... }` (part of #176):
+/// only `spawn` calls written directly inside the `scope { ... }` block are
+/// joined. A `spawn` inside a helper function called by the scope is NOT
+/// recorded in the scope's result array.
+///
+/// NOTE: A future dynamic (runtime) scope-stack implementation MUST flip this
+/// test to assert `len(r) == 1` and `r[0] == 99`.
+#[test]
+fn scope_lexical_limit_helper_spawn_not_joined_until_dynamic_scope() {
+    let src = r#"
+fn slow() {
+    yield
+    yield
+    return 99
+}
+
+fn launch() {
+    spawn slow()
+}
+
+fn main() {
+    let r = scope {
+        launch()
+    }
+    print(len(r))
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "0\n");
+}

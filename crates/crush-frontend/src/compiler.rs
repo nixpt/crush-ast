@@ -107,9 +107,15 @@ pub struct Compiler {
     /// method resolves on the receiver's Kind, never as the global
     /// capability `m`.
     receiver_methods: std::collections::BTreeSet<String>,
-    /// Active structured-concurrency scopes (`scope { ... }`, issue #176),
-    /// innermost last. Each entry is the synthetic local holding the array of
-    /// task handles spawned inside that scope.
+    /// Active lexical structured-concurrency scopes (`scope { ... }`, part of
+    /// issue #176), innermost last. Each entry is the synthetic local holding
+    /// the array of task handles for `spawn` expressions written directly
+    /// inside that scope block.
+    ///
+    /// Limit: because membership is tracked lexically at compile time (not via
+    /// a runtime per-task scope stack), only `spawn` calls written directly
+    /// inside the `scope { ... }` block are joined. Tasks spawned by a helper
+    /// function or lambda called from inside the scope are not joined.
     task_scopes: Vec<String>,
 }
 
