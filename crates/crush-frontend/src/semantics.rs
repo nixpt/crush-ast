@@ -453,10 +453,10 @@ impl SemanticAnalyzer {
                     self.define_var(name, ty.clone());
                 }
                 let then_result = self.check_block(then_body);
-                if else_body.is_some() {
-                    if let Some((name, ty)) = &else_narrow {
-                        self.define_var(name, ty.clone());
-                    }
+                if else_body.is_some()
+                    && let Some((name, ty)) = &else_narrow
+                {
+                    self.define_var(name, ty.clone());
                 }
                 let else_result = match else_body {
                     Some(eb) => self.check_block(eb),
