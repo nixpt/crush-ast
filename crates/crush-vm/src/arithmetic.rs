@@ -288,6 +288,11 @@ where
     if let (Value::Str(x), Value::Str(y)) = (a, b) {
         return Ok(Value::Bool(cmp(x.cmp(y) as i8 as f64, 0.0)));
     }
+    // Issue #620: compare two Ints in exact i64, never through lossy f64
+    // (where i64::MIN and i64::MIN + 1 collapse to the same float).
+    if let (Value::Int(x), Value::Int(y)) = (a, b) {
+        return Ok(Value::Bool(cmp(x.cmp(y) as i8 as f64, 0.0)));
+    }
     require_numeric(a, b)?;
     Ok(Value::Bool(cmp(to_f64(a), to_f64(b))))
 }
@@ -480,6 +485,31 @@ mod tests {
             compare_values(&Value::Int(2), &Value::Float(3.0), |a, b| a < b).unwrap(),
             Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn int_ordering_is_exact_near_i64_extremes() {
+        let cases = [
+            (i64::MIN, i64::MIN + 1),
+            (i64::MAX - 1, i64::MAX),
+            ((1i64 << 53), (1i64 << 53) + 1),
+            (-(1i64 << 53) - 1, -(1i64 << 53)),
+        ];
+        for (lo, hi) in cases {
+            let vlo = Value::Int(lo);
+            let vhi = Value::Int(hi);
+            assert_eq!(compare_values(&vlo, &vhi, |a, b| a < b).unwrap(), Value::Bool(true));
+            assert_eq!(compare_values(&vlo, &vhi, |a, b| a <= b).unwrap(), Value::Bool(true));
+            assert_eq!(compare_values(&vlo, &vhi, |a, b| a > b).unwrap(), Value::Bool(false));
+            assert_eq!(compare_values(&vlo, &vhi, |a, b| a >= b).unwrap(), Value::Bool(false));
+            assert_eq!(compare_values(&vhi, &vlo, |a, b| a > b).unwrap(), Value::Bool(true));
+            assert_eq!(compare_values(&vhi, &vlo, |a, b| a >= b).unwrap(), Value::Bool(true));
+            assert_eq!(compare_values(&vhi, &vlo, |a, b| a < b).unwrap(), Value::Bool(false));
+            assert_eq!(compare_values(&vhi, &vlo, |a, b| a <= b).unwrap(), Value::Bool(false));
+            assert_eq!(compare_values(&vlo, &vlo, |a, b| a < b).unwrap(), Value::Bool(false));
+            assert_eq!(compare_values(&vlo, &vlo, |a, b| a <= b).unwrap(), Value::Bool(true));
+            assert_eq!(compare_values(&vlo, &vlo, |a, b| a >= b).unwrap(), Value::Bool(true));
+        }
     }
 }
 
