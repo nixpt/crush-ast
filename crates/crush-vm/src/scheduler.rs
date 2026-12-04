@@ -303,6 +303,11 @@ pub(crate) fn parse_exec_lang_stdout(raw: &str) -> ExecLangOutcome {
 /// missing from the object is a loud error naming the variable — never a
 /// silent `null` (the epilogue already fails the guest on an unbound name,
 /// so this is a defensive backstop for a protocol mismatch).
+/// The reserved key a language epilogue uses to describe a declared output it
+/// could not represent (#646), e.g. `{"out": "undefined"}`. It travels in the
+/// same sentinel object as the values so one round trip carries both.
+pub const CRUSH_OUTPUT_ISSUE_KEY: &str = "__crush_output_issue__";
+
 pub(crate) fn exec_lang_outputs(
     spec: &HashMap<String, serde_json::Value>,
     result: &Value,
@@ -312,14 +317,37 @@ pub(crate) fn exec_lang_outputs(
     if out_count == 0 {
         return Ok(Vec::new());
     }
+    let crush_line = spec
+        .get("crush_line")
+        .and_then(|v| v.as_u64())
+        .map(|line| line as u32);
+    // A block that cannot hand a value back is a polyglot-block failure —
+    // `LangRuntimeError` with its own phase — never `UnknownCap`, which
+    // means the capability does not exist (#646).
+    let handed_back = |message: String| VmError::LangRuntimeError {
+        lang: lang.to_string(),
+        message,
+        crush_line,
+        phase: LangFailurePhase::OutputMarshalling,
+    };
     let result_map = match result {
         Value::Map(m) => m.borrow(),
         _ => {
-            return Err(VmError::UnknownCap(format!(
-                "@{lang} block produced no marshaled outputs (expected {out_count})"
+            return Err(handed_back(format!(
+                "the block produced no marshaled outputs (expected {out_count})"
             )));
         }
     };
+    /// What the epilogue said it got instead, when it said anything.
+    fn issue(result_map: &crate::vm::MapStore, name: &str) -> Option<String> {
+        match result_map.get(CRUSH_OUTPUT_ISSUE_KEY) {
+            Some(Value::Map(issues)) => match issues.borrow().get(name) {
+                Some(Value::Str(what)) => Some(what.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     let mut values = Vec::with_capacity(out_count);
     for i in 0..out_count {
         let key = format!("out_{i}");
@@ -327,9 +355,17 @@ pub(crate) fn exec_lang_outputs(
         match result_map.get(name) {
             Some(v) => values.push(v.clone()),
             None => {
-                return Err(VmError::UnknownCap(format!(
-                    "@{lang} block did not produce its declared output `{name}`"
-                )));
+                let tail = "outputs must be null, bool, number, string, array or object";
+                return Err(match issue(&result_map, name) {
+                    Some(what) => handed_back(format!("output `{name}` is {what}; {tail}")),
+                    // A declared name missing from the object is loud naming
+                    // the variable, never a silent `null` (the epilogue
+                    // already fails the guest on an unbound name, so this is
+                    // a defensive backstop for a protocol mismatch).
+                    None => handed_back(format!(
+                        "the block did not produce its declared output `{name}`; {tail}"
+                    )),
+                });
             }
         }
     }
@@ -2910,6 +2946,76 @@ mod wall_clock_limit_tests {
             }
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    // #646: a polyglot block that ran but cannot hand a declared output back
+    // is a polyglot failure (`LangRuntimeError` with `OutputMarshalling`),
+    // naming the value — never `UnknownCap`, which means "no such
+    // capability", and never a bare "did not produce its output".
+    #[test]
+    fn unrepresentable_exec_lang_output_is_a_polyglot_error_not_unknown_cap() {
+        use crate::vm::{LangFailurePhase, MapStore, Value, VmError};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let spec: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+            "lang": "javascript",
+            "out_count": 1,
+            "out_0": "out",
+            "crush_line": 4,
+        }))
+        .expect("spec");
+
+        // What a JS epilogue sends when the block bound `out` to `undefined`.
+        let mut issues = MapStore::new();
+        issues.insert("out".to_string(), Value::Str("undefined".to_string()));
+        let mut result = MapStore::new();
+        result.insert(
+            CRUSH_OUTPUT_ISSUE_KEY.to_string(),
+            Value::Map(Rc::new(RefCell::new(issues))),
+        );
+        let err = exec_lang_outputs(
+            &spec,
+            &Value::Map(Rc::new(RefCell::new(result))),
+            "javascript",
+        )
+        .expect_err("an unrepresentable output must be refused");
+        match &err {
+            VmError::LangRuntimeError {
+                phase,
+                message,
+                crush_line,
+                ..
+            } => {
+                assert_eq!(*phase, LangFailurePhase::OutputMarshalling);
+                assert_eq!(*crush_line, Some(4));
+                assert!(message.contains("output `out` is undefined"), "{message}");
+                assert!(
+                    message.contains("outputs must be null, bool, number, string, array or object"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected a polyglot error, got {other:?}"),
+        }
+        assert!(!err.to_string().contains("unknown capability"), "{err}");
+        assert!(
+            err.to_string().contains("could not hand back its output"),
+            "{err}"
+        );
+
+        // Without an issue description (a protocol mismatch) the message
+        // still names the output — never a silent null.
+        let err = exec_lang_outputs(
+            &spec,
+            &Value::Map(Rc::new(RefCell::new(MapStore::new()))),
+            "javascript",
+        )
+        .expect_err("a missing output must be refused");
+        assert!(
+            err.to_string()
+                .contains("did not produce its declared output `out`"),
+            "{err}"
+        );
     }
 
     // CRUSH-18 regression (green-thread scheduler side — see

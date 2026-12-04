@@ -1321,14 +1321,23 @@ fn rewrite_python_marshaling(code: &str, inputs: &[String], outputs: &[String]) 
     let epilogue = if outputs.is_empty() {
         String::new()
     } else {
-        let mut lines = String::from("\ntry:\n    __crush_out = {}\n");
+        let mut lines = String::from("\ntry:\n    __crush_out = {}\n    __crush_issue = {}\n");
         for name in outputs {
             // `name` is an identifier (from the `->` list or a bound AST
             // name), never a quote — safe to splice as the value. The dict
             // key is JSON-quoted so any Unicode identifier round-trips.
             let key = serde_json::to_string(name).expect("output name serializes");
-            lines.push_str(&format!("    __crush_out[{key}] = {name}\n"));
+            // A set, a function or a custom object has no Crush value; record
+            // what came back instead of failing the block with one combined
+            // message (#646). `None` is representable (null) and passes.
+            lines.push_str(&format!(
+                "    try:\n        __crush_json.dumps({name})\n        __crush_out[{key}] = {name}\n    except (TypeError, ValueError):\n        __crush_issue[{key}] = \"a \" + type({name}).__name__\n"
+            ));
         }
+        lines.push_str(&format!(
+            "    if __crush_issue:\n        __crush_out[\"{}\"] = __crush_issue\n",
+            crush_vm::scheduler::CRUSH_OUTPUT_ISSUE_KEY
+        ));
         lines.push_str(&format!(
             "    print({PY_SENTINEL_LITERAL} + __crush_json.dumps(__crush_out))\n"
         ));
@@ -1381,11 +1390,30 @@ fn rewrite_javascript_marshaling(code: &str, inputs: &[String], outputs: &[Strin
     let epilogue = if outputs.is_empty() {
         String::new()
     } else {
-        let mut lines = String::from("\ntry {\n  var __crush_out = {};\n");
+        let mut lines =
+            String::from("\ntry {\n  var __crush_out = {};\n  var __crush_issue = {};\n");
         for name in outputs {
             let key = serde_json::to_string(name).expect("output name serializes");
-            lines.push_str(&format!("  __crush_out[{key}] = {name};\n"));
+            // `JSON.stringify` silently drops `undefined`, functions and
+            // symbols, so record what came back instead: the VM turns this
+            // into "output `x` is undefined; outputs must be null, bool,
+            // number, string, array or object" (#646).
+            for (kind, what) in [
+                ("undefined", "undefined"),
+                ("function", "a function"),
+                ("symbol", "a symbol"),
+            ] {
+                lines.push_str(&format!(
+                    "  if (typeof {name} === \"{kind}\") {{ __crush_issue[{key}] = \"{what}\"; }}\n"
+                ));
+                lines.push_str("  else ");
+            }
+            lines.push_str(&format!("{{ __crush_out[{key}] = {name}; }}\n"));
         }
+        lines.push_str(&format!(
+            "  if (Object.keys(__crush_issue).length) {{ __crush_out[\"{}\"] = __crush_issue; }}\n",
+            crush_vm::scheduler::CRUSH_OUTPUT_ISSUE_KEY
+        ));
         lines.push_str(&format!(
             "  console.log({JS_SENTINEL_LITERAL} + JSON.stringify(__crush_out));\n"
         ));

@@ -283,6 +283,12 @@ pub enum LangFailurePhase {
     /// The guest program actually ran (in a real or sandboxed interpreter)
     /// and exited non-zero on its own — a bug in the guest's own code.
     GuestException,
+    /// The guest ran and exited successfully, but a declared output came
+    /// back as a value the Crush value model cannot hold (JS `undefined` or
+    /// a function, a Python set or custom object, …), so the block could not
+    /// hand its output back (#646). Still a polyglot-block failure — not a
+    /// missing capability, which is what `UnknownCap` means.
+    OutputMarshalling,
     /// The buckets-sandboxed provisioning/spawn step (CRUSH-20's 4th
     /// execution path) failed before the guest program ever started:
     /// dependency resolution/fetch failed (network, unknown package,
@@ -296,6 +302,7 @@ impl std::fmt::Display for LangFailurePhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LangFailurePhase::GuestException => write!(f, "raised a runtime error"),
+            LangFailurePhase::OutputMarshalling => write!(f, "could not hand back its output"),
             LangFailurePhase::SandboxSetup => write!(f, "sandbox setup failed"),
         }
     }
@@ -1201,7 +1208,9 @@ impl FrameSlots {
             }
             self.inline[idx] = Some(value);
         } else {
-            self.sparse.get_or_insert_with(HashMap::new).insert(slot, value);
+            self.sparse
+                .get_or_insert_with(HashMap::new)
+                .insert(slot, value);
         }
     }
 

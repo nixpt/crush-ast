@@ -109,6 +109,47 @@ fn io_eprint_writes_to_stderr_and_leaves_stdout_alone() {
     assert_eq!(String::from_utf8_lossy(&out.stderr), "diag: 1\n");
 }
 
+/// #646: a polyglot output the guest language cannot represent is a
+/// *polyglot* failure that names the output and what came back — never
+/// `unknown capability`, which means the VM has no handler for the name.
+#[test]
+fn unrepresentable_polyglot_output_is_a_polyglot_error_not_a_capability_one() {
+    let node = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !node {
+        eprintln!("node not found; skipping polyglot test");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = write_program(
+        dir.path(),
+        "undefined_output.crush",
+        "fn main() {\n    @javascript -> out {\n        let out = undefined\n    }\n    print(out)\n}\n",
+    );
+
+    let out = run_in(dir.path(), &["run", &src, "--polyglot"]);
+    assert!(
+        !out.status.success(),
+        "an unrepresentable output must refuse the run"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("output `out` is undefined"),
+        "the error should say what came back, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("outputs must be null, bool, number, string, array or object"),
+        "the error should say what is allowed, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("unknown capability"),
+        "a block that ran is not a missing capability: {stderr}"
+    );
+}
+
 /// A capability that is registered but failed is named, not "unknown": the
 /// `unknown capability:` prefix is reserved for a name the VM has no handler
 /// for at all (GitHub #370).
