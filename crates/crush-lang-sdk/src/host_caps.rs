@@ -331,6 +331,7 @@ impl HostCapsBuilder {
             caps.register(Box::new(EnvHomeDirCap {
                 overrides: self.env_vars.clone(),
             }));
+            caps.register(Box::new(EnvTempDirCap));
             caps.register(Box::new(EnvGetCap::new(self.env_vars)));
         }
         if self.time {
@@ -378,6 +379,7 @@ impl HostCapsBuilder {
             // One connection table, so an id from `tcp.accept` works in `tcp.recv`.
             let state = crush_net::new_state();
             crush_net::register_io(&mut caps, std::sync::Arc::clone(&state));
+            crush_net::register_udp(&mut caps);
             if self.tcp {
                 crush_net::register_client(&mut caps, std::sync::Arc::clone(&state));
             }
@@ -919,6 +921,7 @@ pub fn register_fs(caps: &mut HostCaps, root: &str) {
 fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsReadCap { fs: fs.clone() }));
     caps.register(Box::new(FsReadBytesCap { fs: fs.clone() }));
+    caps.register(Box::new(FsReadlinkCap { fs: fs.clone() }));
     caps.register(Box::new(FsWriteCap { fs: fs.clone() }));
     caps.register(Box::new(FsAppendCap { fs: fs.clone() }));
     caps.register(Box::new(FsExistsCap { fs: fs.clone() }));
@@ -926,8 +929,51 @@ fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsIsFileCap { fs: fs.clone() }));
     caps.register(Box::new(FsStatCap { fs: fs.clone() }));
     caps.register(Box::new(FsListCap { fs: fs.clone() }));
+    crate::fs_handles::register(caps, fs);
     crate::fs_tools::register(caps, fs);
     crate::text_tools::register(caps, fs);
+}
+
+/// `fs.readlink(path) -> str`: read the target of a symbolic link inside the
+/// sandbox.
+pub struct FsReadlinkCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsReadlinkCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.readlink".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let path = self.fs.resolve(&args[0])?;
+        let target = self
+            .fs
+            .backend()
+            .read_link(&path)
+            .map_err(|e| format!("fs.readlink {}: {e}", self.fs.display(&path)))?;
+        Ok(Some(Value::Str(target.to_string_lossy().into_owned())))
+    }
+}
+
+/// `env.temp_dir() -> str`: OS temporary directory path.
+pub struct EnvTempDirCap;
+impl HostCap for EnvTempDirCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "env.temp_dir".to_string(),
+            argc: Some(0),
+            returns: true,
+        }
+    }
+    fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+        Ok(Some(Value::Str(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        )))
+    }
 }
 
 /// `fs.is_dir(path)`: 1 when `path` is a directory *inside* the sandbox, else
@@ -2335,6 +2381,126 @@ io.print(st.exit_code)
         let res = crush_vm::run_with_caps(&prog, &crush_vm::Quotas::default(), Some(&caps))
             .expect("run");
         assert_eq!(res.output, "hello pipe\n\n0\n");
+    }
+
+    #[test]
+    fn tier2_streaming_fs_handles_bytes_encodings_math_and_int_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let caps = HostCapsBuilder::new()
+            .fs(true)
+            .fs_root(root)
+            .env(true)
+            .stdlib(true)
+            .build();
+
+        // 1. Streaming file handle: open("w") -> write_chunk -> seek -> read_chunk -> close
+        let h = caps
+            .get("fs.open")
+            .unwrap()
+            .call(vec![
+                Value::Str("stream.bin".into()),
+                Value::Str("rw".into()),
+            ])
+            .unwrap()
+            .unwrap();
+        caps.get("fs.write_chunk")
+            .unwrap()
+            .call(vec![h.clone(), Value::Bytes(b"abcdefghij".to_vec())])
+            .unwrap();
+        let pos = caps
+            .get("fs.seek")
+            .unwrap()
+            .call(vec![h.clone(), Value::Int(3)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(pos, Value::Int(3));
+        let chunk = caps
+            .get("fs.read_chunk")
+            .unwrap()
+            .call(vec![h.clone(), Value::Int(4)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk, Value::Bytes(b"defg".to_vec()));
+        caps.get("fs.close").unwrap().call(vec![h]).unwrap();
+
+        // 2. bytes.to_hex / from_hex / to_base64 / from_base64 / concat / get
+        let b = Value::Bytes(vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        let hex = caps
+            .get("bytes.to_hex")
+            .unwrap()
+            .call(vec![b.clone()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(hex, Value::Str("deadbeef".into()));
+        assert_eq!(
+            caps.get("bytes.from_hex").unwrap().call(vec![hex]).unwrap(),
+            Some(b.clone())
+        );
+        let b64 = caps
+            .get("bytes.to_base64")
+            .unwrap()
+            .call(vec![b.clone()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(b64, Value::Str("3q2+7w==".into()));
+        assert_eq!(
+            caps.get("bytes.from_base64")
+                .unwrap()
+                .call(vec![b64])
+                .unwrap(),
+            Some(b.clone())
+        );
+        assert_eq!(
+            caps.get("bytes.get")
+                .unwrap()
+                .call(vec![b.clone(), Value::Int(1)])
+                .unwrap(),
+            Some(Value::Int(0xAD))
+        );
+        assert_eq!(
+            caps.get("bytes.concat")
+                .unwrap()
+                .call(vec![Value::Bytes(vec![1, 2]), Value::Bytes(vec![3, 4])])
+                .unwrap(),
+            Some(Value::Bytes(vec![1, 2, 3, 4]))
+        );
+
+        // 3. Tier 2 math & int.parse
+        assert_eq!(
+            caps.get("int.parse")
+                .unwrap()
+                .call(vec![Value::Str("ff".into()), Value::Int(16)])
+                .unwrap(),
+            Some(Value::Int(255))
+        );
+        assert_eq!(
+            caps.get("math.log10")
+                .unwrap()
+                .call(vec![Value::Int(1000)])
+                .unwrap(),
+            Some(Value::Float(3.0))
+        );
+        assert_eq!(
+            caps.get("math.is_nan")
+                .unwrap()
+                .call(vec![Value::Float(f64::NAN)])
+                .unwrap(),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            caps.get("math.is_inf")
+                .unwrap()
+                .call(vec![Value::Float(f64::INFINITY)])
+                .unwrap(),
+            Some(Value::Bool(true))
+        );
+
+        // 4. env.temp_dir
+        let Some(Value::Str(tmp)) = caps.get("env.temp_dir").unwrap().call(vec![]).unwrap() else {
+            panic!("expected temp_dir string");
+        };
+        assert!(!tmp.is_empty());
     }
 
     #[test]

@@ -17,6 +17,12 @@ pub(super) fn register(caps: &mut HostCaps) {
     caps.register(Box::new(BytesSliceCap));
     caps.register(Box::new(BytesFromStringCap));
     caps.register(Box::new(BytesToStringCap));
+    caps.register(Box::new(BytesGetCap));
+    caps.register(Box::new(BytesConcatCap));
+    caps.register(Box::new(BytesToHexCap));
+    caps.register(Box::new(BytesFromHexCap));
+    caps.register(Box::new(BytesToBase64Cap));
+    caps.register(Box::new(BytesFromBase64Cap));
     caps.register(Box::new(BufferAllocCap));
     caps.register(Box::new(BufferWriteCap));
     caps.register(Box::new(BufferReadCap));
@@ -76,6 +82,72 @@ std_cap!(BytesLenCap, "bytes.len", Some(1), |args: &[Value]| {
     let data = byte_view("bytes.len", &args[0])?;
     Ok(Some(Value::Int(data.len() as i64)))
 });
+
+std_cap!(BytesGetCap, "bytes.get", Some(2), |args: &[Value]| {
+    let b = byte_view("bytes.get", &args[0])?;
+    let idx = get_int(args, 1)?;
+    let u = usize::try_from(idx)
+        .ok()
+        .filter(|&i| i < b.len())
+        .ok_or_else(|| format!("bytes.get: index {idx} out of range (len {})", b.len()))?;
+    Ok(Some(Value::Int(i64::from(b[u]))))
+});
+
+std_cap!(BytesConcatCap, "bytes.concat", None, |args: &[Value]| {
+    let mut out = Vec::new();
+    for a in args {
+        out.extend_from_slice(&byte_view("bytes.concat", a)?);
+    }
+    Ok(Some(Value::Bytes(out)))
+});
+
+std_cap!(BytesToHexCap, "bytes.to_hex", Some(1), |args: &[Value]| {
+    let b = byte_view("bytes.to_hex", &args[0])?;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(Some(Value::Str(hex)))
+});
+
+std_cap!(BytesFromHexCap, "bytes.from_hex", Some(1), |args: &[Value]| {
+    let s = get_str(args, 0)?;
+    let s = s.trim();
+    if !s.len().is_multiple_of(2) {
+        return Err(format!("bytes.from_hex: odd hex length {}", s.len()));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for pair in s.as_bytes().as_chunks::<2>().0 {
+        let pair_str = std::str::from_utf8(pair)
+            .map_err(|_| "bytes.from_hex: non-ASCII hex character".to_string())?;
+        let byte = u8::from_str_radix(pair_str, 16)
+            .map_err(|_| format!("bytes.from_hex: invalid hex byte '{pair_str}'"))?;
+        out.push(byte);
+    }
+    Ok(Some(Value::Bytes(out)))
+});
+
+std_cap!(
+    BytesToBase64Cap,
+    "bytes.to_base64",
+    Some(1),
+    |args: &[Value]| {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let b = byte_view("bytes.to_base64", &args[0])?;
+        Ok(Some(Value::Str(STANDARD.encode(b))))
+    }
+);
+
+std_cap!(
+    BytesFromBase64Cap,
+    "bytes.from_base64",
+    Some(1),
+    |args: &[Value]| {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let s = get_str(args, 0)?;
+        let decoded = STANDARD
+            .decode(s.trim())
+            .map_err(|e| format!("bytes.from_base64: {e}"))?;
+        Ok(Some(Value::Bytes(decoded)))
+    }
+);
 
 std_cap!(BytesSliceCap, "bytes.slice", Some(3), |args: &[Value]| {
     let data = byte_view("bytes.slice", &args[0])?;

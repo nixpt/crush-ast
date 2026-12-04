@@ -1262,4 +1262,43 @@ mod async_tcp_tests {
         };
         assert_eq!(ips.borrow().as_slice(), &[Value::Str("127.0.0.1".into())]);
     }
+
+    #[test]
+    fn udp_bind_send_to_and_async_recv_from_across_green_threads() {
+        let mut caps = HostCaps::new();
+        crate::register(&mut caps);
+        let bind = caps.get("udp.bind").unwrap();
+        let local_addr = caps.get("udp.local_addr").unwrap();
+        let send_to = caps.get("udp.send_to").unwrap();
+        let recv_from = caps.get("udp.recv_from").unwrap();
+        let close = caps.get("udp.close").unwrap();
+
+        let s1 = bind
+            .call(vec![Value::Str("127.0.0.1:0".into())])
+            .unwrap()
+            .unwrap();
+        let s2 = bind
+            .call(vec![Value::Str("127.0.0.1:0".into())])
+            .unwrap()
+            .unwrap();
+        let Some(Value::Str(addr1)) = local_addr.call(vec![s1.clone()]).unwrap() else {
+            panic!("expected addr1");
+        };
+        send_to
+            .call(vec![
+                s2.clone(),
+                Value::Str(addr1),
+                Value::Bytes(b"dgram-ok".to_vec()),
+            ])
+            .unwrap();
+        let Value::Map(pkt) = recv_from.call(vec![s1.clone()]).unwrap().unwrap() else {
+            panic!("expected packet map");
+        };
+        assert_eq!(
+            pkt.borrow().get("data"),
+            Some(&Value::Bytes(b"dgram-ok".to_vec()))
+        );
+        close.call(vec![s1]).unwrap();
+        close.call(vec![s2]).unwrap();
+    }
 }

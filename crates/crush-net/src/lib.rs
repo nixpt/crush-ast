@@ -40,6 +40,7 @@ pub mod mesh_request;
 pub mod reactor;
 pub mod tcp;
 pub mod transport;
+pub mod udp;
 
 #[cfg(feature = "tls")]
 pub use caps::TcpTlsWrapCap;
@@ -54,6 +55,10 @@ pub use codec::{
 pub use reactor::{PollerHandle, Reactor, Source, SourceId};
 pub use tcp::{TcpConnection, TcpListener, TcpTransport};
 pub use transport::{AsyncAccept, AsyncRead, AsyncWrite, Endpoint, Transport, parse_uri};
+pub use udp::{
+    SharedUdpState, UdpBindCap, UdpCloseCap, UdpLocalAddrCap, UdpRecvFromCap, UdpSendToCap,
+    UdpState, new_udp_state, register_udp,
+};
 
 use crush_vm::HostCaps;
 
@@ -63,6 +68,7 @@ use crush_vm::HostCaps;
 /// with [`register_client`] / [`register_listen`] / [`register_io`].
 pub fn register(caps: &mut HostCaps) {
     caps::register(caps, new_state());
+    udp::register_udp(caps);
 }
 
 /// A fresh shared connection table for the `register_*` functions: the three

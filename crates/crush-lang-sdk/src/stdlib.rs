@@ -130,6 +130,15 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
         caps.register(Box::new(CompressGunzipCap));
     }
 
+    // Tier 2 math & numeric parsing
+    caps.register(Box::new(MathLogCap));
+    caps.register(Box::new(MathLog10Cap));
+    caps.register(Box::new(MathExpCap));
+    caps.register(Box::new(MathAtan2Cap));
+    caps.register(Box::new(MathIsNanCap));
+    caps.register(Box::new(MathIsInfCap));
+    caps.register(Box::new(IntParseCap));
+
     // Families ported from exosphere `core/base/stdlib` for W10 / CRUSH-122.
     collections_ext::register(caps);
     text::register(caps);
@@ -1221,6 +1230,59 @@ std_cap!(CompressGunzipCap, "compress.gunzip", Some(1), |args: &[Value]| {
     dec.read_to_end(&mut out)
         .map_err(|e| format!("compress.gunzip: {e}"))?;
     Ok(Some(Value::Bytes(out)))
+});
+
+math_unary_cap!(MathLogCap, "log", f64::ln);
+math_unary_cap!(MathLog10Cap, "log10", f64::log10);
+math_unary_cap!(MathExpCap, "exp", f64::exp);
+math_binary_cap!(MathAtan2Cap, "atan2", f64::atan2);
+
+std_cap!(MathIsNanCap, "math.is_nan", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Bool(match &args[0] {
+        Value::Float(f) => f.is_nan(),
+        Value::Int(_) => false,
+        other => {
+            return Err(format!(
+                "math.is_nan: expected number, got {}",
+                other.type_name()
+            ));
+        }
+    })))
+});
+
+std_cap!(MathIsInfCap, "math.is_inf", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Bool(match &args[0] {
+        Value::Float(f) => f.is_infinite(),
+        Value::Int(_) => false,
+        other => {
+            return Err(format!(
+                "math.is_inf: expected number, got {}",
+                other.type_name()
+            ));
+        }
+    })))
+});
+
+std_cap!(IntParseCap, "int.parse", None, |args: &[Value]| {
+    if args.is_empty() || args.len() > 2 {
+        return Err(format!(
+            "int.parse: expected 1 or 2 arguments (str, radix?), got {}",
+            args.len()
+        ));
+    }
+    let s = get_str(args, 0)?;
+    let radix = match args.get(1) {
+        None | Some(Value::Null) => 10u32,
+        Some(Value::Int(r)) if (2..=36).contains(r) => *r as u32,
+        Some(other) => {
+            return Err(format!(
+                "int.parse: radix must be an int in 2..=36, got {other}"
+            ));
+        }
+    };
+    let n = i64::from_str_radix(s.trim(), radix)
+        .map_err(|e| format!("int.parse '{s}' (radix {radix}): {e}"))?;
+    Ok(Some(Value::Int(n)))
 });
 
 #[cfg(test)]
