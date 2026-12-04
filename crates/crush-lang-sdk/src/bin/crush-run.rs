@@ -600,8 +600,12 @@ fn list_caps() {
     println!("  codebase.stale_temporaries / .decisions / .annotation_history NAME");
     println!("Process capabilities (enable with --process):");
     println!("  process.exec CMD [ARGS...]  run subprocess, return {{exit_code, stdout, stderr}}");
+    println!("  sys.pid                     return current OS process ID");
     println!("Cryptography capabilities (enable with --crypto):");
     println!("  crypto.sha256 DATA          return hex SHA-256 digest");
+    println!("  crypto.sha512 DATA          return hex SHA-512 digest");
+    println!("  crypto.hmac_sha256 KEY DATA return hex HMAC-SHA256");
+    println!("  crypto.constant_time_eq A B constant-time byte/string comparison");
     println!("  crypto.random N             return N random bytes as base64 (max 4096)");
     println!("Terminal capabilities (enable with --term):");
     println!("  term.read_key MS       one key without Enter, as a browser-style name");
@@ -643,6 +647,10 @@ fn list_caps() {
         println!(
             "  tcp.recv ID [OPTS]     blocking read, return a string (may be partial: loop; \"\" = closed)"
         );
+        println!("  tcp.recv_bytes ID [OPTS] blocking read, return raw Bytes");
+        println!("  tcp.local_addr ID      return local \"ip:port\" for a listener or connection");
+        println!("  tcp.peer_addr ID       return remote \"ip:port\" for a connection");
+        println!("  net.resolve HOST       resolve hostname to IP address list");
         println!("  tcp.close ID           drop the connection");
         println!("  tcp.ping X             returns \"pong\"");
         println!(
@@ -650,6 +658,7 @@ fn list_caps() {
         );
         println!("  tcp.listen URI         bind tcp://IP:PORT, return a listener id");
         println!("  tcp.accept LISTENER [OPTS]  blocking accept, return a connection id");
+        println!("  tcp.tls_accept ID CERT KEY  upgrade an accepted connection to server-side TLS");
         println!(
             "  OPTS for tcp.recv / tcp.accept: {{timeout_ms: N}} (a catchable error after N ms)"
         );

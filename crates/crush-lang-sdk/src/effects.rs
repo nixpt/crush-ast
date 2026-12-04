@@ -31,13 +31,15 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // Always registered: the program's own arguments, pid, tty check, and ending the program.
         "sys.args" | "sys.exit" | "io.is_tty" => &[],
         // --fs
-        "fs.read" | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.stat" | "fs.list"
-        | "fs.ls" | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
-        "fs.write" | "fs.append" | "fs.mkdir" | "fs.rm" | "fs.mv" | "fs.touch" => FS_WRITE,
-        "fs.cp" => &["fs/read", "fs/write"],
+        "fs.read" | "fs.read_bytes" | "fs.readlink" | "fs.read_chunk" | "fs.seek" | "fs.close"
+        | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.stat" | "fs.list" | "fs.ls"
+        | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
+        "fs.write" | "fs.write_chunk" | "fs.append" | "fs.mkdir" | "fs.rm" | "fs.mv"
+        | "fs.touch" | "fs.temp_file" | "fs.symlink" | "fs.chmod" => FS_WRITE,
+        "fs.cp" | "fs.open" => &["fs/read", "fs/write"],
         "text.head" | "text.tail" | "text.wc" | "text.cut" | "text.grep" => FS_READ,
         // --env
-        "env.get" | "env.all" | "env.home_dir" => &["env/read"],
+        "env.get" | "env.all" | "env.home_dir" | "env.temp_dir" => &["env/read"],
         // --time
         "time.now" | "time.now_ms" | "time.now_iso" | "time.elapsed" => &["time/read"],
         "time.sleep" | "async.sleep" => &["time/sleep"],
@@ -48,7 +50,7 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // --task / --process
         "task.start" | "process.exec" => &["process/spawn"],
         "task.stop" => &["process/kill"],
-        "task.list" => &["process/read"],
+        "task.list" | "sys.pid" => &["process/read"],
         // --akg (in-process store)
         "akg.write" => &["akg/write"],
         "akg.read" | "akg.search" => &["akg/read"],
@@ -56,7 +58,7 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         "term.read_key" => &["term/input"],
         "term.raw" | "term.size" => &["term/output"],
         // --crypto
-        "crypto.sha256" => &[],
+        "crypto.sha256" | "crypto.sha512" | "crypto.hmac_sha256" | "crypto.constant_time_eq" => &[],
         "crypto.random" => &["crypto/random"],
         // --gpu: runs code on the GPU
         "gpu.launch" => &["gpu/launch"],
@@ -65,10 +67,12 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // --tcp / --tcp-listen: raw sockets (CRUSH-318). Deliberately not
         // `net/*`, so nothing that allows HTTP allows these.
         "tcp.connect" | "tcp.tls_wrap" => &["tcp/connect"],
-        "tcp.listen" | "tcp.accept" => &["tcp/listen"],
-        "tcp.send" | "tcp.recv" | "tcp.close" => &["tcp/io"],
+        "tcp.listen" | "tcp.accept" | "tcp.tls_accept" => &["tcp/listen"],
+        "tcp.send" | "tcp.recv" | "tcp.recv_bytes" | "tcp.local_addr" | "tcp.peer_addr"
+        | "tcp.close" => &["tcp/io"],
         "tcp.ping" => &[],
-        // --net
+        // --net / DNS
+        "net.resolve" => &["net/dns"],
         n if n.starts_with("net.") => &["net/http"],
         // --db
         "db.query" => &["db/read"],

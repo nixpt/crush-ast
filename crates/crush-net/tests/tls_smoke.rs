@@ -83,6 +83,8 @@ fn net_tls_wrap_performs_handshake_and_probe() {
         pending: Default::default(),
         #[cfg(feature = "tls")]
         tls_client_conns: Default::default(),
+        #[cfg(feature = "tls")]
+        tls_server_conns: Default::default(),
     }));
 
     // ---- construct cap WITH the test cert as an extra trust anchor ----
