@@ -41,12 +41,12 @@ pub mod reactor;
 pub mod tcp;
 pub mod transport;
 
-#[cfg(feature = "tls")]
-pub use caps::TcpTlsWrapCap;
 pub use caps::{
     ConnId, NetState, SharedConn, TcpAcceptCap, TcpCloseCap, TcpConnectCap, TcpListenCap,
     TcpPingCap, TcpRecvCap, TcpSendCap, build_state, register_client, register_io, register_listen,
 };
+#[cfg(feature = "tls")]
+pub use caps::{TcpTlsAcceptCap, TcpTlsWrapCap};
 pub use codec::{
     FRAME_TYPE_MESH_REQUEST, Frame, MAX_FRAME_SIZE, NetError, decode_request, encode_frame,
     encode_request, try_decode_frame,

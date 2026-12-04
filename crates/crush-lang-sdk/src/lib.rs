@@ -45,6 +45,7 @@ pub mod db;
 #[cfg(feature = "native-plugins")]
 pub mod differential;
 pub mod fs_backend;
+pub mod fs_handles;
 mod fs_tools;
 #[cfg(feature = "gpu")]
 pub mod gpu;

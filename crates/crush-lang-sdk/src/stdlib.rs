@@ -2872,7 +2872,10 @@ mod tests {
             Value::Int(1),
             Value::Int(2),
         ]);
-        assert!(err.is_err(), "mid-UTF-8-char slice must return Err, not panic");
+        assert!(
+            err.is_err(),
+            "mid-UTF-8-char slice must return Err, not panic"
+        );
 
         // Negative end index must clamp to 0 (empty), not wrap to usize::MAX
         let res = cap

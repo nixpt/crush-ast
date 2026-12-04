@@ -105,6 +105,14 @@ impl TcpConnection {
         Ok(n)
     }
 
+    /// Non-blocking single read: returns `Ok(n)` or `Err(WouldBlock)` without
+    /// blocking the OS thread (Track A async I/O).
+    pub fn try_read_nonblocking(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut s = self.stream.lock().unwrap();
+        s.set_nonblocking(true)?;
+        s.read(buf)
+    }
+
     /// Blocking read that gives up after `timeout` (`None`: no bound) with
     /// `WouldBlock`/`TimedOut` (#507). The socket's timeout is reset after.
     pub fn read_timeout(&self, buf: &mut [u8], timeout: Option<Duration>) -> io::Result<usize> {
@@ -223,12 +231,31 @@ impl TcpListener {
         self.id
     }
 
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.lock().unwrap().local_addr()
+    }
+
     /// Non-blocking accept. `Ok(Some(TcpStream))` on a fresh accept, `Ok(None)`
     /// on `WouldBlock`, or `Err` on real I/O errors.
     pub fn try_accept(&self) -> io::Result<Option<TcpStream>> {
         let std_l = self.inner.lock().unwrap();
         match std_l.accept() {
             Ok((stream, _addr)) => Ok(Some(stream)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Non-blocking accept returning a wrapped [`TcpConnection`] (Track A
+    /// async I/O): `Ok(Some(conn))` when ready, `Ok(None)` on `WouldBlock`.
+    pub fn try_accept_conn(&self) -> io::Result<Option<TcpConnection>> {
+        let std_l = self.inner.lock().unwrap();
+        std_l.set_nonblocking(true)?;
+        match std_l.accept() {
+            Ok((stream, _addr)) => {
+                stream.set_nonblocking(true)?;
+                Ok(Some(TcpConnection::wrap(stream, Arc::clone(&self.reactor))))
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
             Err(e) => Err(e),
         }

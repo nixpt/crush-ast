@@ -355,6 +355,9 @@ impl HostCapsBuilder {
             caps.register(Box::new(EnvHomeDirCap {
                 overrides: self.env_vars.clone(),
             }));
+            caps.register(Box::new(EnvTempDirCap {
+                overrides: self.env_vars.clone(),
+            }));
             caps.register(Box::new(EnvGetCap::new(self.env_vars)));
         }
         if self.time {
@@ -380,9 +383,13 @@ impl HostCapsBuilder {
         }
         if self.process {
             caps.register(Box::new(ProcessExecCap));
+            caps.register(Box::new(SysPidCap));
         }
         if self.crypto {
             caps.register(Box::new(CryptoSha256Cap));
+            caps.register(Box::new(CryptoSha512Cap));
+            caps.register(Box::new(CryptoHmacSha256Cap));
+            caps.register(Box::new(CryptoConstantTimeEqCap));
             caps.register(Box::new(CryptoRandomCap));
         }
         #[cfg(feature = "gpu")]
@@ -594,17 +601,35 @@ pub(crate) fn open_for_write(
     path: &std::path::Path,
     truncate: bool,
 ) -> std::io::Result<std::fs::File> {
+    open_for_write_opts(path, false, truncate)
+}
+
+/// Open `path` for writing (and optionally reading) without ever following a
+/// symlink (CRUSH-180): uses `O_NOFOLLOW` on Unix, `create_new` when missing,
+/// and an `lstat`/`fstat` `(dev, ino)` identity check before any truncation.
+pub(crate) fn open_for_write_opts(
+    path: &std::path::Path,
+    read: bool,
+    truncate: bool,
+) -> std::io::Result<std::fs::File> {
     use std::io::{Error, ErrorKind};
+    let mut create_opts = std::fs::OpenOptions::new();
+    create_opts.read(read).write(true).create_new(true);
+    let mut existing_opts = std::fs::OpenOptions::new();
+    existing_opts.read(read).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        create_opts.custom_flags(libc::O_NOFOLLOW);
+        existing_opts.custom_flags(libc::O_NOFOLLOW);
+    }
     let file = match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => create_opts.open(path)?,
         Err(e) => return Err(e),
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(Error::other("refusing to write through a symlink"));
         }
-        Ok(_) => std::fs::OpenOptions::new().write(true).open(path)?,
+        Ok(_) => existing_opts.open(path)?,
     };
     #[cfg(unix)]
     {
@@ -619,6 +644,33 @@ pub(crate) fn open_for_write(
     }
     if truncate {
         file.set_len(0)?;
+    }
+    Ok(file)
+}
+
+/// Open `path` for reading without following a symlink (closes the read-side
+/// TOCTOU window via `O_NOFOLLOW` + `lstat`/`fstat` identity check).
+pub(crate) fn open_for_read_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        let named = std::fs::symlink_metadata(path)?;
+        if named.file_type().is_symlink()
+            || (opened.dev(), opened.ino()) != (named.dev(), named.ino())
+        {
+            return Err(std::io::Error::other(
+                "path changed while it was being opened",
+            ));
+        }
     }
     Ok(file)
 }
@@ -652,6 +704,13 @@ impl FsSandbox {
     /// The storage every file cap of this sandbox goes through.
     pub(crate) fn backend(&self) -> &dyn crate::fs_backend::FsBackend {
         &*self.backend
+    }
+
+    /// Canonical path of the sandbox root itself.
+    pub(crate) fn canonical_root(&self) -> Result<std::path::PathBuf, String> {
+        self.backend
+            .canonicalize(std::path::Path::new(&self.root))
+            .map_err(|e| format!("fs: cannot resolve root '{}': {e}", self.root))
     }
 
     /// Whether `path` names a directory (following symlinks), as `Path::is_dir`.
@@ -769,6 +828,40 @@ impl HostCap for FsReadCap {
             .read_to_string(&path)
             .map_err(|e| format!("fs.read {}: {e}", self.fs.display(&path)))?;
         Ok(Some(Value::Str(data)))
+    }
+}
+
+/// `fs.read_bytes(path)`: read raw bytes from a file inside the sandbox
+/// without UTF-8 decoding.
+pub struct FsReadBytesCap {
+    fs: FsSandbox,
+}
+
+impl FsReadBytesCap {
+    pub fn new(root: &str) -> Self {
+        Self {
+            fs: FsSandbox::new(root),
+        }
+    }
+}
+
+impl HostCap for FsReadBytesCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.read_bytes".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let path = self.fs.resolve(&args[0])?;
+        let data = self
+            .fs
+            .backend()
+            .read_bytes(&path)
+            .map_err(|e| format!("fs.read_bytes {}: {e}", self.fs.display(&path)))?;
+        Ok(Some(Value::Bytes(data)))
     }
 }
 
@@ -908,6 +1001,11 @@ pub fn register_fs(caps: &mut HostCaps, root: &str) {
 
 fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsReadCap { fs: fs.clone() }));
+    caps.register(Box::new(FsReadBytesCap { fs: fs.clone() }));
+    caps.register(Box::new(FsReadlinkCap { fs: fs.clone() }));
+    caps.register(Box::new(FsTempFileCap { fs: fs.clone() }));
+    caps.register(Box::new(FsSymlinkCap { fs: fs.clone() }));
+    caps.register(Box::new(FsChmodCap { fs: fs.clone() }));
     caps.register(Box::new(FsWriteCap { fs: fs.clone() }));
     caps.register(Box::new(FsAppendCap { fs: fs.clone() }));
     caps.register(Box::new(FsExistsCap { fs: fs.clone() }));
@@ -915,8 +1013,225 @@ fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsIsFileCap { fs: fs.clone() }));
     caps.register(Box::new(FsStatCap { fs: fs.clone() }));
     caps.register(Box::new(FsListCap { fs: fs.clone() }));
+    crate::fs_handles::register(caps, fs);
     crate::fs_tools::register(caps, fs);
     crate::text_tools::register(caps, fs);
+}
+
+/// `fs.readlink(path) -> str`: read the target of a symbolic link inside the
+/// sandbox (without following the symlink itself).
+pub struct FsReadlinkCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsReadlinkCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.readlink".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let path = self.fs.resolve_nofollow(&args[0])?;
+        let target = self
+            .fs
+            .backend()
+            .read_link(&path)
+            .map_err(|e| format!("fs.readlink {}: {e}", self.fs.display(&path)))?;
+        Ok(Some(Value::Str(target.to_string_lossy().into_owned())))
+    }
+}
+
+/// `fs.temp_file(prefix?) -> str`: create a unique empty file inside the
+/// sandbox and return its sandbox-relative name.
+pub struct FsTempFileCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsTempFileCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.temp_file".to_string(),
+            argc: None,
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let prefix = match args.as_slice() {
+            [] => "tmp",
+            [Value::Str(s)] => s.as_str(),
+            [other] => {
+                return Err(format!(
+                    "fs.temp_file: prefix must be string, got {}",
+                    other.type_name()
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "fs.temp_file: expected 0 or 1 argument, got {}",
+                    args.len()
+                ));
+            }
+        };
+        if prefix.contains('/') || prefix.contains('\\') || prefix.contains("..") {
+            return Err("fs.temp_file: prefix must not contain path separators".into());
+        }
+        for _ in 0..32 {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+            let rand = h.finish();
+            let name = format!("{prefix}-{rand:016x}.tmp");
+            let path = self.fs.resolve_nofollow(&Value::Str(name.clone()))?;
+            match self.fs.backend().create_new_empty(&path) {
+                Ok(()) => return Ok(Some(Value::Str(name))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("fs.temp_file: {e}")),
+            }
+        }
+        Err("fs.temp_file: failed to allocate unique temporary filename".into())
+    }
+}
+
+/// Compute a relative path from `base_dir` to `target` so symlinks never embed
+/// the host's canonical absolute sandbox root.
+fn relative_path(base_dir: &std::path::Path, target: &std::path::Path) -> std::path::PathBuf {
+    let base: Vec<_> = base_dir.components().collect();
+    let tgt: Vec<_> = target.components().collect();
+    let common = base
+        .iter()
+        .zip(tgt.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut out = std::path::PathBuf::new();
+    for _ in common..base.len() {
+        out.push("..");
+    }
+    for comp in &tgt[common..] {
+        out.push(comp.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+/// `fs.symlink(target, link_path) -> null`: create a symbolic link inside the
+/// sandbox (unix only). Stores a relative target so `fs.readlink` does not
+/// leak the host root path.
+pub struct FsSymlinkCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsSymlinkCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.symlink".to_string(),
+            argc: Some(2),
+            returns: false,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let target = self.fs.resolve(&args[0])?;
+        let link = self.fs.resolve_nofollow(&args[1])?;
+        let link_parent = link
+            .parent()
+            .ok_or_else(|| "fs.symlink: invalid link path".to_string())?;
+        let rel_target = relative_path(link_parent, &target);
+        self.fs
+            .backend()
+            .symlink(&rel_target, &link)
+            .map_err(|e| format!("fs.symlink {}: {e}", self.fs.display(&link)))?;
+        Ok(None)
+    }
+}
+
+/// `fs.chmod(path, mode) -> null`: set unix permission bits (`0..=0o777`)
+/// inside the sandbox. Refuses special bits (setuid/setgid/sticky), symlinks,
+/// and the sandbox root itself.
+pub struct FsChmodCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsChmodCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.chmod".to_string(),
+            argc: Some(2),
+            returns: false,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let path = self.fs.resolve_nofollow(&args[0])?;
+        let root = self.fs.canonical_root()?;
+        if path == root {
+            return Err("fs.chmod: refusing to change permissions on sandbox root".into());
+        }
+        let mode = match &args[1] {
+            Value::Int(n) if *n >= 0 && *n <= 0o777 => *n as u32,
+            Value::Int(n) => {
+                return Err(format!(
+                    "fs.chmod: mode 0o{n:o} out of range (only 0..=0o777 allowed; setuid/setgid/sticky bits are refused)"
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "fs.chmod: mode must be int in 0..=0o777, got {other}"
+                ));
+            }
+        };
+        self.fs
+            .backend()
+            .set_permissions(&path, mode)
+            .map_err(|e| format!("fs.chmod {}: {e}", self.fs.display(&path)))?;
+        Ok(None)
+    }
+}
+
+/// `env.temp_dir() -> str`: OS temporary directory path, honoring
+/// `HostCapsBuilder::with_env_var` overrides (`TMPDIR` / `TEMP` / `TMP`).
+pub struct EnvTempDirCap {
+    overrides: HashMap<String, String>,
+}
+impl HostCap for EnvTempDirCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "env.temp_dir".to_string(),
+            argc: Some(0),
+            returns: true,
+        }
+    }
+    fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+        for key in ["TMPDIR", "TEMP", "TMP"] {
+            if let Some(val) = self.overrides.get(key)
+                && !val.is_empty()
+            {
+                return Ok(Some(Value::Str(val.clone())));
+            }
+        }
+        Ok(Some(Value::Str(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        )))
+    }
+}
+
+/// `sys.pid() -> int`: current OS process ID (`--process`).
+pub struct SysPidCap;
+impl HostCap for SysPidCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "sys.pid".to_string(),
+            argc: Some(0),
+            returns: true,
+        }
+    }
+    fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+        Ok(Some(Value::Int(i64::from(std::process::id()))))
+    }
 }
 
 /// `fs.is_dir(path)`: 1 when `path` is a directory *inside* the sandbox, else
@@ -1408,18 +1723,27 @@ const EXEC_TIMEOUT_MARK: &str = "wall-clock limit expired";
 /// Run `cmd`, killing it if the VM run's remaining wall-clock budget
 /// (`crush_vm::wall`, CRUSH-186) runs out. Outside a VM run there is no
 /// budget and this is a plain blocking `output()`.
-fn exec_with_wall_limit(cmd: &str, args: &[String]) -> Result<std::process::Output, String> {
+fn exec_with_wall_limit(
+    cmd: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &[(String, String)],
+) -> Result<std::process::Output, String> {
     use std::io::Read;
     use std::process::Stdio;
     let err = |e: std::io::Error| format!("process.exec {cmd}: {e}");
+    let mut command = std::process::Command::new(cmd);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    for (k, v) in env {
+        command.env(k, v);
+    }
     let Some(budget) = crush_vm::wall::remaining() else {
-        return std::process::Command::new(cmd)
-            .args(args)
-            .output()
-            .map_err(err);
+        return command.output().map_err(err);
     };
-    let mut child = std::process::Command::new(cmd)
-        .args(args)
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1471,7 +1795,7 @@ impl HostCap for ProcessExecCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
             name: "process.exec".to_string(),
-            argc: Some(2),
+            argc: None,
             returns: true,
         }
     }
@@ -1481,8 +1805,6 @@ impl HostCap for ProcessExecCap {
         args: Vec<Value>,
         _deadline_ms: u64,
     ) -> Result<Option<Value>, crush_vm::host::HostCapError> {
-        // The budget is the run's remaining wall time (`crush_vm::wall`), already
-        // reflected in `exec_with_wall_limit`; this only maps its expiry to a Timeout.
         self.call(args).map_err(|m| {
             if m.contains(EXEC_TIMEOUT_MARK) {
                 crush_vm::host::HostCapError::Timeout
@@ -1493,30 +1815,69 @@ impl HostCap for ProcessExecCap {
     }
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        if args.len() < 2 || args.len() > 3 {
+            return Err(format!(
+                "process.exec: expected 2 or 3 arguments (cmd, args, opts?), got {}",
+                args.len()
+            ));
+        }
         let cmd = crate::caps::value_as_text(&args[0]);
         let exec_args: Vec<String> = match &args[1] {
             Value::Array(a) => a.borrow().iter().map(crate::caps::value_as_text).collect(),
             v => vec![crate::caps::value_as_text(v)],
         };
+        let mut cwd: Option<String> = None;
+        let mut env: Vec<(String, String)> = Vec::new();
+        if let Some(opt) = args.get(2)
+            && !matches!(opt, Value::Null)
+        {
+            let Value::Map(m) = opt else {
+                return Err(format!(
+                    "process.exec: opts must be a map or null, got {}",
+                    opt.type_name()
+                ));
+            };
+            for (k, v) in m.borrow().iter() {
+                match (k.as_str(), v) {
+                    ("cwd", Value::Str(s)) => cwd = Some(s.clone()),
+                    ("cwd", Value::Null) => {}
+                    ("cwd", other) => {
+                        return Err(format!(
+                            "process.exec: opts.cwd must be string, got {}",
+                            other.type_name()
+                        ));
+                    }
+                    ("env", Value::Map(em)) => {
+                        for (ek, ev) in em.borrow().iter() {
+                            env.push((ek.clone(), crate::caps::value_as_text(ev)));
+                        }
+                    }
+                    ("env", Value::Null) => {}
+                    ("env", other) => {
+                        return Err(format!(
+                            "process.exec: opts.env must be a map, got {}",
+                            other.type_name()
+                        ));
+                    }
+                    (unknown, _) => {
+                        return Err(format!(
+                            "process.exec: unknown opts key '{unknown}' (known: cwd, env)"
+                        ));
+                    }
+                }
+            }
+        }
 
-        // A command that can't start (missing, not executable, …) is part of
-        // the result, not a run-ending error: no process ran, so there is no
-        // exit status and `exit_code` carries the `-1` "no status" sentinel
-        // the signal-killed path below uses, with the reason on `stderr`
-        // (CRUSH-242). It stays a result: a cap failure is fatal even inside
-        // try/catch (ruling 5, #464), so an `Err` would end the run. The one
-        // error that stays an error is the run's wall-clock budget running
-        // out (CRUSH-186): `call_with_deadline` turns it into a timeout that
-        // names the limit.
-        let (exit_code, stdout, stderr) = match exec_with_wall_limit(&cmd, &exec_args) {
-            Ok(output) => (
-                i64::from(output.status.code().unwrap_or(-1)),
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ),
-            Err(e) if e.contains(EXEC_TIMEOUT_MARK) => return Err(e),
-            Err(e) => (-1, String::new(), e),
-        };
+        let (exit_code, stdout, stderr) =
+            match exec_with_wall_limit(&cmd, &exec_args, cwd.as_deref(), &env) {
+                Ok(output) => (
+                    i64::from(output.status.code().unwrap_or(-1)),
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ),
+                Err(e) if e.contains(EXEC_TIMEOUT_MARK) => return Err(e),
+                Err(e) => (-1, String::new(), e),
+            };
 
         // Key order (exit_code, stdout, stderr) is insertion-ordered, so the
         // printed form is deterministic.
@@ -1533,6 +1894,101 @@ impl HostCap for ProcessExecCap {
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub struct CryptoSha256Cap;
+
+fn crypto_bytes(val: &Value) -> Vec<u8> {
+    match val {
+        Value::Bytes(b) => b.clone(),
+        other => crate::caps::value_as_text(other).into_bytes(),
+    }
+}
+
+/// `crypto.sha512(data) -> hex str`: SHA-512 digest of `Str` or `Bytes`.
+pub struct CryptoSha512Cap;
+impl HostCap for CryptoSha512Cap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "crypto.sha512".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use sha2::{Digest, Sha512};
+        let mut h = Sha512::new();
+        h.update(crypto_bytes(&args[0]));
+        let digest = h.finalize();
+        Ok(Some(Value::Str(
+            digest.iter().map(|b| format!("{b:02x}")).collect(),
+        )))
+    }
+}
+
+/// `crypto.hmac_sha256(key, data) -> hex str`: RFC 2104 HMAC-SHA256.
+pub struct CryptoHmacSha256Cap;
+impl HostCap for CryptoHmacSha256Cap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "crypto.hmac_sha256".to_string(),
+            argc: Some(2),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use sha2::{Digest, Sha256};
+        const BLOCK: usize = 64;
+        let raw_key = crypto_bytes(&args[0]);
+        let msg = crypto_bytes(&args[1]);
+        let mut key_block = [0u8; BLOCK];
+        if raw_key.len() > BLOCK {
+            let hashed = Sha256::digest(&raw_key);
+            key_block[..32].copy_from_slice(&hashed);
+        } else {
+            key_block[..raw_key.len()].copy_from_slice(&raw_key);
+        }
+        let mut ipad = [0x36u8; BLOCK];
+        let mut opad = [0x5cu8; BLOCK];
+        for i in 0..BLOCK {
+            ipad[i] ^= key_block[i];
+            opad[i] ^= key_block[i];
+        }
+        let mut inner = Sha256::new();
+        inner.update(ipad);
+        inner.update(&msg);
+        let inner_hash = inner.finalize();
+
+        let mut outer = Sha256::new();
+        outer.update(opad);
+        outer.update(inner_hash);
+        let mac = outer.finalize();
+        Ok(Some(Value::Str(
+            mac.iter().map(|b| format!("{b:02x}")).collect(),
+        )))
+    }
+}
+
+/// `crypto.constant_time_eq(a, b) -> bool`: constant-time byte equality.
+pub struct CryptoConstantTimeEqCap;
+impl HostCap for CryptoConstantTimeEqCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "crypto.constant_time_eq".to_string(),
+            argc: Some(2),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let a = crypto_bytes(&args[0]);
+        let b = crypto_bytes(&args[1]);
+        if a.len() != b.len() {
+            return Ok(Some(Value::Bool(false)));
+        }
+        let mut diff = 0u8;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        Ok(Some(Value::Bool(diff == 0)))
+    }
+}
 
 impl HostCap for CryptoSha256Cap {
     fn spec(&self) -> HostCapSpec {
@@ -1920,6 +2376,149 @@ mod tests {
     }
 
     #[test]
+    fn granted_host_essentials_enforce_grants_and_work_when_granted() {
+        // Without grants, none of the new host caps are registered.
+        let bare = HostCapsBuilder::new().build();
+        for cap in [
+            "fs.read_bytes",
+            "fs.open",
+            "fs.temp_file",
+            "fs.symlink",
+            "fs.chmod",
+            "fs.readlink",
+            "env.temp_dir",
+            "crypto.sha512",
+            "crypto.hmac_sha256",
+            "crypto.constant_time_eq",
+        ] {
+            assert!(bare.get(cap).is_none(), "{cap} must require its grant");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let caps = HostCapsBuilder::new()
+            .fs(true)
+            .fs_root(root)
+            .env(true)
+            .crypto(true)
+            .process(true)
+            .build();
+
+        // fs.read_bytes + streaming fs.open/write_chunk/seek/read_chunk/close
+        let raw = vec![0xFFu8, 0x00, 0xCA, 0xFE];
+        caps.get("fs.write")
+            .unwrap()
+            .call(vec![Value::Str("b.bin".into()), Value::Bytes(raw.clone())])
+            .unwrap();
+        assert_eq!(
+            caps.get("fs.read_bytes")
+                .unwrap()
+                .call(vec![Value::Str("b.bin".into())])
+                .unwrap(),
+            Some(Value::Bytes(raw))
+        );
+        let h = caps
+            .get("fs.open")
+            .unwrap()
+            .call(vec![Value::Str("s.bin".into()), Value::Str("rw".into())])
+            .unwrap()
+            .unwrap();
+        caps.get("fs.write_chunk")
+            .unwrap()
+            .call(vec![h.clone(), Value::Bytes(b"abcdefgh".to_vec())])
+            .unwrap();
+        caps.get("fs.seek")
+            .unwrap()
+            .call(vec![h.clone(), Value::Int(2)])
+            .unwrap();
+        assert_eq!(
+            caps.get("fs.read_chunk")
+                .unwrap()
+                .call(vec![h.clone(), Value::Int(3)])
+                .unwrap(),
+            Some(Value::Bytes(b"cde".to_vec()))
+        );
+        caps.get("fs.close").unwrap().call(vec![h]).unwrap();
+
+        // fs.temp_file, fs.chmod, fs.symlink + fs.readlink
+        let Some(Value::Str(tmp_name)) = caps
+            .get("fs.temp_file")
+            .unwrap()
+            .call(vec![Value::Str("t".into())])
+            .unwrap()
+        else {
+            panic!("expected temp file name");
+        };
+        caps.get("fs.chmod")
+            .unwrap()
+            .call(vec![Value::Str(tmp_name.clone()), Value::Int(0o644)])
+            .unwrap();
+        #[cfg(unix)]
+        {
+            caps.get("fs.symlink")
+                .unwrap()
+                .call(vec![Value::Str(tmp_name.clone()), Value::Str("lnk".into())])
+                .unwrap();
+            let Some(Value::Str(target)) = caps
+                .get("fs.readlink")
+                .unwrap()
+                .call(vec![Value::Str("lnk".into())])
+                .unwrap()
+            else {
+                panic!("expected readlink");
+            };
+            assert!(target.ends_with(&tmp_name));
+        }
+
+        // crypto.hmac_sha256 (RFC 4231), sha512, constant_time_eq
+        assert_eq!(
+            caps.get("crypto.hmac_sha256")
+                .unwrap()
+                .call(vec![
+                    Value::Str("Jefe".into()),
+                    Value::Str("what do ya want for nothing?".into()),
+                ])
+                .unwrap(),
+            Some(Value::Str(
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843".into()
+            ))
+        );
+        assert_eq!(
+            caps.get("crypto.constant_time_eq")
+                .unwrap()
+                .call(vec![Value::Str("x".into()), Value::Str("x".into())])
+                .unwrap(),
+            Some(Value::Bool(true))
+        );
+
+        // process.exec with { cwd, env }
+        let opts = Value::new_map([
+            ("cwd".to_string(), Value::Str(root.to_string())),
+            (
+                "env".to_string(),
+                Value::new_map([("NG_VAR".to_string(), Value::Str("ok".into()))]),
+            ),
+        ]);
+        let Value::Map(res) = caps
+            .get("process.exec")
+            .unwrap()
+            .call(vec![
+                Value::Str("sh".into()),
+                Value::new_array(vec![
+                    Value::Str("-c".into()),
+                    Value::Str("printf '%s' \"$NG_VAR\"".into()),
+                ]),
+                opts,
+            ])
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected map");
+        };
+        assert_eq!(res.borrow().get("stdout"), Some(&Value::Str("ok".into())));
+    }
+
+    #[test]
     fn time_elapsed_counts_from_now_ms() {
         let now = TimeNowMsCap.call(vec![]).unwrap().unwrap();
         let Some(Value::Int(elapsed)) = TimeElapsedCap.call(vec![now]).unwrap() else {
@@ -2119,5 +2718,181 @@ mod tests {
             .len(),
             16
         );
+    }
+
+    #[test]
+    fn fs_memory_isolates_open_chmod_and_symlink_from_real_disk() {
+        let caps = HostCapsBuilder::new().fs_memory().build();
+        // HIGH 1 repro: fs.open("etc/hostname") must NOT read host /etc/hostname.
+        let err = caps
+            .get("fs.open")
+            .unwrap()
+            .call(vec![Value::Str("etc/hostname".into())])
+            .unwrap_err();
+        assert!(
+            err.contains("No such file or directory"),
+            "expected ENOENT in MemFs, got: {err}"
+        );
+
+        // Streaming open/write_chunk/seek/read_chunk/close works in MemFs.
+        let h = caps
+            .get("fs.open")
+            .unwrap()
+            .call(vec![Value::Str("memo.bin".into()), Value::Str("rw".into())])
+            .unwrap()
+            .unwrap();
+        caps.get("fs.write_chunk")
+            .unwrap()
+            .call(vec![h.clone(), Value::Str("hello memfs".into())])
+            .unwrap();
+        caps.get("fs.seek")
+            .unwrap()
+            .call(vec![h.clone(), Value::Int(0)])
+            .unwrap();
+        let data = caps
+            .get("fs.read_chunk")
+            .unwrap()
+            .call(vec![h.clone(), Value::Int(32)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(data, Value::Bytes(b"hello memfs".to_vec()));
+        caps.get("fs.close").unwrap().call(vec![h]).unwrap();
+
+        // fs.chmod and fs.symlink must fail on MemFs without touching real disk.
+        assert!(
+            caps.get("fs.chmod")
+                .unwrap()
+                .call(vec![Value::Str("memo.bin".into()), Value::Int(0o644)])
+                .is_err()
+        );
+        assert!(
+            caps.get("fs.symlink")
+                .unwrap()
+                .call(vec![
+                    Value::Str("memo.bin".into()),
+                    Value::Str("link.bin".into())
+                ])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn fs_chmod_refuses_special_bits_and_sandbox_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("s"), b"hi").unwrap();
+        let caps = HostCapsBuilder::new().fs(true).fs_root(root).build();
+
+        // Refuse chmod on sandbox root "."
+        let err_root = caps
+            .get("fs.chmod")
+            .unwrap()
+            .call(vec![Value::Str(".".into()), Value::Int(0o777)])
+            .unwrap_err();
+        assert!(
+            err_root.contains("sandbox root"),
+            "expected root refusal, got: {err_root}"
+        );
+
+        // Refuse setuid / setgid / sticky bits
+        let err_suid = caps
+            .get("fs.chmod")
+            .unwrap()
+            .call(vec![Value::Str("s".into()), Value::Int(0o4755)])
+            .unwrap_err();
+        assert!(
+            err_suid.contains("0o777"),
+            "expected special-bit refusal, got: {err_suid}"
+        );
+
+        // Regular 0o644 succeeds
+        caps.get("fs.chmod")
+            .unwrap()
+            .call(vec![Value::Str("s".into()), Value::Int(0o644)])
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fs_open_and_chmod_refuse_symlinks_and_symlink_stores_relative_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("target.txt"), b"ok").unwrap();
+        let caps = HostCapsBuilder::new().fs(true).fs_root(root).build();
+
+        caps.get("fs.symlink")
+            .unwrap()
+            .call(vec![
+                Value::Str("target.txt".into()),
+                Value::Str("link.txt".into()),
+            ])
+            .unwrap();
+
+        // LOW: readlink must return a relative target, not the host's canonical root path.
+        let Some(Value::Str(target)) = caps
+            .get("fs.readlink")
+            .unwrap()
+            .call(vec![Value::Str("link.txt".into())])
+            .unwrap()
+        else {
+            panic!("expected string from fs.readlink");
+        };
+        assert_eq!(target, "target.txt");
+
+        // MEDIUM 3: fs.open and fs.chmod must refuse opening/chmodding a symlink.
+        assert!(
+            caps.get("fs.open")
+                .unwrap()
+                .call(vec![Value::Str("link.txt".into()), Value::Str("r".into())])
+                .is_err()
+        );
+        assert!(
+            caps.get("fs.open")
+                .unwrap()
+                .call(vec![Value::Str("link.txt".into()), Value::Str("w".into())])
+                .is_err()
+        );
+        assert!(
+            caps.get("fs.chmod")
+                .unwrap()
+                .call(vec![Value::Str("link.txt".into()), Value::Int(0o644)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn fs_open_handle_cap_env_temp_dir_override_and_sys_pid_grant() {
+        // Handle table cap (MAX_OPEN_FS_HANDLES)
+        let caps = HostCapsBuilder::new().fs_memory().build();
+        caps.get("fs.write")
+            .unwrap()
+            .call(vec![Value::Str("f".into()), Value::Str("x".into())])
+            .unwrap();
+        let open = caps.get("fs.open").unwrap();
+        for _ in 0..crate::fs_handles::MAX_OPEN_FS_HANDLES {
+            open.call(vec![Value::Str("f".into())]).unwrap();
+        }
+        let err = open.call(vec![Value::Str("f".into())]).unwrap_err();
+        assert!(
+            err.contains("too many open file handles"),
+            "expected handle limit error, got: {err}"
+        );
+
+        // env.temp_dir honors with_env_var("TMPDIR", ...)
+        let env_caps = HostCapsBuilder::new()
+            .env(true)
+            .with_env_var("TMPDIR", "/sandbox/tmp")
+            .build();
+        assert_eq!(
+            env_caps.get("env.temp_dir").unwrap().call(vec![]).unwrap(),
+            Some(Value::Str("/sandbox/tmp".into()))
+        );
+
+        // sys.pid is gated behind --process
+        let no_proc = HostCapsBuilder::new().build();
+        assert!(no_proc.get("sys.pid").is_none());
+        let with_proc = HostCapsBuilder::new().process(true).build();
+        let pid = with_proc.get("sys.pid").unwrap().call(vec![]).unwrap();
+        assert_eq!(pid, Some(Value::Int(i64::from(std::process::id()))));
     }
 }
