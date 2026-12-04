@@ -14,6 +14,8 @@ add its entry after yours.
 
 ## [Unreleased]
 
+- feat(parser): native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence, matching CPython on the #425 cases (CRUSH-378)
+
 ## [0.13.0] - 2026-12-03
 
 - Merge pull request #614 from nixpt/agent/vyoma/CRUSH-613-TRANSITIVE-DEPS
@@ -255,7 +257,7 @@ add its entry after yours.
 - planning: crush-ast next-50 backlog, CRUSH-452..501 (issues #452-#501)
 - docs(planning): record the captain's 1.0 rulings in RELEASE-1.0-CRITERIA
 - fix(js): the Boa lowering refuses bitwise ops too (#425)
-- feat: bitwise operators compile and agree on every engine (#425, ruling H1)
+- feat: bitwise operators compile and agree on every engine on the lowered (Python→CAST) path (#425, ruling H1) — native Crush parsing of `& | ^ << >> ~` was not included; it lands separately (CRUSH-378)
 - fix(jit): a bad array write sets the error flag instead of being dropped
 - fix(vm): negative-index writes count from the end on every engine (#442)
 - Merge pull request #441 from nixpt/agent/altair/CRUSH-425

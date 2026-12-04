@@ -1449,6 +1449,11 @@ fn expr_precedence(expr: &Expression) -> u8 {
         Expression::BinaryOp { operator, .. } => match operator.as_str() {
             "*" | "/" | "%" => 70,
             "+" | "-" => 60,
+            // Bitwise (CRUSH-378): mirrors the parser's Pratt table.
+            "<<" | ">>" => 58,
+            "&" => 57,
+            "^" => 56,
+            "|" => 55,
             "<" | ">" | "<=" | ">=" => 50,
             "==" | "!=" => 40,
             "&&" => 30,

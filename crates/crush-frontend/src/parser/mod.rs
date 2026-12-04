@@ -322,6 +322,11 @@ impl Parser {
             Token::And(loc) => (loc.line, loc.col),
             Token::Or(loc) => (loc.line, loc.col),
             Token::Not(loc) => (loc.line, loc.col),
+            Token::BitAnd(loc) => (loc.line, loc.col),
+            Token::BitXor(loc) => (loc.line, loc.col),
+            Token::BitNot(loc) => (loc.line, loc.col),
+            Token::Shl(loc) => (loc.line, loc.col),
+            Token::Shr(loc) => (loc.line, loc.col),
             Token::Assign(loc) => (loc.line, loc.col),
             Token::Pipe(loc) => (loc.line, loc.col),
             Token::Bar(loc) => (loc.line, loc.col),
@@ -1944,6 +1949,16 @@ impl Parser {
                 Token::Gt(_) => (">", 50, false),
                 Token::Lte(_) => ("<=", 50, false),
                 Token::Gte(_) => (">=", 50, false),
+                // Bitwise (CRUSH-378): Python precedence, matching the CAST
+                // path from #425 — `|` binds tighter than comparisons,
+                // shifts bind tighter than `&` but looser than `+ -`, so
+                // `1 + 2 << 1` is `(1 + 2) << 1` and `a | b == c` is
+                // `(a | b) == c`, exactly as Python parses them.
+                Token::Bar(_) => ("|", 55, false),
+                Token::BitXor(_) => ("^", 56, false),
+                Token::BitAnd(_) => ("&", 57, false),
+                Token::Shl(_) => ("<<", 58, false),
+                Token::Shr(_) => (">>", 58, false),
                 Token::Plus(_) => ("+", 60, false),
                 Token::Minus(_) => ("-", 60, false),
                 Token::Star(_) => ("*", 70, false),
@@ -2385,6 +2400,17 @@ impl Parser {
                 let operand = self.parse_unary_operand()?;
                 Ok(Expression::UnaryOp {
                     operator: "!".to_string(),
+                    operand: Box::new(operand),
+                    meta: self.make_meta(),
+                })
+            }
+            // Bitwise NOT (CRUSH-378): `~a` is `-a - 1` on i64, Int only
+            // (the semantic checker enforces it, as for the binary ops).
+            Token::BitNot(_) => {
+                self.advance();
+                let operand = self.parse_unary_operand()?;
+                Ok(Expression::UnaryOp {
+                    operator: "~".to_string(),
                     operand: Box::new(operand),
                     meta: self.make_meta(),
                 })
@@ -4453,5 +4479,118 @@ fn heavy() {
         assert!(Parser::parse("let v = obj.!(1)").is_err());
         assert!(Parser::parse("let v = obj.&&").is_err());
         assert!(Parser::parse("let v = obj.||").is_err());
+    }
+
+    /// S-expression shape of an expression, for precedence assertions.
+    fn shape(expr: &Expression) -> String {
+        match expr {
+            Expression::IntLiteral { value, .. } => value.to_string(),
+            Expression::Var { name, .. } => name.clone(),
+            Expression::UnaryOp {
+                operator, operand, ..
+            } => format!("({} {})", operator, shape(operand)),
+            Expression::BinaryOp {
+                operator,
+                left,
+                right,
+                ..
+            } => format!("({} {} {})", operator, shape(left), shape(right)),
+            Expression::Call { function, args, .. } => format!(
+                "{}({})",
+                function,
+                args.iter().map(shape).collect::<Vec<_>>().join(", ")
+            ),
+            Expression::Lambda { .. } => "lambda".to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// The first argument of the first `print(...)` statement in `main`.
+    fn print_arg(source: &str) -> Expression {
+        let program = Parser::parse(source).unwrap();
+        let main = &program.functions["main"];
+        main.body
+            .iter()
+            .find_map(|stmt| match stmt {
+                Statement::ExprStmt { expr, .. } => match expr {
+                    Expression::Call { function, args, .. } if function == "print" => {
+                        Some(args.first().unwrap().clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a print(...) statement")
+    }
+
+    /// CRUSH-378: every bitwise operator parses to the BinaryOp/UnaryOp the
+    /// compiler already lowers (#425) — the parser was the only gap.
+    #[test]
+    fn test_parse_bitwise_operators() {
+        for (source, want) in [
+            ("print(6 & 3)", "(& 6 3)"),
+            ("print(6 | 3)", "(| 6 3)"),
+            ("print(6 ^ 3)", "(^ 6 3)"),
+            ("print(6 << 2)", "(<< 6 2)"),
+            ("print(6 >> 1)", "(>> 6 1)"),
+            ("print(~6)", "(~ 6)"),
+        ] {
+            assert_eq!(shape(&print_arg(source)), want, "{source}");
+        }
+    }
+
+    /// CRUSH-378: Python precedence, matching the CAST path from #425 —
+    /// shifts bind looser than `+ -` but tighter than `&`, `&` tighter
+    /// than `^`, `^` tighter than `|`, `|` tighter than comparisons.
+    #[test]
+    fn test_parse_bitwise_precedence() {
+        for (source, want) in [
+            ("print(1 + 2 << 1)", "(<< (+ 1 2) 1)"),
+            ("print(1 << 2 + 1)", "(<< 1 (+ 2 1))"),
+            ("print(12 | 10 == 14)", "(== (| 12 10) 14)"),
+            ("print(2 | 1 ^ 3)", "(| 2 (^ 1 3))"),
+            ("print(12 & 10 ^ 3)", "(^ (& 12 10) 3)"),
+            ("print(12 ^ 10 & 3)", "(^ 12 (& 10 3))"),
+            ("print(~5 & 3)", "(& (~ 5) 3)"),
+            ("print(-17 >> 2)", "(>> (- 17) 2)"),
+            ("print(a & b && c)", "(&& (& a b) c)"),
+            ("print(a | b || c)", "(|| (| a b) c)"),
+            ("print(~a | ~b)", "(| (~ a) (~ b))"),
+            ("print(1 << 2 << 3)", "(<< (<< 1 2) 3)"),
+        ] {
+            assert_eq!(shape(&print_arg(source)), want, "{source}");
+        }
+    }
+
+    /// CRUSH-378: `|` in infix position must not swallow lambdas, and
+    /// `<<` must not swallow `<`/`<=`.
+    #[test]
+    fn test_parse_bitwise_operators_do_not_break_lambdas_or_comparisons() {
+        // A lambda body may itself contain `|`: `|x| x | 1`.
+        let program = Parser::parse("let f = |x| x | 1").unwrap();
+        let main = &program.functions["main"];
+        let value = main.body.iter().find_map(|stmt| match stmt {
+            Statement::VarDecl { value, .. } => Some(value.clone()),
+            _ => None,
+        });
+        match value {
+            Some(Expression::Lambda { body, .. }) => {
+                let returned = match body.first() {
+                    Some(Statement::Return { value, .. }) => value.clone(),
+                    other => panic!("lambda body is not a return: {other:?}"),
+                };
+                assert_eq!(shape(&returned.expect("lambda returns a value")), "(| x 1)");
+            }
+            other => panic!("expected a lambda, got {other:?}"),
+        }
+        // `||` is still the no-parameter lambda, `|>` still the pipeline.
+        assert!(Parser::parse("let f = || 1").is_ok());
+        assert!(Parser::parse("let f = |x| x + 1\nprint(f(41))").is_ok());
+        assert!(Parser::parse("print(1 < 2)").is_ok());
+        assert!(Parser::parse("print(1 <= 2)").is_ok());
+        assert!(Parser::parse("print(1 > 2)").is_ok());
+        assert!(Parser::parse("print(1 >= 2)").is_ok());
+        assert!(Parser::parse("print(1 << 2)").is_ok());
+        assert!(Parser::parse("print(1 >> 2)").is_ok());
     }
 }
