@@ -832,8 +832,7 @@ fn emit_function(
                 ));
             } else {
                 instr_buf.clear();
-                if let Some(op) =
-                    emit_body(&mut instr_buf, instr, i, n, to_check[i], &local_slots)
+                if let Some(op) = emit_body(&mut instr_buf, instr, i, n, to_check[i], &local_slots)
                 {
                     unsupported.push(format!("{op} (fn {name}, instruction {i})"));
                 } else {
@@ -1432,6 +1431,15 @@ fn emit_body(
                     out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); print!(\"{{}}\", __v); }}\n"));
                     out.push_str(&next_pc_str);
                 }
+                // Issue #636: the AOT writes straight to stdout, so a flush
+                // here is the real thing (unlike the VM's part stream).
+                "io.flush" => {
+                    out.push_str(&format!(
+                        "{ind}{{ let _ = std::io::Write::flush(&mut std::io::stdout()); }}\n"
+                    ));
+                    out.push_str(&next_pc_str);
+                }
+
                 "py.print" => {
                     // Python print: space-separated, True/False/None (CRUSH-200).
                     out.push_str(&format!("{ind}{{ let mut __parts: Vec<String> = Vec::with_capacity({argc}); for _ in 0..{argc} {{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); __parts.push(py_text(&__v)); }} __parts.reverse(); print!(\"{{}}\\n\", __parts.join(\" \")); }}\n"));
@@ -1542,9 +1550,8 @@ fn emit_body(
                         out.push_str(&next_pc_str);
                     }
                     _ => {
-                        unsupported = Some(format!(
-                            "`call_member` '{member}' with {argc} arguments"
-                        ));
+                        unsupported =
+                            Some(format!("`call_member` '{member}' with {argc} arguments"));
                     }
                 }
             }
@@ -1613,7 +1620,8 @@ fn make_dom_stub(kind: &str) -> RuntimeValue {
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 fn emit_entry_point(out: &mut String) {
-    out.push_str(r#"
+    out.push_str(
+        r#"
 #[unsafe(no_mangle)]
 pub extern "C" fn crush_run() -> *mut std::ffi::c_char {
     let result = crush_fn_main();
@@ -1636,7 +1644,8 @@ pub extern "C" fn crush_run_free(s: *mut std::ffi::c_char) {
         unsafe { drop(std::ffi::CString::from_raw(s)); }
     }
 }
-"#);
+"#,
+    );
 }
 
 #[cfg(test)]
@@ -1655,7 +1664,10 @@ mod tests {
         // No raw quote survives except as part of an escape, and no raw newline:
         for s in ["x\"; std::process::abort(); \"", "a\nb\rc\t", "\0{}"] {
             let e = rust_str_escape(s);
-            assert!(!e.contains('\n') && !e.contains('\r'), "stays one line: {e:?}");
+            assert!(
+                !e.contains('\n') && !e.contains('\r'),
+                "stays one line: {e:?}"
+            );
             let bytes: Vec<char> = e.chars().collect();
             for (i, &c) in bytes.iter().enumerate() {
                 if c == '"' {
@@ -1679,8 +1691,14 @@ mod tests {
         let source = "fn main() { print(\"hello\"); }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
         let rust_src = gen_rust_source(&program).expect("codegen");
-        assert!(rust_src.contains("fn io_print_line"), "generated Rust should contain io_print_line helper");
-        assert!(rust_src.contains("io_print_line(&__refs)"), "io.print should use the newline helper via __refs");
+        assert!(
+            rust_src.contains("fn io_print_line"),
+            "generated Rust should contain io_print_line helper"
+        );
+        assert!(
+            rust_src.contains("io_print_line(&__refs)"),
+            "io.print should use the newline helper via __refs"
+        );
     }
 
     #[test]
@@ -1698,7 +1716,10 @@ mod tests {
         let program = crush_frontend::compile_crush_source(source).expect("compile");
         let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_read_line_opt()"));
-        assert!(rust_src.contains("io_read_line_opt().map_or(RuntimeValue::Null, RuntimeValue::String)"));
+        assert!(
+            rust_src
+                .contains("io_read_line_opt().map_or(RuntimeValue::Null, RuntimeValue::String)")
+        );
     }
 
     #[test]
@@ -1720,7 +1741,10 @@ mod tests {
         let source = "fn main() { let s = \"abc\"; return s[1]; }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
         let rust_src = gen_rust_source(&program).expect("codegen");
-        assert!(rust_src.contains("if s.is_ascii()"), "string index should have O(1) ASCII fast path");
+        assert!(
+            rust_src.contains("if s.is_ascii()"),
+            "string index should have O(1) ASCII fast path"
+        );
 
         // Verify math_abs uses checked_abs and math_pow handles mixed int/float.
         let func = casm::Function {

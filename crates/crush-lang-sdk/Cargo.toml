@@ -40,7 +40,7 @@ required-features = ["debug"]
 # crush-debugger, whose crush-vm dependency has default features, so the wasm
 # build (crush-web) leaves it off along with the other defaults.
 debug = ["dep:crush-debugger"]
-default = ["native-plugins", "debug", "tcp", "tcp-tls", "polyglot-python", "polyglot-javascript", "polyglot-javascript-swc", "polyglot-rust", "stdlib", "net"]
+default = ["native-plugins", "debug", "tcp", "tcp-tls", "polyglot-python", "polyglot-javascript", "polyglot-javascript-swc", "polyglot-rust", "stdlib", "net", "term"]
 # `net.http_*` (ureq). On by default (CRUSH-264): still grant-gated, a program
 # using `net.*` is refused unless run with `--net`. Cargo features are
 # per-package, not per-binary, so the binaries cannot take it alone; embedders
@@ -53,6 +53,10 @@ net = ["dep:ureq"]
 # granted by default. `tcp-tls` adds `tcp.tls_wrap` (rustls, ring).
 tcp = ["dep:crush-net"]
 tcp-tls = ["tcp", "crush-net/tls"]
+# `term.*` (issue #636): single-key input, raw mode and terminal size for
+# games and TUIs, granted by `--term`. crossterm is the TTY backend; the
+# wasm build (crush-web) leaves the feature off, and piped stdin needs no TTY.
+term = ["dep:crossterm"]
 # `db.query` / `db.execute` (rusqlite, bundled SQLite). Opt-in: build with
 # `--features db` (CRUSH-264).
 db = ["dep:rusqlite"]
@@ -123,7 +127,13 @@ ureq = { version = "2", optional = true }
 rusqlite = { version = "0.31", features = ["bundled"], optional = true }
 regex = { version = "1.10", optional = true }
 rustyline = { version = "10.0", optional = true }
+# `term.*` TTY backend (issue #636); feature-gated, so wasm never sees it.
+crossterm = { version = "0.28", optional = true }
 yansi.workspace = true
+
+# `term.read_key`'s pipe path polls stdin with poll(2) (issue #636).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # wasm32 has no OS RNG; `rand`'s getrandom-0.2 backend needs the `js` source.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

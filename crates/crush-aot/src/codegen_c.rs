@@ -1869,9 +1869,7 @@ fn emit_c_instr(
         // ── Push ──
         "push_int" => {
             let v = args["value"].as_i64().unwrap_or(0);
-            out.push_str(&format!(
-                "                _push(mk_int({v}LL));\n"
-            ));
+            out.push_str(&format!("                _push(mk_int({v}LL));\n"));
         }
         "push_float" => {
             let v = args["value"].as_f64().unwrap_or(0.0);
@@ -1882,9 +1880,7 @@ fn emit_c_instr(
         }
         "push_bool" => {
             let v = args["value"].as_bool().unwrap_or(false);
-            out.push_str(&format!(
-                "                _push(mk_bool({v}));\n"
-            ));
+            out.push_str(&format!("                _push(mk_bool({v}));\n"));
         }
         "push_null" => {
             out.push_str("                _push(mk_null());\n");
@@ -1939,10 +1935,7 @@ fn emit_c_instr(
                         meta.c_name
                     )),
                     LocalType::Value => {
-                        out.push_str(&format!(
-                            "                {} = _pop();\n",
-                            meta.c_name
-                        ));
+                        out.push_str(&format!("                {} = _pop();\n", meta.c_name));
                     }
                 }
             } else {
@@ -1952,25 +1945,36 @@ fn emit_c_instr(
 
         // ── Arithmetic ──
         "add" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_add(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_add(_a,_b)); }\n",
+            );
         }
         "sub" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_sub(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_sub(_a,_b)); }\n",
+            );
         }
         "mul" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_mul(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_mul(_a,_b)); }\n",
+            );
         }
         "div" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_div(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_div(_a,_b)); }\n",
+            );
         }
         "mod" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_mod(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_mod(_a,_b)); }\n",
+            );
         }
         "neg" => {
             out.push_str("                { Value _v = _pop(); _push(_neg(_v)); }\n");
         }
         "vec_add" => {
-            out.push_str(r#"
+            out.push_str(
+                r#"
                 {
                     Value r = _pop();
                     Value l = _pop();
@@ -1997,10 +2001,12 @@ fn emit_c_instr(
                     }
                    
                 }
-"#);
+"#,
+            );
         }
         "vec_dot" => {
-            out.push_str(r#"
+            out.push_str(
+                r#"
                 {
                     Value r = _pop();
                     Value l = _pop();
@@ -2021,7 +2027,8 @@ fn emit_c_instr(
                     }
                    
                 }
-"#);
+"#,
+            );
         }
         "mat_mul" => {
             out.push_str(r#"
@@ -2099,10 +2106,14 @@ fn emit_c_instr(
         }
         // ── Comparison ──
         "eq" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,0)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,0)); }\n",
+            );
         }
         "ne" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,1)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,1)); }\n",
+            );
         }
         "lt" => {
             out.push_str("                { Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,2)); }\n");
@@ -2157,7 +2168,11 @@ fn emit_c_instr(
         "jmp_if" => {
             if let Some(target) = args["target"].as_u64() {
                 let t = (target as usize).min(total_instrs);
-                let sp = if t <= this_pc { "_gc_safepoint(); " } else { "" };
+                let sp = if t <= this_pc {
+                    "_gc_safepoint(); "
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
                     "                if (_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
@@ -2168,7 +2183,11 @@ fn emit_c_instr(
         "jmp_if_not" => {
             if let Some(target) = args["target"].as_u64() {
                 let t = (target as usize).min(total_instrs);
-                let sp = if t <= this_pc { "_gc_safepoint(); " } else { "" };
+                let sp = if t <= this_pc {
+                    "_gc_safepoint(); "
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
                     "                if (!_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
@@ -2388,7 +2407,9 @@ fn emit_c_instr(
                     out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"conv.ord: expected string\"); _push(mk_int(_conv_ord(__v.s))); } // cap_call conv.ord\n");
                 }
                 "io.read_line" => {
-                    out.push_str("                { _push(io_read_line_opt()); } // cap_call io.read_line\n");
+                    out.push_str(
+                        "                { _push(io_read_line_opt()); } // cap_call io.read_line\n",
+                    );
                 }
                 "io.print" | "print" => {
                     // Same text as string concatenation (`_to_text_buf`), and pushes null like
@@ -2413,6 +2434,9 @@ fn emit_c_instr(
                 }
                 "io.write" => {
                     out.push_str("                { Value __pv = _pop(); char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pv, __tb), stdout); _push(mk_null()); } // cap_call io.write\n");
+                }
+                "io.flush" => {
+                    out.push_str("                { fflush(stdout); _push(mk_null()); } // cap_call io.flush\n");
                 }
                 "py.print" => {
                     // Python print: space-separated, True/False/None spelling (CRUSH-200).
@@ -2533,9 +2557,8 @@ fn emit_c_instr(
                         out.push_str("                { Value __recv = _pop(); Value __start = _pop(); Value __end = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_slice: expected array\"); _push(_seq_slice(__recv, __start, __end, mk_int(1))); } // call_member arr_slice\n");
                     }
                     _ => {
-                        unsupported = Some(format!(
-                            "`call_member` '{member}' with {argc} arguments"
-                        ));
+                        unsupported =
+                            Some(format!("`call_member` '{member}' with {argc} arguments"));
                     }
                 }
             }
