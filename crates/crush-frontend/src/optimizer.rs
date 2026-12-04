@@ -339,6 +339,10 @@ impl Optimizer {
             Expression::Await { expression, .. } => {
                 Self::replace_vars_expr(expression, consts);
             }
+            Expression::Scope { .. } => {
+                // Scope bodies may mutate locals and spawn tasks; skip constant
+                // propagation across the scope boundary.
+            }
             _ => {}
         }
     }
@@ -602,6 +606,9 @@ impl Optimizer {
                 for (_, v) in properties {
                     Self::collect_mutated_in_expr(v, out);
                 }
+            }
+            Expression::Scope { body, .. } => {
+                Self::collect_mutated_vars(body, out);
             }
             _ => {}
         }

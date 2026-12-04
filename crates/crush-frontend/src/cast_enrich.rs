@@ -220,6 +220,9 @@ fn collect_sites_in_expr(fn_name: &str, expr: &Expression, out: &mut Vec<Exhaust
         Expression::Await { expression, .. } => {
             collect_sites_in_expr(fn_name, expression, out);
         }
+        Expression::Scope { body, .. } => {
+            collect_sites_in_stmts(fn_name, body, out);
+        }
         Expression::ArrayLiteral { elements, .. }
         | Expression::TupleLiteral { elements, .. }
         | Expression::ListLiteral { elements, .. }

@@ -439,6 +439,14 @@ pub enum Expression {
         #[serde(default)]
         meta: HashMap<String, serde_json::Value>,
     },
+    /// Structured concurrency scope (`scope { ... }`, issue #176): every task
+    /// spawned inside `body` is joined before the scope exits, and the
+    /// expression evaluates to the array of child results in spawn order.
+    Scope {
+        body: Vec<Statement>,
+        #[serde(default)]
+        meta: HashMap<String, serde_json::Value>,
+    },
     ArrayLiteral {
         elements: Vec<Expression>,
         #[serde(default)]

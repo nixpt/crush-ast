@@ -1342,7 +1342,9 @@ fn collect_called_in_expr<'a>(expr: &'a Expression, out: &mut Vec<&'a str>) {
                 collect_called_in_expr(seg, out);
             }
         }
-        Expression::Lambda { body, .. } => collect_called_functions(body, out),
+        Expression::Lambda { body, .. } | Expression::Scope { body, .. } => {
+            collect_called_functions(body, out)
+        }
         Expression::GetField { target, .. } => collect_called_in_expr(target, out),
         Expression::Range { start, end, .. } => {
             collect_called_in_expr(start, out);

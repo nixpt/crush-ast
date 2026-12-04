@@ -107,12 +107,17 @@ pub struct Compiler {
     /// method resolves on the receiver's Kind, never as the global
     /// capability `m`.
     receiver_methods: std::collections::BTreeSet<String>,
+    /// Active structured-concurrency scopes (`scope { ... }`, issue #176),
+    /// innermost last. Each entry is the synthetic local holding the array of
+    /// task handles spawned inside that scope.
+    task_scopes: Vec<String>,
 }
 
 struct LoopInfo {
     continue_target: usize,
     continue_indices: Vec<usize>,
     break_indices: Vec<usize>,
+    scope_depth: usize,
 }
 
 impl Default for Compiler {
@@ -143,6 +148,7 @@ impl Compiler {
             scopes: Vec::new(),
             cosm: None,
             receiver_methods: Default::default(),
+            task_scopes: Vec::new(),
         }
     }
 
@@ -185,6 +191,92 @@ impl Compiler {
         if self.copies_values() {
             instrs.push(self.create_instr("copy", serde_json::json!({}), meta));
         }
+    }
+
+    /// Issue #176: emit a loop that awaits every handle in `handles_var` in
+    /// spawn order, collects the results into a fresh array, and leaves that
+    /// array on top of the stack.
+    fn emit_scope_join(
+        &mut self,
+        handles_var: &str,
+        meta: &HashMap<String, serde_json::Value>,
+        instrs: &mut Vec<Instruction>,
+    ) {
+        let id = self.temp_counter;
+        self.temp_counter += 1;
+        let results_var = format!("__scope_results_{id}");
+        let idx_var = format!("__scope_i_{id}");
+
+        instrs.push(self.create_instr("new_array", serde_json::json!({"size": 0}), meta));
+        instrs.push(self.create_instr("store", serde_json::json!({"name": &results_var}), meta));
+        instrs.push(self.create_instr("push_int", serde_json::json!({"value": 0}), meta));
+        instrs.push(self.create_instr("store", serde_json::json!({"name": &idx_var}), meta));
+
+        let loop_start = instrs.len();
+        instrs.push(self.create_instr("load", serde_json::json!({"name": handles_var}), meta));
+        instrs.push(self.create_instr("len", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("gt", serde_json::json!({}), meta));
+        let jmp_end_idx = instrs.len();
+        instrs.push(self.create_instr("jmp_if_not", serde_json::json!({"target": 0}), meta));
+
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &results_var}), meta));
+        instrs.push(self.create_instr("load", serde_json::json!({"name": handles_var}), meta));
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("index", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("await", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("array_push", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("pop", serde_json::json!({}), meta));
+
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("push_int", serde_json::json!({"value": 1}), meta));
+        instrs.push(self.create_instr("add", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("store", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("jmp", serde_json::json!({"target": loop_start}), meta));
+
+        let loop_end = instrs.len();
+        instrs[jmp_end_idx].args = serde_json::json!({"target": loop_end});
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &results_var}), meta));
+    }
+
+    /// Issue #176: emit a loop that awaits every handle in `handles_var` and
+    /// discards the results (used when unwinding a scope on `throw`, `return`,
+    /// `break`, or `continue`).
+    fn emit_scope_drain(
+        &mut self,
+        handles_var: &str,
+        meta: &HashMap<String, serde_json::Value>,
+        instrs: &mut Vec<Instruction>,
+    ) {
+        let id = self.temp_counter;
+        self.temp_counter += 1;
+        let idx_var = format!("__scope_drain_i_{id}");
+
+        instrs.push(self.create_instr("push_int", serde_json::json!({"value": 0}), meta));
+        instrs.push(self.create_instr("store", serde_json::json!({"name": &idx_var}), meta));
+
+        let loop_start = instrs.len();
+        instrs.push(self.create_instr("load", serde_json::json!({"name": handles_var}), meta));
+        instrs.push(self.create_instr("len", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("gt", serde_json::json!({}), meta));
+        let jmp_end_idx = instrs.len();
+        instrs.push(self.create_instr("jmp_if_not", serde_json::json!({"target": 0}), meta));
+
+        instrs.push(self.create_instr("load", serde_json::json!({"name": handles_var}), meta));
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("index", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("await", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("pop", serde_json::json!({}), meta));
+
+        instrs.push(self.create_instr("load", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("push_int", serde_json::json!({"value": 1}), meta));
+        instrs.push(self.create_instr("add", serde_json::json!({}), meta));
+        instrs.push(self.create_instr("store", serde_json::json!({"name": &idx_var}), meta));
+        instrs.push(self.create_instr("jmp", serde_json::json!({"target": loop_start}), meta));
+
+        let loop_end = instrs.len();
+        instrs[jmp_end_idx].args = serde_json::json!({"target": loop_end});
     }
 
     /// An argument: the expression, copied if it is a value-semantics instance.
@@ -935,6 +1027,7 @@ impl Compiler {
                 continue_target: 0,
                 continue_indices: Vec::new(),
                 break_indices: Vec::new(),
+                scope_depth: self.task_scopes.len(),
             });
 
             let loop_start = instrs.len();
@@ -1039,13 +1132,33 @@ impl Compiler {
                 }
             }
             Statement::Return { value, meta } => {
-                if let Some(val) = value {
-                    self.compile_expr(val, instrs)?;
-                    self.emit_value_copy(instrs, meta);
+                if self.task_scopes.is_empty() {
+                    if let Some(val) = value {
+                        self.compile_expr(val, instrs)?;
+                        self.emit_value_copy(instrs, meta);
+                    } else {
+                        instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
+                    }
+                    instrs.push(self.create_instr("ret", serde_json::json!({}), meta));
                 } else {
-                    instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
+                    let ret_var = format!("__scope_ret_{}", self.temp_counter);
+                    self.temp_counter += 1;
+                    if let Some(val) = value {
+                        self.compile_expr(val, instrs)?;
+                        self.emit_value_copy(instrs, meta);
+                    } else {
+                        instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
+                    }
+                    instrs.push(self.create_instr("store", serde_json::json!({"name": &ret_var}), meta));
+                    let active_scopes: Vec<String> =
+                        self.task_scopes.iter().rev().cloned().collect();
+                    for handles_var in active_scopes {
+                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                        self.emit_scope_drain(&handles_var, meta, instrs);
+                    }
+                    instrs.push(self.create_instr("load", serde_json::json!({"name": &ret_var}), meta));
+                    instrs.push(self.create_instr("ret", serde_json::json!({}), meta));
                 }
-                instrs.push(self.create_instr("ret", serde_json::json!({}), meta));
             }
             Statement::If {
                 condition,
@@ -1097,6 +1210,7 @@ impl Compiler {
                     continue_target: loop_start,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
+                    scope_depth: self.task_scopes.len(),
                 });
 
                 self.compile_expr(condition, instrs)?;
@@ -1172,6 +1286,7 @@ impl Compiler {
                     continue_target: 0,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
+                    scope_depth: self.task_scopes.len(),
                 });
 
                 // Load array and get length (push array, call len)
@@ -1396,7 +1511,18 @@ impl Compiler {
                 }
             }
             Statement::Break { meta } => {
-                if !self.loop_stack.is_empty() {
+                if let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) {
+                    if self.task_scopes.len() > scope_depth {
+                        let to_unwind: Vec<String> = self.task_scopes[scope_depth..]
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .collect();
+                        for handles_var in to_unwind {
+                            instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                            self.emit_scope_drain(&handles_var, meta, instrs);
+                        }
+                    }
                     let idx = instrs.len();
                     let instr = self.create_instr("jmp", serde_json::json!({"target": 0}), meta);
                     instrs.push(instr);
@@ -1407,8 +1533,19 @@ impl Compiler {
                 }
             }
             Statement::Continue { meta } => {
-                if self.loop_stack.is_empty() {
+                let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) else {
                     bail!("continue outside of loop");
+                };
+                if self.task_scopes.len() > scope_depth {
+                    let to_unwind: Vec<String> = self.task_scopes[scope_depth..]
+                        .iter()
+                        .rev()
+                        .cloned()
+                        .collect();
+                    for handles_var in to_unwind {
+                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                        self.emit_scope_drain(&handles_var, meta, instrs);
+                    }
                 }
                 let idx = instrs.len();
                 instrs.push(self.create_instr("jmp", serde_json::json!({"target": 0}), meta));
@@ -2913,6 +3050,35 @@ impl Compiler {
                     serde_json::json!({"argc": args.len()}),
                     meta,
                 ));
+                // Issue #176: if inside a `scope { ... }`, record the spawned
+                // handle in the innermost scope's handle array while keeping
+                // the handle on top of the stack for the caller.
+                if let Some(handles_var) = self.task_scopes.last().cloned() {
+                    let h_var = format!("__scope_h_{}", self.temp_counter);
+                    self.temp_counter += 1;
+                    instrs.push(self.create_instr(
+                        "store",
+                        serde_json::json!({"name": &h_var}),
+                        meta,
+                    ));
+                    instrs.push(self.create_instr(
+                        "load",
+                        serde_json::json!({"name": &handles_var}),
+                        meta,
+                    ));
+                    instrs.push(self.create_instr(
+                        "load",
+                        serde_json::json!({"name": &h_var}),
+                        meta,
+                    ));
+                    instrs.push(self.create_instr("array_push", serde_json::json!({}), meta));
+                    instrs.push(self.create_instr("pop", serde_json::json!({}), meta));
+                    instrs.push(self.create_instr(
+                        "load",
+                        serde_json::json!({"name": &h_var}),
+                        meta,
+                    ));
+                }
             }
             Expression::ArrayLiteral { elements, meta } => {
                 // Same bug shape (and same fix) as `Expression::ObjectLiteral`
@@ -3013,6 +3179,59 @@ impl Compiler {
                 // In future: this will poll futures
                 self.compile_expr(expression, instrs)?;
                 instrs.push(self.create_instr("await", serde_json::json!({}), meta));
+            }
+            Expression::Scope { body, meta } => {
+                // Issue #176: structured concurrency scope.
+                // 1. Allocate a fresh handle array for tasks spawned inside this scope.
+                // 2. Guard the body with enter_try so any fault still joins all
+                //    already-spawned children before propagating the error.
+                // 3. On normal exit, join every child handle in spawn order and
+                //    evaluate to the array of their results.
+                let scope_id = self.temp_counter;
+                self.temp_counter += 1;
+                let handles_var = format!("__scope_handles_{scope_id}");
+                let err_var = format!("__scope_err_{scope_id}");
+
+                instrs.push(self.create_instr("new_array", serde_json::json!({"size": 0}), meta));
+                instrs.push(self.create_instr(
+                    "store",
+                    serde_json::json!({"name": &handles_var}),
+                    meta,
+                ));
+
+                let enter_try_idx = instrs.len();
+                instrs.push(self.create_instr("enter_try", serde_json::json!({"target": 0}), meta));
+
+                self.task_scopes.push(handles_var.clone());
+                let body_res: Result<()> = body
+                    .iter()
+                    .try_for_each(|s| self.compile_stmt(s, instrs));
+                self.task_scopes.pop();
+                body_res?;
+
+                instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                self.emit_scope_join(&handles_var, meta, instrs);
+
+                let jmp_end_idx = instrs.len();
+                instrs.push(self.create_instr("jmp", serde_json::json!({"target": 0}), meta));
+
+                let handler_start = instrs.len();
+                instrs[enter_try_idx].args = serde_json::json!({"target": handler_start});
+                instrs.push(self.create_instr(
+                    "store",
+                    serde_json::json!({"name": &err_var}),
+                    meta,
+                ));
+                self.emit_scope_drain(&handles_var, meta, instrs);
+                instrs.push(self.create_instr(
+                    "load",
+                    serde_json::json!({"name": &err_var}),
+                    meta,
+                ));
+                instrs.push(self.create_instr("throw", serde_json::json!({}), meta));
+
+                let end_label = instrs.len();
+                instrs[jmp_end_idx].args = serde_json::json!({"target": end_label});
             }
             Expression::Index {
                 target,
@@ -3155,9 +3374,11 @@ impl Compiler {
                         .cloned()
                         .collect(),
                 );
+                let outer_task_scopes = std::mem::take(&mut self.task_scopes);
                 let body_result: Result<()> = body
                     .iter()
                     .try_for_each(|inner_stmt| self.compile_stmt(inner_stmt, &mut func_instrs));
+                self.task_scopes = outer_task_scopes;
                 self.scopes.pop();
                 self.lambda_aliases.pop();
                 self.lambda_outer_vars.pop();
@@ -3857,6 +4078,9 @@ fn provably_primitive_vars(
             }
             Expression::Await { expression, .. } => {
                 scan_expr(expression, bindings, disqualified);
+            }
+            Expression::Scope { body, .. } => {
+                scan_stmts(body, bindings, disqualified);
             }
             Expression::DomQuery { selector, .. } => {
                 scan_expr(selector, bindings, disqualified);
