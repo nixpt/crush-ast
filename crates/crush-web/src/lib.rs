@@ -6,7 +6,7 @@
 //! - [`execute`]: compiles Crush source via
 //!   `crush-lang-sdk::compile_crush_source` (parse + polyglot-marshaling-prep
 //!   + CASM lowering + casm-to-VM-program assembly — the same pipeline
-//!   `crush-run`/`crushc` use natively) and runs it, in one call.
+//!     `crush-run`/`crushc` use natively) and runs it, in one call.
 //! - [`run_blob`]: skips compilation entirely and runs a pre-compiled `.cvm`
 //!   blob (`crush_vm::Program::to_blob()`'s format — the same file
 //!   `crush-pkg build` writes to `target/<name>.cvm`). Ship that instead of
