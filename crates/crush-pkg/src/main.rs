@@ -1761,6 +1761,14 @@ mod tests {
         let bare = Cli::try_parse_from(["crush-pkg", "--fs", "--time"]).expect("bare with grants");
         assert!(bare.command.is_none() && bare.grants.fs && bare.grants.time);
         assert_eq!(bare.grants.fs_root, PathBuf::from("."));
+
+        let ro = Cli::try_parse_from(["crush-pkg", "run", "--fs-read-only", "--fs-root", "data"])
+            .expect("run with --fs-read-only");
+        let Some(Commands::Run { grants: ro_grants, .. }) = ro.command else {
+            panic!("expected run")
+        };
+        assert!(ro_grants.fs_read_only && !ro_grants.fs);
+        assert_eq!(ro_grants.fs_root, PathBuf::from("data"));
     }
 
     /// K. `handle_lint_with` under JSON+non-strict: emits the
