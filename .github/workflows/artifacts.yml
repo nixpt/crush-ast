@@ -1,8 +1,9 @@
 name: release-artifacts
 
 # Builds the prebuilt artifacts for a release tag vX.Y.Z and attaches them to
-# that tag's GitHub Release (CRUSH-342). Pre-1.0 releases are marked
-# pre-release and not "latest"; from 1.0 they are normal releases.
+# that tag's GitHub Release (CRUSH-342). Every release is a normal release
+# and becomes "latest" (owner decision 2026-12-04; before that, pre-1.0
+# releases were marked pre-release and never latest).
 #
 # Trigger design: workflow_dispatch ONLY, with a required `tag` input.
 #   * release.yml pushes the tag with the default GITHUB_TOKEN, and events made
@@ -235,9 +236,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          # Pre-1.0: pre-release, never "latest" (CRUSH-342). From 1.0: normal.
-          flags=(--prerelease --latest=false)
-          [ "${VERSION%%.*}" -ge 1 ] && flags=()
+          # A normal release that becomes "latest" (owner decision 2026-12-04;
+          # replaces CRUSH-342's pre-1.0 pre-release rule).
+          flags=(--latest)
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
               --generate-notes "${flags[@]}"

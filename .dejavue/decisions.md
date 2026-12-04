@@ -1433,3 +1433,19 @@ GitHub issue #370 asked for str.ord/str.chr, but conv.ord/conv.chr already exist
 Reason:
 A catchable VmError raised under an active try frame converts to a caught Value::Error through vm::raise_fault_to_handler, called by both the scheduler (the engine crush-run uses) and PortableVm, so catchability classification and unwind cannot drift between engines; FastVM shares the handler walk with its Throw opcode; JIT refuses loudly (fault dispatch not wired to handlers) and AOT already refuses try/catch. Quotas, capability-security, sys.exit, broken VM state, uncaught throws and polyglot block failures stay fatal.
 
+
+## 2026-12-04T00:24:06-06:00 — [STRATEGIC] [ADOPTED] Every release is a normal GitHub release marked latest, also before 1.0
+
+Reason:
+Pre-1.0 pre-releases left an old 0.11.1 shown as Latest on GitHub while 0.12/0.13 were current, and setup-crush, errand and capsule CI pin the newest release. crush update is unaffected: it picks by SemVer and ignores GitHub's prerelease flag. Owner decision 2026-12-04; v0.13.0 promoted by hand the same day.
+
+Artifacts: .github/workflows/artifacts.yml, scripts/bump-version.sh
+
+Author type: agent
+
+Rejected alternatives:
+- **keep pre-release until 1.0 and promote by hand**
+
+Outcome:
+artifacts.yml and scripts/bump-version.sh create releases with --latest
+
