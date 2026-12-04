@@ -372,6 +372,31 @@ jobs:
           "$RUNNER_TEMP/pyvenv/bin/pip" install -q "$RUNNER_TEMP"/wheel/*.whl
           "$RUNNER_TEMP/pyvenv/bin/python" -I -m unittest discover -v -s crates/crush-python/tests
 
+  # ── Repo hygiene on the pinned Crush release (errand) ─────────────────────
+  # tools/errand/ runs this repo's hygiene tasks as Crush programs: the
+  # ticket-ID uniqueness check, the dejavue timeline lint and errand's own
+  # test suites (`errand ci` = every ci:true task in errands.caison).
+  # P1 of the errand design (2026-12-04): it rides beside `cargo test -p
+  # xtask` (kept in test-rest above) for one week before xtask is deleted
+  # (P3). The job needs no Rust toolchain.
+  #
+  # The pin lives in errands.caison ([errand] crush) — bump both in the same
+  # PR (D4); setup-crush (D3) verifies the tarball against the pinned sha256.
+  hygiene:
+    name: Hygiene (errand)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tickets-next considers every ref (run by hand, not here)
+      - uses: nixpt/setup-crush@v1
+        with:
+          version: "0.13.0"
+          sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
+      - name: errand ci
+        run: crush-run run --fs --process tools/errand/src/errand.crush -- ci
+
   # ── All language SDK tests ────────────────────────────────────────────────
   test-languages:
     name: Test (walkers)

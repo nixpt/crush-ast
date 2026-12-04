@@ -75,7 +75,9 @@ fn repo_root() -> PathBuf {
 }
 
 fn load_allowlist(root: &Path) -> BTreeSet<String> {
-    let path = root.join("xtask/ticket-id-allowlist.txt");
+    // Shared with the errand capsule (tools/errand/), which is replacing this
+    // binary one PR at a time; the file moved there so there is one list.
+    let path = root.join("tools/errand/ticket-id-allowlist.txt");
     match std::fs::read_to_string(&path) {
         Ok(text) => parse_allowlist(&text),
         Err(e) => {

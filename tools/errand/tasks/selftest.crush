@@ -1,0 +1,42 @@
+// selftest.crush — runs errand's own test suites (one crush program per
+// task, plus the launcher suite) and fails when any of them fails. Wired
+// into the manifest as `task.selftest` so `errand ci` runs the suites with
+// the same pinned release CI uses.
+//
+// Each suite is a .crush program under tools/errand/tests/ that imports the
+// task modules (via -L) and asserts against the fixtures in
+// tools/errand/tests/fixtures/ — including the parity gate: the tickets
+// suite runs the real check against this repo and must report exactly what
+// `cargo test -p xtask` reports today (clean, allowlist drift guarded).
+
+fn forward(r) {
+  io.write(r["stdout"])
+  let err = r["stderr"]
+  if str.ends_with(err, "\n") {
+    err = str.substring(err, 0, collections.len(err) - 1)
+  }
+  if collections.len(err) > 0 {
+    for line in str.split(err, "\n") {
+      io.eprint(line)
+    }
+  }
+}
+
+fn main() {
+  let suites = ["tickets_tests.crush", "dejavue_tests.crush", "launcher_tests.crush"]
+  let failed = 0
+  for s in suites {
+    let argv = ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "-L", "tools/errand/tasks", "tools/errand/tests/" + s]
+    let r = process.exec("crush-run", argv)
+    forward(r)
+    if r["exit_code"] != 0 {
+      failed = failed + 1
+    }
+  }
+  if failed > 0 {
+    io.eprint("selftest: " + conv.to_str(failed) + " suite(s) failed")
+    sys.exit(1)
+  }
+  print("selftest: ok (3 suites)")
+  sys.exit(0)
+}

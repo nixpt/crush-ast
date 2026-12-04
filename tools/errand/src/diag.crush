@@ -1,0 +1,57 @@
+// diag.crush — the 7-field NDJSON diagnostic line shared by every errand
+// task.
+//
+// Wire shape (key order canonical, pinned by
+// crates/crush-diagnostics/tests/wire_format.rs):
+//
+//   {"code":…,"level":…,"file":…,"line":…,"col":…,"message":…,"hint":…}
+//
+// Absent file/line/col/hint serialize as null, byte-identical to what
+// `crush-run --message-format json` emits. Records go to stderr — the same
+// stream every other Crush CLI uses — and human summaries go to stdout.
+
+pub fn code_audit() {
+  return "E-AUDIT"
+}
+
+pub fn code_lint() {
+  return "E-LINT"
+}
+
+pub fn code_io() {
+  return "E-IO"
+}
+
+pub fn code_errand() {
+  return "E-ERRAND"
+}
+
+// xtask caps a hint at HINT_MAX_BYTES = 4096 *encoded* bytes. The encoded
+// length of a JSON string is at most its raw length + 2, so capping the raw
+// text at 4000 keeps every hint under the cap the consumers expect.
+pub fn hinted(text) {
+  if collections.len(text) <= 4000 {
+    return text
+  }
+  return str.substring(text, 0, 4000) + " ... [truncated]"
+}
+
+pub fn nullable(value) {
+  if value == "" {
+    return null
+  }
+  return value
+}
+
+// Build one NDJSON record (no trailing newline; `emit_diag` adds it).
+// `line`/`col` are integers or "" when absent; `file`/`hint` strings or "".
+pub fn diag_line(code, level, file, line, col, message, hint) {
+  let rec = {"code": code, "level": level, "file": nullable(file), "line": nullable(line), "col": nullable(col), "message": message, "hint": nullable(hinted(hint))}
+  return json.stringify(rec)
+}
+
+// Emit one NDJSON record on stderr, where crush-run and the other CLI
+// binaries emit theirs.
+pub fn emit_diag(code, level, file, line, col, message, hint) {
+  io.eprint(diag_line(code, level, file, line, col, message, hint))
+}
