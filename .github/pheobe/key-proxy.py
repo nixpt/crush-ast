@@ -33,6 +33,43 @@ KEY = sys.stdin.readline().strip()
 TOKEN = open(TOKEN_FILE, encoding="utf-8").read().strip()
 os.environ.pop("PHEOBE_API_KEY", None)
 MAX_BODY = 8 * 1024 * 1024
+EXTRA = json.loads(os.environ.get("PROXY_EXTRA_JSON") or "{}")
+STREAM = os.environ.get("PROXY_STREAM") == "1"
+TRIES = 3
+
+
+def read_stream(r):
+    """Reassemble an OpenAI SSE chat stream into one non-stream response."""
+    text, calls, finish, usage, model = [], {}, None, None, None
+    for raw in r:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        d = line[5:].strip()
+        if d == "[DONE]":
+            break
+        j = json.loads(d)
+        model = j.get("model") or model
+        usage = j.get("usage") or usage
+        for ch in j.get("choices") or []:
+            delta = ch.get("delta") or {}
+            text.append(delta.get("content") or "")
+            for tc in delta.get("tool_calls") or []:
+                c = calls.setdefault(tc.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                if tc.get("id"):
+                    c["id"] = tc["id"]
+                f = tc.get("function") or {}
+                if f.get("name"):
+                    c["function"]["name"] = f["name"]
+                c["function"]["arguments"] += f.get("arguments") or ""
+            finish = ch.get("finish_reason") or finish
+    msg = {"role": "assistant", "content": "".join(text) or None}
+    if calls:
+        msg["tool_calls"] = [calls[i] for i in sorted(calls)]
+    out = {"object": "chat.completion", "model": model, "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
+    if usage:
+        out["usage"] = usage
+    return out
 
 
 def note(line):
@@ -62,25 +99,45 @@ class H(BaseHTTPRequestHandler):
         if n > MAX_BODY:
             return self._send(413, b'{"error":{"message":"too large"}}')
         body = self.rfile.read(n)
-        t0 = time.time()
-        req = urllib.request.Request(
-            UPSTREAM + "/chat/completions",
-            data=body,
-            method="POST",
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + KEY},
-        )
+        streamed = False
         try:
-            with urllib.request.urlopen(req, timeout=900) as r:
-                data = r.read()
-                note("upstream %d in %.1fs, request %d bytes, reply %d bytes" % (r.status, time.time() - t0, n, len(data)))
-                self._send(r.status, data, r.headers.get("Content-Type", "application/json"))
-        except urllib.error.HTTPError as e:
-            data = e.read()[:65536]
-            note("upstream HTTP %d in %.1fs, request %d bytes: %s" % (e.code, time.time() - t0, n, data[:200].decode("utf-8", "replace").replace("\n", " ")))
-            self._send(e.code, data)
-        except Exception as e:  # network trouble: report the class only
-            note("upstream error %s in %.1fs, request %d bytes" % (type(e).__name__, time.time() - t0, n))
-            self._send(502, json.dumps({"error": {"message": "upstream: " + type(e).__name__}}).encode())
+            obj = json.loads(body)
+            obj.update(EXTRA)
+            if STREAM:
+                obj["stream"] = True
+                obj["stream_options"] = {"include_usage": True}
+                streamed = True
+            body = json.dumps(obj).encode()
+        except ValueError:
+            pass
+        last = None
+        for attempt in range(1, TRIES + 1):
+            t0 = time.time()
+            req = urllib.request.Request(
+                UPSTREAM + "/chat/completions",
+                data=body,
+                method="POST",
+                headers={"Content-Type": "application/json", "Authorization": "Bearer " + KEY},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=900) as r:
+                    if streamed:
+                        data = json.dumps(read_stream(r)).encode()
+                    else:
+                        data = r.read()
+                    note("try %d: upstream %d in %.1fs, request %d bytes, reply %d bytes" % (attempt, r.status, time.time() - t0, n, len(data)))
+                    return self._send(r.status, data)
+            except urllib.error.HTTPError as e:
+                data = e.read()[:65536]
+                note("try %d: upstream HTTP %d in %.1fs, request %d bytes: %s" % (attempt, e.code, time.time() - t0, n, data[:120].decode("utf-8", "replace").replace("\n", " ")))
+                last = (e.code, data)
+                if e.code < 500:
+                    break
+            except Exception as e:  # network trouble: report the class only
+                note("try %d: upstream error %s in %.1fs, request %d bytes" % (attempt, type(e).__name__, time.time() - t0, n))
+                last = (502, json.dumps({"error": {"message": "upstream: " + type(e).__name__}}).encode())
+            time.sleep(2)
+        self._send(*last)
 
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
