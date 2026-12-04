@@ -375,6 +375,9 @@ impl<'a> Visitor<'a> {
 
                 for child in body_node.children(&mut body_node.walk()) {
                     match child.kind() {
+                        // `case 1: …` and `default: …` — tree-sitter-c
+                        // parses both as case_statement; a default has no
+                        // `value` field.
                         "case_statement" => {
                             let mut case_body = Vec::new();
                             let val_node = child.child_by_field_name("value");
@@ -384,34 +387,47 @@ impl<'a> Visitor<'a> {
                                 None
                             };
                             for case_child in child.children(&mut child.walk()) {
-                                if case_child.kind() != "case"
-                                    && case_child.kind() != "value"
-                                    && case_child.kind() != ":"
-                                    && let Ok(stmts) = self.visit_statement(case_child) {
-                                        case_body.extend(stmts);
-                                    }
+                                if matches!(
+                                    case_child.kind(),
+                                    "case" | "default" | ":" | "comment"
+                                ) {
+                                    continue;
+                                }
+                                // The case label's value was already consumed
+                                // as the case's test; without the position
+                                // check it would reach visit_statement and
+                                // fail as a bare `number_literal`.
+                                if let Some(vn) = val_node
+                                    && vn.start_position() == case_child.start_position()
+                                {
+                                    continue;
+                                }
+                                // A case-body statement that cannot be
+                                // lowered fails the whole program: the old
+                                // `let Ok(...)` silently dropped everything
+                                // that refused — the label's value node,
+                                // assignments with unsupported values
+                                // (`x = (1, 2)` printed 0 where gcc prints
+                                // 2), … (crush-ast#606).
+                                case_body.extend(self.visit_statement(case_child)?);
                             }
-                            // Filter out break/continue — they belong to the switch, not a loop
-                            case_body.retain(|s| {
-                                !matches!(s, Statement::Break { .. } | Statement::Continue { .. })
-                            });
+                            // `break` belongs to the switch (no fallthrough);
+                            // `continue` belongs to the enclosing loop and
+                            // must survive — rewrite_continue runs over the
+                            // loop body that contains this if-chain. Dropping
+                            // it made a switch inside a loop skip the update
+                            // or exit check silently (crush-ast#606).
+                            case_body.retain(|s| !matches!(s, Statement::Break { .. }));
                             cases.push((case_val, case_body));
                         }
-                        "default_statement" => {
-                            let mut case_body = Vec::new();
-                            for case_child in child.children(&mut child.walk()) {
-                                if case_child.kind() != "default" && case_child.kind() != ":"
-                                    && let Ok(stmts) = self.visit_statement(case_child) {
-                                        case_body.extend(stmts);
-                                    }
-                            }
-                            case_body.retain(|s| {
-                                !matches!(s, Statement::Break { .. } | Statement::Continue { .. })
-                            });
-                            cases.push((None, case_body));
-                        }
-                        "{" | "}" => {} // skip braces
-                        _ => {}         // ignore other nodes inside switch body
+                        "{" | "}" | "comment" | ";" => {} // carry nothing
+                        // CRUSH-201: anything else directly inside a switch
+                        // body (a label, a declaration, a parse error) used
+                        // to be dropped silently.
+                        other => anyhow::bail!(
+                            "C statement `{other}` directly inside a switch body is not supported yet (line {})",
+                            child.start_position().row + 1
+                        ),
                     }
                 }
 
@@ -601,8 +617,20 @@ impl<'a> Visitor<'a> {
                 }
             }
             "initializer_list" => self.initializer_list(node),
-            // `(int) x` — the walker is untyped; keep the value.
-            "cast_expression" => self.visit_expression(node.child_by_field_name("value").unwrap()),
+            // `(int) x` — C conversions change values (truncation, sign
+            // interpretation) and the walker is untyped: erasing the cast
+            // ran float math where C truncates (`(int)7.9 / 2` printed 3.95
+            // where gcc prints 3 — crush-ast#606). Refuse until conversions
+            // are modeled.
+            "cast_expression" => anyhow::bail!(
+                "C cast expression is not supported yet (line {}): `{}`",
+                node.start_position().row + 1,
+                self.base
+                    .text(node)?
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+            ),
             "true" => Ok(Expression::BoolLiteral { value: true, meta }),
             "false" => Ok(Expression::BoolLiteral { value: false, meta }),
             "null" => Ok(Expression::NullLiteral { meta }),

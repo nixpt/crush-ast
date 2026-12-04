@@ -20,8 +20,10 @@ Transforms C source code into CRUSH's universal Abstract Syntax Tree format, ena
 | Function Calls | ✅ | Including standard library |
 | Return Statements | ✅ | With optional values |
 | Pointers | ⚠️ | Limited support |
-| Structs | ⚠️ | Basic support |
-| Preprocessor | ❌ | Not yet supported |
+| Structs | ⚠️ | Instances are field bags; `struct`/`typedef` definitions are no-ops |
+| Casts | ❌ | Refused loudly — conversions change values, never erased |
+| Switch | ✅ | No fallthrough; `break` exits the switch, `continue` reaches the enclosing loop |
+| Preprocessor | ❌ | `#include` is a no-op; other directives are refused |
 | Macros | ❌ | Not yet supported |
 
 ## Usage

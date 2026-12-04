@@ -30,19 +30,61 @@ fn run_crush(source: &str) -> anyhow::Result<String> {
     Ok(crush_vm::run_with_caps(&vm, &quotas, None)?.output)
 }
 
+/// Pinned exceptions: programs that must fail loudly, never silently
+/// (`program, fixing ticket, diagnostic substring`). Everything unlisted
+/// must match gcc exactly; a listed program that starts matching fails the
+/// test so its entry gets removed (crush-ast#606: the same policy shape the
+/// Rust corpus uses, ready to be copied to the go/zig harnesses).
+const LOUD: &[(&str, &str, &str)] = &[
+    (
+        "cast",
+        "crush-ast#606",
+        "C cast expression is not supported yet",
+    ),
+    (
+        "comma_case",
+        "crush-ast#606",
+        "C expression `comma_expression` is not supported yet",
+    ),
+    (
+        "goto_case",
+        "crush-ast#606",
+        "C statement `goto_statement` is not supported yet",
+    ),
+];
+
+fn loud_exception(name: &str) -> Option<(&'static str, &'static str)> {
+    LOUD.iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, ticket, diagnostic)| (*ticket, *diagnostic))
+}
+
 #[test]
 fn crush_output_matches_gcc() {
     let mut failures = Vec::new();
     for path in corpus() {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let source = std::fs::read_to_string(&path).unwrap();
         let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
-        match run_crush(&source) {
-            Ok(got) if got == expected => {}
-            Ok(got) => failures.push(format!(
-                "{}:\n  gcc:   {expected:?}\n  crush: {got:?}",
+        let outcome = match run_crush(&source) {
+            Ok(got) if got == expected => None,
+            Ok(got) => Some(format!("wrong output: gcc {expected:?}, crush {got:?}")),
+            Err(e) => Some(format!("loud: {e:#}")),
+        };
+        let Some(outcome) = outcome else {
+            continue;
+        };
+        match loud_exception(&name) {
+            None => failures.push(format!(
+                "{}: diverges from gcc (not allow-listed): {outcome}",
                 path.display()
             )),
-            Err(e) => failures.push(format!("{}: {e:#}", path.display())),
+            Some((ticket, diagnostic)) if outcome.contains(diagnostic) => {
+                eprintln!("{}: expected rejection ({ticket}): {outcome}", name);
+            }
+            Some((ticket, diagnostic)) => failures.push(format!(
+                "{name}: expected rejection containing `{diagnostic}` ({ticket}), got: {outcome}"
+            )),
         }
     }
     assert!(
@@ -112,4 +154,30 @@ fn unsupported_expression_fails_loudly() {
     // `sizeof` used to become null silently.
     let e = lower_err("int main() { int n = sizeof(int); return n; }");
     assert!(e.contains("not supported"), "{e}");
+}
+
+#[test]
+fn unsupported_case_body_statement_fails_loudly() {
+    // The case-body collector used to swallow lowering errors with
+    // `let Ok(...)`: `x = (1, 2)` vanished and printed 0 where gcc prints
+    // 2 (crush-ast#606).
+    let e =
+        lower_err("int main() { int x = 0; switch (1) { case 1: x = (1, 2); break; } return x; }");
+    assert!(e.contains("comma_expression"), "{e}");
+}
+
+#[test]
+fn switch_body_statement_fails_loudly() {
+    // A statement directly inside a switch body (a declaration, a label)
+    // used to be dropped silently (crush-ast#606).
+    let e = lower_err("int main() { switch (1) { int y = 2; case 1: break; } return 0; }");
+    assert!(e.contains("directly inside a switch body"), "{e}");
+}
+
+#[test]
+fn cast_expression_fails_loudly() {
+    // `(int)` used to be erased: `(int)7.9 / 2` printed 3.95 where gcc
+    // prints 3 (crush-ast#606).
+    let e = lower_err("int main() { double d = 7.9; int q = (int)d / 2; return q; }");
+    assert!(e.contains("C cast expression is not supported yet"), "{e}");
 }
