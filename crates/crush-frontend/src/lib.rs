@@ -12,6 +12,7 @@ pub mod optimizer;
 pub mod parser;
 pub mod render;
 pub mod semantics;
+mod stdlib_names;
 pub mod types;
 pub mod visibility_check;
 mod walker_intrinsics;
