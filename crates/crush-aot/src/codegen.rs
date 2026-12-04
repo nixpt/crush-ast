@@ -428,6 +428,53 @@ fn map_get_or(m: &OrdMap, k: &RuntimeValue, default: RuntimeValue) -> RuntimeVal
     }
 }
 
+/// CRUSH-zorro-26: the `type_name` the VM's errors use (`Value::type_name`).
+pub fn value_type_name(v: &RuntimeValue) -> &'static str {
+    match v {
+        RuntimeValue::Null => "null",
+        RuntimeValue::Bool(_) => "bool",
+        RuntimeValue::Int(_) => "int",
+        RuntimeValue::Float(_) => "float",
+        RuntimeValue::String(_) => "str",
+        RuntimeValue::Array(_) => "array",
+        RuntimeValue::Object(_) => "map",
+    }
+}
+
+/// CRUSH-zorro-26: the VM's array-index contract, loud — `need_array_index` +
+/// `wrap_index` mirrored from the scheduler: an Int is required, the valid
+/// range is `-len..len` (negatives wrap), anything else is the VM's bounds
+/// error. Never a silent null where the VM errors.
+pub fn arr_index(idx: &RuntimeValue, len: usize) -> usize {
+    let i = match idx {
+        RuntimeValue::Int(i) => *i,
+        other => {
+            eprintln!("crush(aot): array index must be int, got {}", value_type_name(other));
+            std::process::exit(1)
+        }
+    };
+    let ilen = len as i64;
+    let wrapped = if i < 0 { ilen + i } else { i };
+    if wrapped >= 0 && wrapped < ilen {
+        wrapped as usize
+    } else {
+        eprintln!("crush(aot): array index out of range: {} (len {})", i, len);
+        std::process::exit(1)
+    }
+}
+
+/// CRUSH-zorro-26: loud receiver refusal for the index ops, mirroring the
+/// VM's `expected array, map, or string, got T` (ARR_GET) and
+/// `expected array, got T` (ARR_SET) type errors.
+pub fn index_receiver_loud(expected: &str, got: &RuntimeValue) -> ! {
+    eprintln!(
+        "crush(aot): type error: expected {}, got {}",
+        expected,
+        value_type_name(got)
+    );
+    std::process::exit(1)
+}
+
 fn arith_overflow() -> ! {
     eprintln!("crush(aot): arithmetic overflow");
     std::process::exit(1);
@@ -1311,11 +1358,11 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "arr_get" | "index" => {
-            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM */ let __v = match __idx {{ RuntimeValue::Int(i) => if s.is_ascii() {{ wrap_index(i, s.len()).map(|j| RuntimeValue::String((s.as_bytes()[j] as char).to_string())).unwrap_or(RuntimeValue::Null) }} else {{ wrap_index(i, s.chars().count()).and_then(|j| s.chars().nth(j)).map(|c| RuntimeValue::String(c.to_string())).unwrap_or(RuntimeValue::Null) }}, _ => RuntimeValue::Null }}; stack.push(__v); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); stack.push(a[arr_index(&__idx, a.len())].clone()); }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM (loud on out of range, CRUSH-zorro-26) */ let __len = if s.is_ascii() {{ s.len() }} else {{ s.chars().count() }}; let __j = arr_index(&__idx, __len); if s.is_ascii() {{ stack.push(RuntimeValue::String((s.as_bytes()[__j] as char).to_string())); }} else {{ let __c = s.chars().nth(__j).unwrap_or(' '); stack.push(RuntimeValue::String(__c.to_string())); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array, map, or string\", &__r); }} }}\n"));
             out.push_str(&next_pc_str);
         }
         "arr_set" => {
-            out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ if let RuntimeValue::Int(i) = __idx {{ let mut a = a.borrow_mut(); if let Some(j) = wrap_index(i, a.len()) {{ a[j] = __val; }} }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} }}\n"));
+            out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array\", &__r); }} }}\n"));
             out.push_str(&next_pc_str);
         }
         "arr_len" | "len" => {
@@ -1396,7 +1443,7 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_get" => {
-                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); stack.push(a[arr_index(&__idx, a.len())].clone()); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array or map\", &__r); }} }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "has_key" => {
@@ -1413,7 +1460,7 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {
-                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ if let RuntimeValue::Int(i) = __idx {{ let mut a = a.borrow_mut(); if let Some(j) = wrap_index(i, a.len()) {{ a[j] = __val; }} }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} }}\n"));
+                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array or map\", &__r); }} }}\n")); // cap_call arr_set
                     out.push_str(&next_pc_str);
                 }
                 "make_range" => {

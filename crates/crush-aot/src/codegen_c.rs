@@ -884,6 +884,65 @@ static inline void _crush_arith_error(const char *msg) {
     exit(1);
 }
 
+/* CRUSH-zorro-26: the type name the VM's errors use (Value::type_name). */
+static inline const char* _value_type_name(Value v) {
+    switch (v.tag) {
+        case TAG_NULL: return "null";
+        case TAG_BOOL: return "bool";
+        case TAG_INT: return "int";
+        case TAG_FLOAT: return "float";
+        case TAG_STRING: return "str";
+        case TAG_ARRAY: return "array";
+        case TAG_OBJECT: return "map";
+        default: return "value";
+    }
+}
+
+static inline void _crush_type_error(const char *what, Value got) {
+    fprintf(stderr, "crush(aotc): type error: expected %s, got %s\n", what, _value_type_name(got));
+    exit(1);
+}
+
+/* CRUSH-zorro-26: the VM's array-index contract, loud (need_array_index +
+   wrap_index mirrored from scheduler.rs): an Int is required, the valid
+   range is -len..len (negatives wrap), anything else is the VM's bounds
+   error. Never a silent null where the VM errors. */
+static inline int _arr_index(Value idx, int64_t len) {
+    if (idx.tag != TAG_INT) {
+        fprintf(stderr, "crush(aotc): array index must be int, got %s\n", _value_type_name(idx));
+        exit(1);
+    }
+    int64_t i = idx.i;
+    int64_t wrapped = (i < 0) ? len + i : i;
+    if (wrapped < 0 || wrapped >= len) {
+        fprintf(stderr, "crush(aotc): array index out of range: %lld (len %lld)\n", (long long)i, (long long)len);
+        exit(1);
+    }
+    return (int)wrapped;
+}
+
+static inline int _str_char_count(const char* s) {
+    int count = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if ((*p & 0xC0) != 0x80) count++;
+    return count;
+}
+
+/* Index into a UTF-8 string by character, no wrapping (the caller went
+   through _arr_index, so idx is already in range). */
+static inline Value _str_char_at_index(const char* s, int idx) {
+    const unsigned char* p = (const unsigned char*)s;
+    int64_t n = -1;
+    for (; *p; p++) {
+        if ((*p & 0xC0) != 0x80 && ++n == idx) break;
+    }
+    size_t w = 1;
+    while (p[w] && (p[w] & 0xC0) == 0x80) w++;
+    char* out = _str_new(w);
+    memcpy(out, p, w);
+    return mk_string(out);
+}
+
 static const char* _conv_chr(int64_t codepoint) {
     static char buffers[16][5];
     static int slot = 0;
@@ -2323,10 +2382,10 @@ fn emit_c_instr(
             out.push_str("                { int __ai = _alloc_array(); _push(__ai >= 0 ? mk_array(__ai) : mk_null()); }\n");
         }
         "arr_get" | "index" => {
-            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(_array_get(__a, __wi)); } else { _push(mk_null()); } } else { _push(mk_null()); } } else if (__arr_v.tag == TAG_STRING && __idx_v.tag == TAG_INT) { _push(_str_char_at(__arr_v.s, __idx_v.i)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _push(mk_null()); } }\n");
+            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_STRING) { int __wi = _arr_index(__idx_v, _str_char_count(__arr_v.s)); _push(_str_char_at_index(__arr_v.s, __wi)); } else if (__arr_v.tag == TAG_OBJECT) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array, map, or string\", __arr_v); } }\n");
         }
         "arr_set" => {
-            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } }\n");
+            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array\", __arr_v); } }\n");
         }
         "arr_len" | "len" => {
             out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int(_utf8_char_len(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
@@ -2401,10 +2460,10 @@ fn emit_c_instr(
                     out.push_str("                { Value __arr = _pop(); Value __v = mk_null(); if (__arr.tag != TAG_ARRAY) _crush_arith_error(\"pop: expected array\"); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } } _push(__v); } // cap_call pop\n");
                 }
                 "arr_get" => {
-                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(_array_get(__a, __wi)); } else { _push(mk_null()); } } else { _push(mk_null()); } } else { _push(mk_null()); } } // cap_call arr_get\n");
+                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_get\n");
                 }
                 "arr_set" => {
-                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } } // cap_call arr_set\n");
+                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_set\n");
                 }
                 "has_key" => {
                     // CRUSH-347: the presence probe for computed keys — loud on a
