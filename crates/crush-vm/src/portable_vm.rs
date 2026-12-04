@@ -2524,7 +2524,8 @@ impl PortableVm {
                     Ok(Some(Value::Int(character as i64)))
                 }
                 "make_range" => crate::make_range::make_range_values(&args).map(Some),
-                "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" => {
+                "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
+                | "map_get" => {
                     crate::receiver_builtins::call_cap(cap, &args).map(Some)
                 }
                 _ => Err(VmError::UnknownCap(cap.to_string())),

@@ -41,6 +41,10 @@ const RECEIVER_CAPABILITIES: &[&str] = &[
     // CRUSH-391's method form `xs.pop()` (cap_call "pop", lowered to the
     // element-only POP op).
     "pop",
+    // CRUSH-347's method forms `m.has_key(k)` / `m.map_get(k, d)` — same
+    // cap_call lowering as the call forms, receiver as the first argument.
+    "has_key",
+    "map_get",
 ];
 
 pub type CompileError = anyhow::Error;
@@ -2283,6 +2287,14 @@ impl Compiler {
                         serde_json::json!({"name": "arr_get", "argc": 2}),
                         meta,
                     ));
+                } else if function == "has_key" || function == "map_get" {
+                    // CRUSH-347: has_key(m, k) / map_get(m, k, default),
+                    // lowered to cap_call. Out of line + #[inline(never)]:
+                    // this chain is recursive and its debug-build frame is
+                    // close to the deep-nesting test's 16 MiB limit — growing
+                    // it overflowed deep-nesting-compile on CI. Keep new
+                    // builtin arms out of the chain body the same way.
+                    self.compile_map_probe(function, args, instrs, meta)?;
                 } else if function == "array.push" {
                     if args.len() != 2 {
                         bail!("array.push() expects exactly 2 arguments");
@@ -3838,6 +3850,37 @@ impl Compiler {
             }
             _ => bail!("unknown GPU intrinsic {name}"),
         }
+        Ok(())
+    }
+
+    /// CRUSH-347: lower `has_key(m, k)` / `map_get(m, k, default)` to
+    /// `cap_call`. `#[inline(never)]` keeps this frame OUT of the recursive
+    /// call-lowering chain: growing that chain's debug frame overflowed the
+    /// `deep-nesting-compile` test's 16 MiB thread on CI. Keep new builtin
+    /// arms out of the chain body the same way when they would grow it.
+    #[inline(never)]
+    fn compile_map_probe(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) -> Result<()> {
+        let argc = match name {
+            "has_key" => 2,
+            _ => 3,
+        };
+        if args.len() != argc {
+            bail!("{name}() expects exactly {argc} arguments");
+        }
+        for arg in args {
+            self.compile_expr(arg, instrs)?;
+        }
+        instrs.push(self.create_instr(
+            "cap_call",
+            serde_json::json!({"name": name, "argc": argc}),
+            meta,
+        ));
         Ok(())
     }
 

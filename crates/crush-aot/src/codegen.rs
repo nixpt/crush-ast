@@ -409,6 +409,25 @@ fn map_index_set(m: &mut OrdMap, k: RuntimeValue, v: RuntimeValue) {
     }
 }
 
+/// CRUSH-347: the presence probe behind `has_key(m, k)`. Loud on a non-string
+/// key, like `map_index`/`map_index_set`.
+fn map_has_key(m: &OrdMap, k: &RuntimeValue) -> bool {
+    match k {
+        RuntimeValue::String(s) => m.get(s).is_some(),
+        _ => { eprintln!("crush(aot): map keys must be strings"); std::process::exit(1) }
+    }
+}
+
+/// CRUSH-347: the tolerant read behind `map_get(m, k, default)` — the value
+/// when `k` is present (even when that value is null), else `default`. Loud
+/// on a non-string key, like `map_index`/`map_index_set`.
+fn map_get_or(m: &OrdMap, k: &RuntimeValue, default: RuntimeValue) -> RuntimeValue {
+    match k {
+        RuntimeValue::String(s) => m.get(s).cloned().unwrap_or(default),
+        _ => { eprintln!("crush(aot): map keys must be strings"); std::process::exit(1) }
+    }
+}
+
 fn arith_overflow() -> ! {
     eprintln!("crush(aot): arithmetic overflow");
     std::process::exit(1);
@@ -1378,6 +1397,19 @@ fn emit_body(
                 }
                 "arr_get" => {
                     out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "has_key" => {
+                    // CRUSH-347: the presence probe for computed keys — loud
+                    // on a non-map receiver, exact on maps.
+                    out.push_str(&format!("{ind}{{ let __key = stack.pop().unwrap_or(RuntimeValue::Null); let __m = stack.pop(); if let Some(RuntimeValue::Object(ref m)) = __m {{ stack.push(RuntimeValue::Bool(map_has_key(&m.borrow(), &__key))); }} else {{ eprintln!(\"crush(aot): has_key: expected a map, got {{:?}}\", __m); std::process::exit(1) }} }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "map_get" => {
+                    // CRUSH-347: map_get(m, k, default) — the value when k is
+                    // present (even when that value is null), else the
+                    // default. Loud on a non-map receiver.
+                    out.push_str(&format!("{ind}{{ let __default = stack.pop().unwrap_or(RuntimeValue::Null); let __key = stack.pop().unwrap_or(RuntimeValue::Null); let __m = stack.pop(); if let Some(RuntimeValue::Object(ref m)) = __m {{ stack.push(map_get_or(&m.borrow(), &__key, __default)); }} else {{ eprintln!(\"crush(aot): map_get: expected a map, got {{:?}}\", __m); std::process::exit(1) }} }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {

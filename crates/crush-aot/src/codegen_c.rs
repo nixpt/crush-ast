@@ -2406,6 +2406,17 @@ fn emit_c_instr(
                 "arr_set" => {
                     out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } } // cap_call arr_set\n");
                 }
+                "has_key" => {
+                    // CRUSH-347: the presence probe for computed keys — loud on a
+                    // non-map receiver or a non-string key, exact on maps.
+                    out.push_str("                { Value __key = _pop(); Value __m = _pop(); if (__m.tag != TAG_OBJECT || __m.obj_idx < 0 || __m.obj_idx >= _object_count) _crush_arith_error(\"has_key: expected a map\"); if (__key.tag != TAG_STRING) _crush_arith_error(\"has_key: map keys must be strings\"); CrushObject* __o = &_objects[__m.obj_idx]; int __found = 0; for (int __i = 0; __i < __o->field_count; __i++) { if (strcmp(__o->fields[__i].key, __key.s) == 0) { __found = 1; break; } } _push(mk_bool(__found)); } // cap_call has_key\n");
+                }
+                "map_get" => {
+                    // CRUSH-347: map_get(m, k, default) — the value when k is present
+                    // (even when that value is null), else the default. Loud on a
+                    // non-map receiver or a non-string key.
+                    out.push_str("                { Value __def = _pop(); Value __key = _pop(); Value __m = _pop(); if (__m.tag != TAG_OBJECT || __m.obj_idx < 0 || __m.obj_idx >= _object_count) _crush_arith_error(\"map_get: expected a map\"); if (__key.tag != TAG_STRING) _crush_arith_error(\"map_get: map keys must be strings\"); CrushObject* __o = &_objects[__m.obj_idx]; Value __r = __def; for (int __i = 0; __i < __o->field_count; __i++) { if (strcmp(__o->fields[__i].key, __key.s) == 0) { __r = __o->fields[__i].val; break; } } _push(__r); } // cap_call map_get\n");
+                }
                 "make_range" => {
                     // Variadic: 0, 1, or 2 args �� args pushed left-to-right, top of stack = last arg
                     out.push_str(&format!("                {{ int64_t __start = 0, __end = 100; if ({argc} >= 2) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; Value __sv = _pop(); __start = (__sv.tag == TAG_INT) ? __sv.i : 0; }} else if ({argc} >= 1) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; }} int __ai = _alloc_array(); if (__ai >= 0) {{ CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve_int(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->idata[__n++] = __i; __a->len = __n; _push(mk_array(__ai)); }} else {{ _push(mk_null()); }} }} // cap_call make_range\n"));
