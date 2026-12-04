@@ -51,6 +51,11 @@ const LOUD: &[(&str, &str, &str)] = &[
         "crush-ast#606",
         "C statement `goto_statement` is not supported yet",
     ),
+    (
+        "switch_fallthrough",
+        "crush-ast#606",
+        "C switch fallthrough is not supported yet",
+    ),
 ];
 
 fn loud_exception(name: &str) -> Option<(&'static str, &'static str)> {
