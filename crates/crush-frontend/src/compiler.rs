@@ -2283,6 +2283,32 @@ impl Compiler {
                         serde_json::json!({"name": "arr_get", "argc": 2}),
                         meta,
                     ));
+                } else if function == "has_key" {
+                    // CRUSH-347: the presence probe for computed keys.
+                    if args.len() != 2 {
+                        bail!("has_key() expects exactly 2 arguments");
+                    }
+                    self.compile_expr(&args[0], instrs)?;
+                    self.compile_expr(&args[1], instrs)?;
+                    instrs.push(self.create_instr(
+                        "cap_call",
+                        serde_json::json!({"name": "has_key", "argc": 2}),
+                        meta,
+                    ));
+                } else if function == "map_get" {
+                    // CRUSH-347: map_get(m, k, default) — present (even null)
+                    // yields the value, absent yields the default.
+                    if args.len() != 3 {
+                        bail!("map_get() expects exactly 3 arguments");
+                    }
+                    self.compile_expr(&args[0], instrs)?;
+                    self.compile_expr(&args[1], instrs)?;
+                    self.compile_expr(&args[2], instrs)?;
+                    instrs.push(self.create_instr(
+                        "cap_call",
+                        serde_json::json!({"name": "map_get", "argc": 3}),
+                        meta,
+                    ));
                 } else if function == "array.push" {
                     if args.len() != 2 {
                         bail!("array.push() expects exactly 2 arguments");

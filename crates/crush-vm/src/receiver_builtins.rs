@@ -185,6 +185,55 @@ pub fn call_cap(cap: &str, args: &[Value]) -> Result<Value, VmError> {
                 }),
             }
         }
+        "has_key" => {
+            // CRUSH-347: the presence probe for computed keys. Loud on a
+            // non-map receiver and on a non-string key, like arr_get's map
+            // arm; the lookup itself is map_ops'.
+            if args.len() != 2 {
+                return Err(VmError::CapArity {
+                    cap: cap.to_string(),
+                    expected: 2,
+                    got: args.len(),
+                });
+            }
+            match &args[0] {
+                Value::Map(map) => {
+                    let key = crate::map_ops::map_key_string(&args[1])?;
+                    Ok(Value::Bool(map.borrow().contains_key(&key)))
+                }
+                _ => Err(VmError::TypeError {
+                    expected: "map",
+                    got: args[0].type_name(),
+                }),
+            }
+        }
+        "map_get" => {
+            // CRUSH-347: `map_get(m, k, default)` — the value when `k` is
+            // present (even when that value is null), else the default.
+            // Presence is what is checked, never the value; the strict read
+            // stays `m[k]` / `arr_get`.
+            if args.len() != 3 {
+                return Err(VmError::CapArity {
+                    cap: cap.to_string(),
+                    expected: 3,
+                    got: args.len(),
+                });
+            }
+            match &args[0] {
+                Value::Map(map) => {
+                    let key = crate::map_ops::map_key_string(&args[1])?;
+                    Ok(crate::map_ops::map_get_or(
+                        &map.borrow(),
+                        &key,
+                        args[2].clone(),
+                    ))
+                }
+                _ => Err(VmError::TypeError {
+                    expected: "map",
+                    got: args[0].type_name(),
+                }),
+            }
+        }
         _ => Err(VmError::UnknownCap(cap.to_string())),
     }
 }
