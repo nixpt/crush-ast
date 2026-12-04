@@ -216,7 +216,7 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             argc: Some(1),
             returns: true,
             privileged: false,
-            summary: "byte length of a string",
+            summary: "character length of a string",
         });
         reg(CapabilitySpec {
             name: "str.contains",

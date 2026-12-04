@@ -1348,6 +1348,14 @@ static bool _value_eq(Value a, Value b) {
     return false;
 }
 
+static int64_t _utf8_char_len(const char* s) {
+    int64_t n = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if ((*p & 0xC0) != 0x80) n++;
+    }
+    return n;
+}
+
 static Value _cmp(Value a, Value b, int op) {
     // op: 0=EQ, 1=NE, 2=LT, 3=LE, 4=GT, 5=GE
     // EQ/NE are deep structural; ordered comparisons stay numeric/string only
@@ -2316,7 +2324,7 @@ fn emit_c_instr(
             out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } }\n");
         }
         "arr_len" | "len" => {
-            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int((int64_t)strlen(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
+            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int(_utf8_char_len(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
         }
         "map_keys" => {
             {
@@ -2405,6 +2413,9 @@ fn emit_c_instr(
                 }
                 "conv.ord" | "str.ord" => {
                     out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"conv.ord: expected string\"); _push(mk_int(_conv_ord(__v.s))); } // cap_call conv.ord\n");
+                }
+                "str.byte_len" => {
+                    out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"str.byte_len: expected string\"); _push(mk_int((int64_t)strlen(__v.s))); } // cap_call str.byte_len\n");
                 }
                 "io.read_line" => {
                     out.push_str(

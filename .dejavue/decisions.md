@@ -1449,3 +1449,18 @@ Rejected alternatives:
 Outcome:
 artifacts.yml and scripts/bump-version.sh create releases with --latest
 
+
+## 2026-12-04T13:12:00-06:00 — [ARCHITECTURAL] [ADOPTED] Strings count Unicode characters everywhere; str.byte_len for UTF-8 bytes (#632 / CRUSH-467 / ruling 3)
+
+Supersedes:
+- `2026-09-04T03:27:05-05:00 — CRUSH-114: len()-on-string is byte length via shared crush_vm::str_len helper` (`decisions.md:613`)
+- `2026-10-30T21:26:43-05:00 — Unicode string semantics are engine-wide: chars for s[i], byte-length for len()` (`decisions.md:1332-1335`)
+
+Reason:
+Ruling 3 and GitHub issue #632 unify every string length and indexing surface on Unicode scalar values (`char` counts/indices): `len(s)` and `str.len(s)` (via shared `crush_vm::str_len::str_len`, plus AOT Rust `s.chars().count()` and AOT C `_utf8_char_len`), `str.substring`, `str.index_of`, `str.pad_left`/`str.pad_right`, `s[i]`, `s[a:b]`, and `str.char_at` all agree on character units so mixing `len(s)` / `str.index_of` with slicing never panics or cuts mid-codepoint on non-ASCII strings. Explicit UTF-8 byte length is available via `str.byte_len(s)` (stdlib `HostCap`; moving `str.byte_len` + adding `str.bytes` into VM built-in `caps.rs` remains tracked in CRUSH-486).
+
+Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/crush-lang-sdk/src/stdlib.rs, crates/crush-lang-sdk/src/caps.rs, crates/crush-aot/src/codegen.rs, crates/crush-aot/src/codegen_c.rs
+
+Author type: agent
+
+

@@ -1529,8 +1529,8 @@ fn execute_one(
                     let len = arr_rc.borrow().len();
                     push!(Value::Int(len as i64));
                 }
-                // CRUSH-114: len() accepts strings (byte length, shared with
-                // str.len and every other backend via crate::str_len).
+                // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
+                // length, shared with str.len and every other backend via crate::str_len).
                 Value::Str(s) => {
                     push!(Value::Int(crate::str_len::str_len(&s)));
                 }

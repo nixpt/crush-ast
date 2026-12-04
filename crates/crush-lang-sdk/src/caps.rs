@@ -31,10 +31,10 @@ pub fn concat(args: &[Value]) -> String {
     print(args)
 }
 
-/// Compute the byte length of a value's text representation, matching
-/// `str.len`.
+/// Compute the character length of a value's text representation, matching
+/// `str.len` (#632 / CRUSH-467).
 pub fn len(value: &Value) -> Result<i64, CapabilityError> {
-    Ok(value_as_text(value).len() as i64)
+    Ok(value_as_text(value).chars().count() as i64)
 }
 
 /// Render a single CVM1 value as text, matching the VM's `Value::as_text`.

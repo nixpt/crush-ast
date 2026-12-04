@@ -1531,8 +1531,8 @@ impl PortableVm {
                     Value::Array(arr_rc) => {
                         self.push(Value::Int(arr_rc.borrow().len() as i64));
                     }
-                    // CRUSH-114: len() accepts strings (byte length, shared
-                    // with str.len and every other backend via crate::str_len).
+                    // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
+                    // length, shared with str.len and every other backend via crate::str_len).
                     Value::Str(s) => {
                         self.push(Value::Int(crate::str_len::str_len(&s)));
                     }
@@ -3079,8 +3079,8 @@ mod tests {
 
     #[test]
     fn test_portable_arr_len_string() {
-        // CRUSH-114 parity: len() accepts strings (byte length, shared via
-        // crate::str_len) — mirrors arr_len_accepts_strings in src/tests.
+        // CRUSH-114 / #632 parity: len() accepts strings (character length,
+        // shared via crate::str_len) — mirrors arr_len_accepts_strings.
         let program = assemble("PUSH_STR \"abc\"\nARR_LEN\nHALT", None, Some("test")).unwrap();
         let mut vm = PortableVm::new(program);
         let result = vm.run().unwrap();
@@ -3088,7 +3088,7 @@ mod tests {
         let program = assemble("PUSH_STR \"héllo\"\nARR_LEN\nHALT", None, Some("test")).unwrap();
         let mut vm = PortableVm::new(program);
         let result = vm.run().unwrap();
-        assert_eq!(result.stack, vec![Value::Int(6)]);
+        assert_eq!(result.stack, vec![Value::Int(5)]);
     }
 
     // ── parity tests (mirror canonical src/tests.rs for these opcodes) ─────
