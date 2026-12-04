@@ -22,6 +22,10 @@ pub struct HostCapsBuilder {
     time: bool,
     bus: bool,
     task: bool,
+    #[cfg(feature = "term")]
+    term: bool,
+    #[cfg(feature = "term")]
+    term_input: Option<crate::term::TermInput>,
     akg: bool,
     process: bool,
     crypto: bool,
@@ -156,6 +160,28 @@ impl HostCapsBuilder {
     /// Enable task-management capabilities (`task.start`, `task.stop`, `task.list`).
     pub fn task(mut self, enable: bool) -> Self {
         self.task = enable;
+        self
+    }
+
+    /// Enable terminal capabilities (`term.read_key`, `term.raw`,
+    /// `term.size`) for games and TUIs (#636), granted by `--term`. Key
+    /// names are browser-style, matching crush-gui's `ui.*` key events. The
+    /// host, not the caps, owns the restore guarantee: wrap the run in a
+    /// [`crate::term::TermGuard`] so raw mode ends and the cursor shows on
+    /// normal exit, error and panic.
+    #[cfg(feature = "term")]
+    pub fn term(mut self, enable: bool) -> Self {
+        self.term = enable;
+        self
+    }
+
+    /// Queue scripted key bytes [`term.read_key`](Self::term) consumes
+    /// before stdin — how tests and keyboard-owning hosts feed keys. With
+    /// this unset, `term.read_key` reads process stdin (crossterm on a
+    /// terminal, byte decoding on a pipe).
+    #[cfg(feature = "term")]
+    pub fn term_input(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.term_input = Some(std::sync::Arc::new(std::sync::Mutex::new(bytes.into())));
         self
     }
 
@@ -344,6 +370,10 @@ impl HostCapsBuilder {
         }
         if self.task {
             crate::task::register(&mut caps);
+        }
+        #[cfg(feature = "term")]
+        if self.term {
+            crate::term::register(&mut caps, self.term_input.clone());
         }
         if self.akg {
             crate::akg::register(&mut caps);

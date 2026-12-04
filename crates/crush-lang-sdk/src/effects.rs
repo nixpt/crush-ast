@@ -52,6 +52,9 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // --akg (in-process store)
         "akg.write" => &["akg/write"],
         "akg.read" | "akg.search" => &["akg/read"],
+        // --term (issue #636)
+        "term.read_key" => &["term/input"],
+        "term.raw" | "term.size" => &["term/output"],
         // --crypto
         "crypto.sha256" => &[],
         "crypto.random" => &["crypto/random"],
@@ -140,6 +143,8 @@ pub fn catalog() -> Vec<CapInfo> {
     ]);
     #[cfg(feature = "gpu")]
     grants.push(("--gpu", new().gpu(true)));
+    #[cfg(feature = "term")]
+    grants.push(("--term", new().term(true)));
     #[cfg(feature = "graphics")]
     grants.push(("--graphics", new().graphics(true)));
     #[cfg(feature = "net")]
@@ -170,6 +175,7 @@ pub fn catalog() -> Vec<CapInfo> {
     for spec in crush_vm::capabilities().values() {
         let effects: &[&str] = match spec.name {
             "io.print" => &["stdout/write"],
+            "io.flush" => &["stdout/write"],
             "io.read" | "io.read_line" => &["stdin/read"],
             _ => &[],
         };

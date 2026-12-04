@@ -2266,7 +2266,6 @@ fn execute_one(
 
 // ---- helper functions (inlined from vm.rs for independence) ----
 
-
 pub(crate) fn need_array(v: Value) -> Result<std::rc::Rc<std::cell::RefCell<Vec<Value>>>, VmError> {
     match v {
         Value::Array(a) => Ok(a),
@@ -2539,6 +2538,9 @@ fn dispatch_cap(
                 crate::block_capture::emit(captures, out_parts, text);
                 Ok(None)
             }
+            // Issue #636: a barrier — the streaming runner flushes per part,
+            // so everything emitted before this call is already out.
+            "io.flush" => Ok(None),
             "py.print_sep_end" => {
                 crate::vm::reject_func_print(&args)?;
                 let line = crate::io_print::format_py_print_sep_end(&args);
@@ -2694,12 +2696,10 @@ fn dispatch_cap(
                 got: args.len(),
             });
         }
-        return match handler
-            .call_with_deadline(
-                args,
-                crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
-            )
-        {
+        return match handler.call_with_deadline(
+            args,
+            crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
+        ) {
             // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
             // leaves Null: the compiler only knows the built-ins' arity, so it pops
             // the result of every host call, and `let x = fs.write(..)` stores one

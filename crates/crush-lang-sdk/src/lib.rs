@@ -62,6 +62,8 @@ pub mod runtime;
 pub mod sbl;
 pub mod stdlib;
 pub mod task;
+#[cfg(feature = "term")]
+pub mod term;
 mod text_tools;
 pub mod theme;
 #[cfg(any(feature = "db", feature = "stdlib"))]

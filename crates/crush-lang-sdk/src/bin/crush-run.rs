@@ -164,6 +164,12 @@ struct RunArgs {
     #[arg(long, value_name = "N", default_value = "1048576")]
     net_max_response_bytes: usize,
 
+    /// Enable terminal capabilities (term.read_key, term.raw, term.size) for
+    /// games and TUIs (#636). The terminal is always restored on exit, error
+    /// and panic; while raw mode is on Ctrl-C arrives as the key "ctrl+c".
+    #[arg(long)]
+    term: bool,
+
     /// Enable raw TCP client sockets (tcp.connect/send/recv/close/ping/tls_wrap). Separate from
     /// --net (HTTP only); does not allow tcp.listen/accept.
     #[arg(long)]
@@ -525,6 +531,9 @@ fn list_caps() {
     println!("  io.print      write args to stdout");
     println!("  io.read       read one line from stdin (EOF → empty string)");
     println!("  io.read_line  read one line from stdin (EOF → null; a blank line is \"\")");
+    println!(
+        "  io.flush      push everything written so far to the real output (streaming hosts flush per part; the AOT flushes stdout)"
+    );
     println!("  str.concat    concatenate args → string");
     println!("  str.len       byte length of a string");
     println!("  str.ord/chr   character ↔ codepoint (the str.* names for conv.ord/conv.chr)");
@@ -532,7 +541,7 @@ fn list_caps() {
         "  push/pop      array push (returns the array) / pop (returns the element; a.pop() method form)"
     );
     println!();
-    println!("Host capabilities (enable with --fs / --env / --time):");
+    println!("Host capabilities (enable with --fs / --env / --time / --term):");
     println!("  fs.read PATH           read file contents");
     println!("  fs.write PATH DATA     write file contents");
     println!("  fs.append PATH DATA    append to a file, creating it if it is missing");
@@ -594,6 +603,17 @@ fn list_caps() {
     println!("Cryptography capabilities (enable with --crypto):");
     println!("  crypto.sha256 DATA          return hex SHA-256 digest");
     println!("  crypto.random N             return N random bytes as base64 (max 4096)");
+    println!("Terminal capabilities (enable with --term):");
+    println!("  term.read_key MS       one key without Enter, as a browser-style name");
+    println!(
+        "                         (\"Enter\", \"ArrowUp\", \"ctrl+c\", …), null on timeout/EOF;"
+    );
+    println!(
+        "                         MS 0 polls, negative blocks; a resize arrives as \"resize\""
+    );
+    println!("  term.raw BOOL          raw / no-echo mode; the host restores the terminal");
+    println!("                         on normal exit, error and panic");
+    println!("  term.size              {{cols, rows}} (80x24 when there is no terminal to ask)");
     println!("Graphics capabilities (enable with --graphics):");
     println!("  graphics.canvas W H         create canvas, return handle");
     println!("  graphics.rect HANDLE X Y W H FILL");
@@ -799,6 +819,15 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
         );
     }
 
+    #[cfg(feature = "term")]
+    {
+        builder = builder.term(args.term);
+    }
+    #[cfg(not(feature = "term"))]
+    if args.term {
+        eprintln!("warning: --term requires the 'term' feature (not enabled in this build)");
+    }
+
     #[cfg(feature = "db")]
     if let Some(ref db_path) = args.db {
         builder = builder.db(db_path.to_string_lossy());
@@ -879,6 +908,13 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
             return Err(NotGranted::new(&args.path, &missing).into());
         }
     }
+
+    // #636: with --term the host owns the terminal state, not the program:
+    // dropping the guard restores raw mode off (and the cursor visible when
+    // raw mode ran) on normal exit, error and panic, even when the program
+    // leaves raw mode on. While raw mode is on, Ctrl-C is the key "ctrl+c".
+    #[cfg(feature = "term")]
+    let _term_guard = args.term.then(crush_lang_sdk::term::TermGuard::install);
 
     // Output goes to stdout as the program prints it, so a long-running script
     // shows progress and nothing printed before an error is lost.

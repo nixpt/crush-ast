@@ -2382,6 +2382,10 @@ impl PortableVm {
                     self.emit_part(text);
                     Ok(None)
                 }
+                // Issue #636: a barrier — everything emitted before this is
+                // already handed to the host; the streaming runners flush
+                // per part, so there is nothing left to push here.
+                "io.flush" => Ok(None),
                 "py.print_sep_end" => {
                     crate::vm::reject_func_print(&args)?;
                     let line = crate::io_print::format_py_print_sep_end(&args);
@@ -2869,7 +2873,6 @@ fn wrap_index(idx: i64, len: usize) -> Result<usize, VmError> {
         Ok(u)
     }
 }
-
 
 fn to_f64_p(v: &Value) -> f64 {
     match v {

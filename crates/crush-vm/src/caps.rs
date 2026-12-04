@@ -195,6 +195,14 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             privileged: false,
             summary: "read one line from stdin, trimmed of trailing newline; null on EOF (a blank line is \"\")",
         });
+        reg(CapabilitySpec {
+            name: "io.flush",
+            argc: Some(0),
+            returns: false,
+            privileged: false,
+            summary: "ask the host to push everything written so far to the real output (streaming hosts flush per part; the AOT flushes stdout)",
+        });
+
         // String
         reg(CapabilitySpec {
             name: "str.concat",
