@@ -549,7 +549,8 @@ fn raw_on() -> Result<(), String> {
     if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
         return Ok(()); // reported as a TTY but not one we can read: leave it
     }
-    let previous = SAVED_TERMIOS.swap(Box::into_raw(Box::new(orig)), Ordering::SeqCst);
+    let new_ptr = Box::into_raw(Box::new(orig));
+    let previous = SAVED_TERMIOS.swap(new_ptr, Ordering::SeqCst);
     let mut raw = orig;
     // SAFETY: libc calls on a copy of the termios just read; TCSANOW keeps
     // typed-ahead input, which the shared stdin queue may still be holding.
@@ -557,7 +558,13 @@ fn raw_on() -> Result<(), String> {
         libc::cfmakeraw(&mut raw);
         if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
             let err = std::io::Error::last_os_error();
-            SAVED_TERMIOS.store(previous, Ordering::SeqCst);
+            // Only reclaim `new_ptr` if `restore_on_signal` did not consume it.
+            if SAVED_TERMIOS
+                .compare_exchange(new_ptr, previous, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                drop(Box::from_raw(new_ptr));
+            }
             return Err(format!("term.raw: {err}"));
         }
     }

@@ -22,11 +22,19 @@ fn slice_colon(t: &Token) -> bool {
     matches!(t, Token::Colon(_) | Token::DoubleColon(_))
 }
 
+/// Maximum recursive nesting depth for blocks and expressions, preventing
+/// host stack overflow on adversarially nested input (`parse_primary` carries
+/// large `Expression` variants on the stack in debug builds, so 64 fits safely
+/// inside a 2 MiB thread stack while staying well above real-world nesting).
+const MAX_PARSE_DEPTH: usize = 64;
+
 /// Parser for Crush language with error recovery
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     errors: Vec<ParseError>,
+    /// Current recursive nesting depth (expressions + blocks).
+    depth: usize,
     /// Declared structs (name → field names), pre-scanned so `Name { ... }` is
     /// a struct literal only for a declared struct — never for `if x { ... }`.
     structs: HashMap<String, Vec<String>>,
@@ -51,10 +59,25 @@ impl Parser {
             tokens,
             pos: 0,
             errors: Vec::new(),
+            depth: 0,
             structs: known_structs,
             module_mode: false,
             toplevel: Vec::new(),
         }
+    }
+
+    fn enter_depth(&mut self) -> Result<(), ()> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            let (line, col) = self.get_location(self.peek());
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: format!("maximum nesting depth ({MAX_PARSE_DEPTH}) exceeded"),
+            });
+            return Err(());
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     /// `struct Name { a: T, b: U }` anywhere in the token stream → `Name → [a, b]`.
@@ -1119,6 +1142,7 @@ impl Parser {
 
     /// Parse a block of statements with error recovery
     fn parse_block(&mut self) -> Result<Vec<Statement>, ()> {
+        self.enter_depth()?;
         let mut statements = Vec::new();
 
         while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
@@ -1139,6 +1163,7 @@ impl Parser {
             self.skip_newlines();
         }
 
+        self.depth -= 1;
         Ok(statements)
     }
 
@@ -1944,7 +1969,10 @@ impl Parser {
 
     /// Parse expression (Pratt parser)
     fn parse_expression(&mut self) -> Result<Expression, ()> {
-        self.parse_expression_with_precedence(0)
+        self.enter_depth()?;
+        let res = self.parse_expression_with_precedence(0);
+        self.depth -= 1;
+        res
     }
 
     /// Parse expression with given minimum precedence
@@ -4627,5 +4655,17 @@ fn heavy() {
         assert!(Parser::parse("print(1 >= 2)").is_ok());
         assert!(Parser::parse("print(1 << 2)").is_ok());
         assert!(Parser::parse("print(1 >> 2)").is_ok());
+    }
+
+    #[test]
+    fn test_deeply_nested_expressions_return_parse_error_instead_of_stack_overflow() {
+        let depth = MAX_PARSE_DEPTH + 32;
+        let source = format!("let x = {}1{}", "(".repeat(depth), ")".repeat(depth));
+        let errs = Parser::parse(&source).expect_err("deeply nested expression must fail");
+        assert!(
+            errs.iter()
+                .any(|e| format!("{e:?}").contains("maximum nesting depth")),
+            "expected depth error, got: {errs:?}"
+        );
     }
 }

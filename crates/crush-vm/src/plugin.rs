@@ -101,8 +101,10 @@ fn ffi_to_value(ffi: FfiValue) -> Result<Value, String> {
         FfiType::Float => Value::Float(unsafe { ffi.data.float }),
         FfiType::String | FfiType::Error => {
             let ffi_str = unsafe { ffi.data.string };
-            if ffi_str.ptr.is_null() {
+            if ffi_str.ptr.is_null() || ffi_str.len == 0 {
                 Value::Str("".to_string())
+            } else if ffi_str.len > isize::MAX as usize {
+                return Err("FFI string result length exceeds isize::MAX".to_string());
             } else {
                 let slice =
                     unsafe { std::slice::from_raw_parts(ffi_str.ptr as *const u8, ffi_str.len) };

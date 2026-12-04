@@ -311,7 +311,15 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
         // OP_MAKE_LIST (1)
         // ════════════════════════════════════════════════════════════════════
         OP_MAKE_LIST => {
+            if arg < 0 {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let count = arg as usize;
+            if count > ctx.stack_top {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 items.push(ctx.pop().unwrap_or(JitValue::null()));
@@ -332,7 +340,15 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
         // OP_MAKE_MAP (2)
         // ════════════════════════════════════════════════════════════════════
         OP_MAKE_MAP => {
+            if arg < 0 {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let count = arg as usize;
+            if count.saturating_mul(2) > ctx.stack_top {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let arena = match arena_mut(ctx.arena) {
                 Some(a) => a,
                 None => {
