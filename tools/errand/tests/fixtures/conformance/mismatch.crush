@@ -1,0 +1,4 @@
+// expect: wanted
+fn main() {
+  print("got")
+}

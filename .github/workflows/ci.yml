@@ -397,6 +397,33 @@ jobs:
       - name: errand ci
         run: crush-run run --fs --process tools/errand/src/errand.crush -- ci
 
+  # ── Conformance corpus on a runner built from the PR (errand, P2) ─────────
+  # The harness is the pinned release (setup-crush, same pin as `hygiene`);
+  # the runner under test is crush-run built from this tree. The task is
+  # ci:false in errands.caison (it needs a runner), so it is invoked
+  # explicitly. Replaces `cargo run -p xtask --bin conformance`, which stays
+  # until P3.
+  conformance:
+    name: Conformance (errand)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: nixpt/buckets
+          path: buckets
+      - run: mv buckets ..
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p crush-lang-sdk --bin crush-run
+      - uses: nixpt/setup-crush@v1
+        with:
+          version: "0.13.0"
+          sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
+      - name: errand conformance
+        run: crush-run run --fs --process tools/errand/src/errand.crush -- run conformance -- --runner target/debug/crush-run
+
   # ── All language SDK tests ────────────────────────────────────────────────
   test-languages:
     name: Test (walkers)

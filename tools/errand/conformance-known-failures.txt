@@ -1,0 +1,17 @@
+# Known conformance failures (CRUSH-614, umbrella issue #667).
+#
+# One file per line: `path | #issue | signature | reason`; `#` starts a
+# comment. These files fail on main today, under both the Rust runner (xtask
+# conformance) and the Crush runner (errand run conformance). A listed file
+# is excused only for the failure recorded here: the signature must appear in
+# the failure text (the error text, or the expected-vs-actual report), and a
+# different failure is a FAIL. A listed file that passes (or has vanished from
+# the corpus, or lost its annotations) is a REGRESSION until its line is
+# removed. Do not add a file to hide a new failure; fix the program or its
+# annotation, or file an issue first.
+examples/crush/fibonacci.crush | #667 | instruction quota exceeded (1000) | needs 1948 steps, default budget is 1000 (add `// budget: 2000`)
+crates/tree-sitter-crush/test_lambda.crush | #667 | expects 2 arguments, found 1 | stale expect-error: now `[compile] Function 'mul' expects 2 arguments, found 1`
+crates/tree-sitter-crush/test_lambda_types.crush | #667 | but program succeeded | stale expect-error: the program now succeeds
+crates/tree-sitter-crush/test_match.crush | #667 | but program succeeded | stale expect-error: the program now succeeds
+crates/tree-sitter-crush/test_struct.crush | #667 | got: [compile] Parse errors: Unexpected token at line 3, column 19 | expect-error text drifted: `[compile]` tag and line 3, not `[runtime]` line 2
+crates/tree-sitter-crush/test_struct_types.crush | #667 | got: [compile] Parse errors: Expected `}` but found newline at line 2, column 15 | expect-error text drifted: `[compile]` tag and line 2, not `[runtime]` line 1

@@ -1,0 +1,5 @@
+// caps: fs, net
+// expect-error: unknown `// caps:` entry 'net'
+fn main() {
+  print("unreachable")
+}

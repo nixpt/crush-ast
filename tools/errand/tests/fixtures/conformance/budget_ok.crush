@@ -1,0 +1,9 @@
+// expect: 1000
+// budget: 100000
+fn main() {
+  let i = 0
+  while i < 1000 {
+    i = i + 1
+  }
+  print(i)
+}

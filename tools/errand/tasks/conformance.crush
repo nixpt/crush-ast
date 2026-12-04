@@ -1,0 +1,524 @@
+// conformance.crush — the conformance corpus gate, a port of
+// xtask/src/conformance.rs (P2 of the errand design, 2026-12-04).
+//
+// Every `.crush` file in the corpus carries annotation comments; each file
+// with an expectation is run through a *runner under test* and the
+// observable behaviour is asserted:
+//
+//   // expect: <line>         one expected stdout line (repeatable)
+//   // expect-error: <text>   the run must fail, its error text containing <text>
+//   // expect-exit: <N>       parsed, never asserted (parity with xtask)
+//   // xfail: <reason>        expected failure; an unexpected pass is a REGRESSION
+//   // caps: a, b             host caps to grant: stdlib (no-op), fs, time
+//   // budget: <N>            --max-steps for this file (default 1000)
+//
+// The harness (the crush-run that runs this task) and the runner under test
+// (`--runner`, default `crush-run` from PATH) are different binaries: the
+// harness is the pinned release, the runner is the one built from the code
+// under review. Per file this runs
+//
+//   <runner> run --max-steps <budget> --max-output 1048576
+//            [--fs --fs-root <root>] [--time] <file>
+//
+// Output = the runner's stdout; error text = its stderr; failure = a
+// non-zero exit (the compile and the runtime errors both end up there).
+//
+// Known failures: files that fail on main today are listed, one per line, in
+// conformance-known-failures.txt (`path | #issue | signature | reason`). A
+// listed file is excused only for the recorded failure: the signature must
+// appear in the failure text, else it is a FAIL. If it passes it is a
+// REGRESSION like an unexpected xpass, and a failure that is not listed
+// fails the task.
+//
+// Usage (grants: fs, process):
+//   conformance.crush [--runner <bin>] [--root <dir>] [--corpus <dir>]...
+//                     [--known-failures <file>] [--verbose] [files...]
+//
+// Output: summary counts and failures on stdout, one NDJSON diagnostic per
+// failure on stderr (diag.crush). Exit 1 on any FAIL or REGRESSION.
+
+import diag
+
+// ---- annotation parsing (conformance.rs parse_annotations & co.) ----
+
+pub fn trim_start(s) {
+  let i = 0
+  let n = collections.len(s)
+  while i < n {
+    let c = str.substring(s, i, i + 1)
+    if c == " " || c == "\t" || c == "\r" || c == "\n" {
+      i = i + 1
+    } else {
+      break
+    }
+  }
+  return str.substring(s, i, n)
+}
+
+// Rust `str::lines`: split on \n, dropping a trailing \r and the empty tail.
+pub fn source_lines(source) {
+  let out = []
+  let raw = str.split(source, "\n")
+  let n = collections.len(raw)
+  let idx = 0
+  for line in raw {
+    idx = idx + 1
+    if idx == n && line == "" {
+      break
+    }
+    if str.ends_with(line, "\r") {
+      out.push(str.substring(line, 0, collections.len(line) - 1))
+    } else {
+      out.push(line)
+    }
+  }
+  return out
+}
+
+// The text after `prefix` when the (start-trimmed) line begins with it.
+fn after(line, prefix) {
+  let t = trim_start(line)
+  if str.starts_with(t, prefix) {
+    return {"hit": true, "rest": str.substring(t, collections.len(prefix), collections.len(t))}
+  }
+  return {"hit": false, "rest": ""}
+}
+
+// Rust `u32::from_str`: an optional `+`, then digits, within u32.
+pub fn parse_u32(text) {
+  // regex.test answers 1/0 here, not a bool: branch on truthiness
+  let shaped = regex.test("^\\+?[0-9]+$", text)
+  if shaped {
+    // digits only
+  } else {
+    return -1
+  }
+  let digits = text
+  if str.starts_with(digits, "+") {
+    digits = str.substring(digits, 1, collections.len(digits))
+  }
+  if collections.len(digits) > 10 {
+    return -1
+  }
+  let n = conv.parse_int(digits, 10)
+  if n > 4294967295 {
+    return -1
+  }
+  return n
+}
+
+// expect / expect_error / expect_exit / xfail: the last occurrence wins for
+// the scalars, as in xtask. `caps` and `budget` are the *first* occurrence
+// (xtask uses find_map there); a first `// budget:` that does not parse
+// leaves the default.
+pub fn parse_annotations(source) {
+  let ann = {"expect": [], "has_error": false, "expect_error": "", "has_exit": false, "xfail": "", "has_xfail": false, "has_caps": false, "caps": "", "budget": 1000, "budget_seen": false}
+  for line in source_lines(source) {
+    let e = after(line, "// expect: ")
+    let er = after(line, "// expect-error: ")
+    let ex = after(line, "// expect-exit: ")
+    let xf = after(line, "// xfail: ")
+    let cp = after(line, "// caps: ")
+    let bd = after(line, "// budget: ")
+    if e["hit"] {
+      ann["expect"].push(e["rest"])
+    } else if er["hit"] {
+      ann["has_error"] = true
+      ann["expect_error"] = er["rest"]
+    } else if ex["hit"] {
+      ann["has_exit"] = true
+    } else if xf["hit"] {
+      ann["has_xfail"] = true
+      ann["xfail"] = xf["rest"]
+    }
+    if cp["hit"] && ann["has_caps"] == false {
+      ann["has_caps"] = true
+      ann["caps"] = cp["rest"]
+    }
+    if bd["hit"] && ann["budget_seen"] == false {
+      ann["budget_seen"] = true
+      let n = parse_u32(str.trim(bd["rest"]))
+      if n >= 0 {
+        ann["budget"] = n
+      }
+    }
+  }
+  return ann
+}
+
+// The runner flags a `// caps:` annotation asks for. Returns
+// {"error": "", "flags": [...]}; the stdlib is always on, so `stdlib` is a
+// no-op and any other unknown entry is an error, as in xtask.
+pub fn caps_flags(caps_text, root) {
+  let flags = []
+  for part in str.split(caps_text, ",") {
+    let cap = str.trim(part)
+    if cap == "" || cap == "stdlib" {
+      // nothing to grant
+    } else if cap == "fs" {
+      flags.push("--fs")
+      flags.push("--fs-root")
+      flags.push(root)
+    } else if cap == "time" {
+      flags.push("--time")
+    } else {
+      return {"error": "unknown `// caps:` entry '" + cap + "'", "flags": []}
+    }
+  }
+  return {"error": "", "flags": flags}
+}
+
+// ---- running one file ----
+
+// Run `path` through the runner under test; {"ok", "output", "error"}.
+pub fn run_crush(runner, root, path, ann) {
+  let caps = caps_flags(ann["caps"], root)
+  if caps["error"] != "" {
+    return {"ok": false, "output": "", "error": caps["error"], "crashed": false}
+  }
+  let argv = ["run", "--max-steps", conv.to_str(ann["budget"]), "--max-output", "1048576"]
+  for f in caps["flags"] {
+    argv.push(f)
+  }
+  argv.push(path)
+  let r = process.exec(runner, argv)
+  if r["exit_code"] == 0 {
+    return {"ok": true, "output": r["stdout"], "error": "", "crashed": false}
+  }
+  // crush-run always prints a diagnostic when a program fails, so a failure
+  // with no output at all means the runner itself is broken (crash, signal,
+  // `false`): that must not satisfy an xfail or an expect-error.
+  let crashed = r["stdout"] == "" && r["stderr"] == ""
+  return {"ok": false, "output": r["stdout"], "error": r["stderr"], "crashed": crashed, "code": r["exit_code"]}
+}
+
+pub fn expected_output(expect) {
+  if collections.len(expect) == 0 {
+    return ""
+  }
+  return str.join(expect, "\n") + "\n"
+}
+
+fn text_prefix(text, prefix) {
+  if text == "" {
+    return "(empty)"
+  }
+  let out = []
+  for line in source_lines(text) {
+    out.push(prefix + line)
+  }
+  return str.join(out, "\n")
+}
+
+// Evaluate one corpus file: {"kind", "reason", "output"} where kind is one
+// of skip, pass, pass_error, xpass, fail, regression. `fail` is the raw
+// xtask FAIL; known-failure bookkeeping happens in the caller.
+pub fn evaluate(runner, root, path, source) {
+  let ann = parse_annotations(source)
+  if collections.len(ann["expect"]) == 0 && ann["has_error"] == false && ann["has_exit"] == false {
+    return {"kind": "skip", "reason": "", "output": ""}
+  }
+  let res = run_crush(runner, root, path, ann)
+  if res["crashed"] {
+    return {"kind": "harness", "reason": "the runner exited " + conv.to_str(res["code"]) + " with no output at all: it crashed or is not a crush-run", "output": ""}
+  }
+  if ann["has_xfail"] {
+    if res["ok"] {
+      return {"kind": "regression", "reason": "xfail program unexpectedly passed: " + ann["xfail"], "output": res["output"]}
+    }
+    return {"kind": "xpass", "reason": "xfail: " + ann["xfail"], "output": ""}
+  }
+  if ann["has_error"] {
+    let want = ann["expect_error"]
+    if res["ok"] {
+      return {"kind": "fail", "reason": "expected error containing '" + want + "', but program succeeded:\n" + res["output"], "output": ""}
+    }
+    if str.contains(res["error"], want) {
+      return {"kind": "pass_error", "reason": "", "output": ""}
+    }
+    return {"kind": "fail", "reason": "error did not match expected substring.\n  expected: " + want + "\n  got: " + res["error"], "output": ""}
+  }
+  if res["ok"] == false {
+    return {"kind": "fail", "reason": "program failed unexpectedly: " + res["error"], "output": ""}
+  }
+  let want_out = expected_output(ann["expect"])
+  if res["output"] == want_out {
+    return {"kind": "pass", "reason": "", "output": ""}
+  }
+  return {"kind": "fail", "reason": "output mismatch.\n  expected:\n" + text_prefix(want_out, "    ") + "\n  actual:\n" + text_prefix(res["output"], "    "), "output": ""}
+}
+
+// ---- known failures ----
+
+// `path | #issue | signature | reason` lines; `#` at the start of a line is a
+// comment. The signature is a substring the failure text must contain.
+// Returns {"paths", "issues", "sigs", "reasons", "bad"} (maps keyed by path;
+// `bad` lists malformed lines).
+pub fn parse_known(text) {
+  let paths = []
+  let issues = {}
+  let sigs = {}
+  let reasons = {}
+  let bad = []
+  for raw in source_lines(text) {
+    let line = str.trim(raw)
+    if collections.len(line) > 0 && str.starts_with(line, "#") == false {
+      let parts = str.split(line, "|")
+      if collections.len(parts) < 4 || str.trim(parts[2]) == "" {
+        bad.push(line)
+      } else {
+        let p = str.trim(parts[0])
+        paths.push(p)
+        issues[p] = str.trim(parts[1])
+        sigs[p] = str.trim(parts[2])
+        let rest = []
+        let k = 3
+        while k < collections.len(parts) {
+          rest.push(parts[k])
+          k = k + 1
+        }
+        reasons[p] = str.trim(str.join(rest, "|"))
+      }
+    }
+  }
+  return {"paths": paths, "issues": issues, "sigs": sigs, "reasons": reasons, "bad": bad}
+}
+
+// ---- corpus discovery ----
+
+fn join_root(root, rel) {
+  if root == "." {
+    return rel
+  }
+  return root + "/" + rel
+}
+
+pub fn discover(root, dirs) {
+  let paths = []
+  for dir in dirs {
+    let full = join_root(root, dir)
+    if fs.is_dir(full) == 0 {
+      io.eprint("warning: corpus directory not found: " + full)
+    } else {
+      for name in fs.list(full) {
+        if str.ends_with(name, ".crush") {
+          paths.push(full + "/" + name)
+        }
+      }
+    }
+  }
+  return text.sort(paths)
+}
+
+// ---- main ----
+
+fn usage() {
+  return "usage: conformance.crush [--runner <bin>] [--root <dir>] [--corpus <dir>]... [--known-failures <file>] [--verbose] [files...]"
+}
+
+fn count_line(label, n) {
+  if n > 0 {
+    print("  " + label + ": " + conv.to_str(n))
+  }
+}
+
+fn main() {
+  let args = sys.args()
+  let runner = "crush-run"
+  let root = "."
+  let corpus = []
+  let known_path = ""
+  let verbose = false
+  let selected = []
+  let i = 0
+  while i < collections.len(args) {
+    let a = args[i]
+    if a == "--runner" || a == "--root" || a == "--corpus" || a == "--known-failures" {
+      if i + 1 >= collections.len(args) {
+        io.eprint(a + " needs a value")
+        io.eprint(usage())
+        sys.exit(2)
+      }
+      let v = args[i + 1]
+      i = i + 1
+      if a == "--runner" {
+        runner = v
+      } else if a == "--root" {
+        root = v
+      } else if a == "--corpus" {
+        corpus.push(v)
+      } else {
+        known_path = v
+      }
+    } else if a == "--verbose" || a == "-v" {
+      verbose = true
+    } else if a == "--" {
+      // separator forwarded by the errand launcher
+    } else if str.starts_with(a, "-") {
+      io.eprint("unknown option: " + a)
+      io.eprint(usage())
+      sys.exit(2)
+    } else {
+      selected.push(join_root(root, a))
+    }
+    i = i + 1
+  }
+
+  // a runner that cannot even start is a harness error, not 60 failures
+  let probe = process.exec(runner, ["--version"])
+  if probe["exit_code"] == -1 {
+    diag.emit_diag(diag.code_errand(), "error", "", "", "", "cannot start the runner under test '" + runner + "': " + str.trim(probe["stderr"]), "pass --runner <path to a crush-run built from this tree>")
+    sys.exit(2)
+  }
+
+  let known = {"paths": [], "issues": {}, "sigs": {}, "reasons": {}, "bad": []}
+  if known_path != "" {
+    let known_full = join_root(root, known_path)
+    // host-cap errors are fatal even inside try, so ask first
+    if fs.exists(known_full) == 0 {
+      diag.emit_diag(diag.code_io(), "error", known_path, "", "", "the known-failures file does not exist", "the file is tracked; restore it or drop --known-failures")
+      sys.exit(2)
+    }
+    known = parse_known(fs.read(known_full))
+    if collections.len(known["bad"]) > 0 {
+      for b in known["bad"] {
+        diag.emit_diag(diag.code_io(), "error", known_path, "", "", "malformed known-failures line (want `path | #issue | signature | reason`): " + b, "")
+      }
+      sys.exit(2)
+    }
+  }
+
+  let paths = selected
+  if collections.len(selected) == 0 {
+    paths = discover(root, corpus)
+  }
+  if collections.len(paths) == 0 {
+    io.eprint("No .crush files found in corpus directories.")
+    sys.exit(1)
+  }
+  if verbose {
+    io.eprint("Conformance corpus: " + conv.to_str(collections.len(paths)) + " files, runner=" + runner + "\n")
+  }
+
+  let n_pass = 0
+  let n_err = 0
+  let n_xpass = 0
+  let n_fail = 0
+  let n_regr = 0
+  let n_known = 0
+  let n_skip = 0
+  let report = []
+  for p in paths {
+    let rel = p
+    if root != "." {
+      rel = str.substring(p, collections.len(root) + 1, collections.len(p))
+    }
+    let source = fs.read(p)
+    let o = evaluate(runner, root, p, source)
+    let listed = collections.includes(known["paths"], rel) == 1
+    let kind = o["kind"]
+    if kind == "harness" {
+      diag.emit_diag(diag.code_errand(), "error", rel, "", "", "runner under test is broken: " + o["reason"], "pass --runner <path to a crush-run built from this tree>")
+      print("runner under test is broken on " + rel + ": " + o["reason"])
+      sys.exit(2)
+    }
+    if kind == "skip" {
+      n_skip = n_skip + 1
+      if listed {
+        n_regr = n_regr + 1
+        report.push({"kind": "regression", "file": rel, "reason": "listed as a known failure but has no annotations to fail", "output": ""})
+      }
+    } else if kind == "fail" {
+      if listed && str.contains(o["reason"], known["sigs"][rel]) {
+        n_known = n_known + 1
+        if verbose {
+          io.eprint("  KNOWN " + rel + " " + known["issues"][rel])
+        }
+      } else if listed {
+        n_fail = n_fail + 1
+        report.push({"kind": "fail", "file": rel, "reason": "listed as a known failure " + known["issues"][rel] + " but it fails differently (recorded signature: " + known["sigs"][rel] + ")\n" + o["reason"], "output": ""})
+      } else {
+        n_fail = n_fail + 1
+        report.push({"kind": "fail", "file": rel, "reason": o["reason"], "output": ""})
+      }
+    } else if listed {
+      // a listed file that no longer fails: the list is stale
+      n_regr = n_regr + 1
+      report.push({"kind": "regression", "file": rel, "reason": "listed as a known failure " + known["issues"][rel] + " but it now passes - remove it from the known-failures list", "output": o["output"]})
+    } else if kind == "regression" {
+      n_regr = n_regr + 1
+      report.push({"kind": "regression", "file": rel, "reason": o["reason"], "output": o["output"]})
+    } else if kind == "xpass" {
+      n_xpass = n_xpass + 1
+      if verbose {
+        io.eprint("  XPASS " + rel + " (" + o["reason"] + ")")
+      }
+    } else if kind == "pass_error" {
+      n_err = n_err + 1
+      if verbose {
+        io.eprint("  OK " + rel + " (expected error matched)")
+      }
+    } else {
+      n_pass = n_pass + 1
+      if verbose {
+        io.eprint("  OK " + rel)
+      }
+    }
+  }
+
+  // listed entries for files that are not in this run's corpus at all
+  if collections.len(selected) == 0 {
+    for kp in known["paths"] {
+      let seen = false
+      for p in paths {
+        let rel2 = p
+        if root != "." {
+          rel2 = str.substring(p, collections.len(root) + 1, collections.len(p))
+        }
+        if rel2 == kp {
+          seen = true
+        }
+      }
+      if seen == false {
+        n_regr = n_regr + 1
+        report.push({"kind": "regression", "file": kp, "reason": "listed as a known failure but not in the corpus - remove it from the known-failures list", "output": ""})
+      }
+    }
+  }
+
+  // summary, labels in the order xtask's BTreeMap prints them
+  print("")
+  count_line("FAIL", n_fail)
+  count_line("REGRESSION", n_regr)
+  count_line("pass", n_pass)
+  count_line("pass (expected error)", n_err)
+  count_line("xpass (known failure)", n_xpass)
+  count_line("known failure (listed)", n_known)
+  count_line("skipped (no annotations)", n_skip)
+
+  let failed = n_fail + n_regr
+  for r in report {
+    if r["kind"] == "fail" {
+      print("\n✗ " + r["file"])
+    } else {
+      print("\n⚠ " + r["file"])
+    }
+    print("  " + r["reason"])
+    if r["output"] != "" {
+      print("  output: " + r["output"])
+    }
+    let level = "error"
+    let msg = "conformance FAIL"
+    if r["kind"] == "regression" {
+      msg = "conformance REGRESSION"
+    }
+    diag.emit_diag(diag.code_conformance(), level, r["file"], "", "", msg, r["reason"])
+  }
+  if failed > 0 {
+    print("\n" + conv.to_str(failed) + " of " + conv.to_str(collections.len(paths)) + " files failed (" + conv.to_str(n_skip) + " skipped).")
+    sys.exit(1)
+  }
+  let annotated = collections.len(paths) - n_skip
+  print("\nconformance: ok (" + conv.to_str(annotated) + " annotated files, " + conv.to_str(n_known) + " known failures)")
+  sys.exit(0)
+}

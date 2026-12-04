@@ -4,7 +4,7 @@
 // Usage (from the repo root):
 //
 //   crush-run run --fs --process tools/errand/src/errand.crush -- list
-//   crush-run run --fs --process tools/errand/src/errand.crush -- run <task>
+//   crush-run run --fs --process tools/errand/src/errand.crush -- run <task> [-- <task args>]
 //   crush-run run --fs --process tools/errand/src/errand.crush -- ci
 //
 // Grants are process-wide in crush-run, so one VM cannot give one task less
@@ -36,7 +36,7 @@ fn manifest_path() {
 }
 
 fn usage_text() {
-  return "usage: errand <list|run <task>|ci>"
+  return "usage: errand <list|run <task> [-- <task args>]|ci>"
 }
 
 pub fn load_manifest() {
@@ -80,7 +80,9 @@ pub fn grant_flags(grants) {
   return flags
 }
 
-pub fn task_argv(task) {
+// `extra` is appended after the manifest's own args (`errand run <task> --
+// <extra>`), e.g. conformance's `--runner <bin>`.
+pub fn task_argv(task, extra) {
   let entry = field(task, "entry", "")
   let argv = ["run"]
   for flag in grant_flags(field(task, "grants", [])) {
@@ -103,12 +105,15 @@ pub fn task_argv(task) {
   for a in field(task, "args", []) {
     argv.push(a)
   }
+  for a in extra {
+    argv.push(a)
+  }
   return argv
 }
 
 // Run one task and forward its streams; returns the task's exit code.
-fn run_task(task) {
-  let r = process.exec("crush-run", task_argv(task))
+fn run_task(task, extra) {
+  let r = process.exec("crush-run", task_argv(task, extra))
   io.write(r["stdout"])
   let err = r["stderr"]
   if str.ends_with(err, "\n") {
@@ -131,7 +136,21 @@ fn cmd_list(doc) {
   sys.exit(0)
 }
 
-fn cmd_run(doc, name) {
+// Everything after `run <task>`, minus a leading `--` separator.
+pub fn extra_args(args) {
+  let extra = []
+  let i = 2
+  if collections.len(args) > 2 && args[2] == "--" {
+    i = 3
+  }
+  while i < collections.len(args) {
+    extra.push(args[i])
+    i = i + 1
+  }
+  return extra
+}
+
+fn cmd_run(doc, name, extra) {
   let key = "task." + name
   let found = false
   for k in task_keys(doc) {
@@ -143,7 +162,7 @@ fn cmd_run(doc, name) {
     diag.emit_diag(diag.code_errand(), "error", manifest_path(), "", "", "unknown task: " + name, "see `errand list`")
     sys.exit(2)
   }
-  sys.exit(run_task(doc[key]))
+  sys.exit(run_task(doc[key], extra))
 }
 
 fn cmd_ci(doc) {
@@ -153,7 +172,7 @@ fn cmd_ci(doc) {
     let task = doc[key]
     if field(task, "ci", true) == true {
       ran = ran + 1
-      let code = run_task(task)
+      let code = run_task(task, [])
       if code != 0 {
         failed = failed + 1
         diag.emit_diag(diag.code_errand(), "error", capsule_dir() + "/" + field(task, "entry", ""), "", "", "task " + task_name(key) + " failed (exit " + conv.to_str(code) + ")", "")
@@ -183,7 +202,7 @@ fn main() {
       io.eprint(usage_text())
       sys.exit(2)
     }
-    cmd_run(load_manifest(), args[1])
+    cmd_run(load_manifest(), args[1], extra_args(args))
   }
   if cmd == "ci" {
     cmd_ci(load_manifest())

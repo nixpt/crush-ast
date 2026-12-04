@@ -1,0 +1,5 @@
+// expect: ok
+// xfail: should be broken but is not (fixture)
+fn main() {
+  print("ok")
+}

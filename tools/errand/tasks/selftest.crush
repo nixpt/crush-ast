@@ -23,7 +23,7 @@ fn forward(r) {
 }
 
 fn main() {
-  let suites = ["tickets_tests.crush", "dejavue_tests.crush", "launcher_tests.crush"]
+  let suites = ["tickets_tests.crush", "dejavue_tests.crush", "conformance_tests.crush", "launcher_tests.crush"]
   let failed = 0
   for s in suites {
     let argv = ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "-L", "tools/errand/tasks", "tools/errand/tests/" + s]
@@ -37,6 +37,6 @@ fn main() {
     io.eprint("selftest: " + conv.to_str(failed) + " suite(s) failed")
     sys.exit(1)
   }
-  print("selftest: ok (3 suites)")
+  print("selftest: ok (4 suites)")
   sys.exit(0)
 }

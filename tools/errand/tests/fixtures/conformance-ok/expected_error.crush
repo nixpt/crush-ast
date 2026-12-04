@@ -1,0 +1,5 @@
+// expect-error: division by zero
+fn main() {
+  let z = 0
+  print(1 / z)
+}
