@@ -92,6 +92,10 @@ struct RunArgs {
     #[arg(long)]
     fs: bool,
 
+    /// Enable read-only filesystem host capabilities (fs.read/read_bytes/readlink/exists/is_dir/is_file/stat/list, fs.ls/cat/pwd/cd/find, text.head/tail/wc/cut/grep), confined to --fs-root (#652).
+    #[arg(long = "fs-read-only")]
+    fs_read_only: bool,
+
     /// Enable polyglot execution (@python / @javascript / @bash blocks spawn interpreters with
     /// the host process's authority). OFF by default — polyglot is NOT ambient.
     #[arg(long)]
@@ -541,7 +545,7 @@ fn list_caps() {
         "  push/pop      array push (returns the array) / pop (returns the element; a.pop() method form)"
     );
     println!();
-    println!("Host capabilities (enable with --fs / --env / --time / --term):");
+    println!("Host capabilities (enable with --fs / --fs-read-only / --env / --time / --term):");
     println!("  fs.read PATH           read file contents");
     println!("  fs.write PATH DATA     write file contents");
     println!("  fs.append PATH DATA    append to a file, creating it if it is missing");
@@ -758,6 +762,8 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
             &[]
         })
         .fs(args.fs)
+        .fs_read_only(args.fs_read_only)
+        .fs_caps(args.caps.iter().cloned())
         .fs_root(args.fs_root.to_string_lossy())
         .env(args.env)
         .time(args.time)

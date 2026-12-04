@@ -174,6 +174,11 @@ mod tests {
     fn coverage_rules() {
         assert!(covers("fs.cat", "fs.cat"));
         assert!(covers("fs.read:/var/log", "fs.read"));
+        assert!(covers("fs-read", "fs.read"));
+        assert!(covers("fs-read", "fs.list"));
+        assert!(covers("fs-read", "text.grep"));
+        assert!(!covers("fs-read", "fs.write"));
+        assert!(!covers("fs-read", "fs.rm"));
         assert!(covers("fs", "fs.cat"));
         assert!(covers("fs.*", "fs.cat"));
         assert!(!covers("fs", "fsx.cat"));

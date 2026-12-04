@@ -29,12 +29,17 @@ use std::path::Path;
 /// walk over a huge tree cannot exhaust host memory.
 pub const FIND_MAX_RESULTS: usize = 10_000;
 
-pub(crate) fn register(caps: &mut HostCaps, fs: &FsSandbox) {
-    let names = [
-        "fs.ls", "fs.cat", "fs.pwd", "fs.cd", "fs.mkdir", "fs.rm", "fs.cp", "fs.mv", "fs.touch",
-        "fs.find",
-    ];
-    for name in names {
+pub(crate) fn register_read_only(caps: &mut HostCaps, fs: &FsSandbox) {
+    for name in ["fs.ls", "fs.cat", "fs.pwd", "fs.cd", "fs.find"] {
+        caps.register(Box::new(FsToolCap {
+            name,
+            fs: fs.clone(),
+        }));
+    }
+}
+
+pub(crate) fn register_write(caps: &mut HostCaps, fs: &FsSandbox) {
+    for name in ["fs.mkdir", "fs.rm", "fs.cp", "fs.mv", "fs.touch"] {
         caps.register(Box::new(FsToolCap {
             name,
             fs: fs.clone(),

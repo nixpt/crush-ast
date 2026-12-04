@@ -17,6 +17,8 @@ use crush_vm::{HostCap, HostCapSpec, HostCaps};
 #[derive(Default)]
 pub struct HostCapsBuilder {
     fs: bool,
+    fs_read_only: bool,
+    fs_caps: Vec<String>,
     polyglot: Vec<&'static str>,
     env: bool,
     time: bool,
@@ -101,6 +103,28 @@ impl HostCapsBuilder {
     /// `text.*` file tools — all confined to [`fs_root`](Self::fs_root).
     pub fn fs(mut self, enable: bool) -> Self {
         self.fs = enable;
+        self
+    }
+
+    /// Enable only read-only filesystem capabilities (`fs.read`, `fs.read_bytes`,
+    /// `fs.readlink`, `fs.exists`, `fs.is_dir`, `fs.is_file`, `fs.stat`,
+    /// `fs.list`, `fs.ls`, `fs.cat`, `fs.pwd`, `fs.cd`, `fs.find`, and
+    /// `text.head/tail/wc/cut/grep`), confined to [`fs_root`](Self::fs_root) (#652).
+    pub fn fs_read_only(mut self, enable: bool) -> Self {
+        self.fs_read_only = enable;
+        self
+    }
+
+    /// Enable specific named filesystem capabilities (e.g. `fs.read`, `fs.list`,
+    /// `fs-read`, `text.grep`), confined to [`fs_root`](Self::fs_root) (#652).
+    /// Non-filesystem capability names are ignored so CLI `--cap` lists can be
+    /// forwarded directly.
+    pub fn fs_caps<I, S>(mut self, caps: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.fs_caps.extend(caps.into_iter().map(Into::into));
         self
     }
 
@@ -348,6 +372,29 @@ impl HostCapsBuilder {
                 None => FsSandbox::new(root),
             };
             register_fs_caps(&mut caps, &fs);
+        } else if self.fs_read_only || !self.fs_caps.is_empty() {
+            let root = self.fs_root.as_deref().unwrap_or(".");
+            let fs = match self.fs_backend.clone() {
+                Some(backend) => FsSandbox::with_backend(root, backend),
+                None => FsSandbox::new(root),
+            };
+            if self.fs_read_only {
+                register_fs_read_caps(&mut caps, &fs);
+            }
+            if !self.fs_caps.is_empty() {
+                let mut all_fs = HostCaps::new();
+                register_fs_caps(&mut all_fs, &fs);
+                for handler in all_fs.into_handlers() {
+                    let name = handler.spec().name;
+                    if self
+                        .fs_caps
+                        .iter()
+                        .any(|entry| crate::effects::covers(entry, &name))
+                    {
+                        caps.register_shared(handler);
+                    }
+                }
+            }
         }
         if self.env {
             caps.register(Box::new(EnvAllCap {
@@ -1000,23 +1047,28 @@ pub fn register_fs(caps: &mut HostCaps, root: &str) {
     register_fs_caps(caps, &FsSandbox::new(root));
 }
 
-fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
+fn register_fs_read_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsReadCap { fs: fs.clone() }));
     caps.register(Box::new(FsReadBytesCap { fs: fs.clone() }));
     caps.register(Box::new(FsReadlinkCap { fs: fs.clone() }));
-    caps.register(Box::new(FsTempFileCap { fs: fs.clone() }));
-    caps.register(Box::new(FsSymlinkCap { fs: fs.clone() }));
-    caps.register(Box::new(FsChmodCap { fs: fs.clone() }));
-    caps.register(Box::new(FsWriteCap { fs: fs.clone() }));
-    caps.register(Box::new(FsAppendCap { fs: fs.clone() }));
     caps.register(Box::new(FsExistsCap { fs: fs.clone() }));
     caps.register(Box::new(FsIsDirCap { fs: fs.clone() }));
     caps.register(Box::new(FsIsFileCap { fs: fs.clone() }));
     caps.register(Box::new(FsStatCap { fs: fs.clone() }));
     caps.register(Box::new(FsListCap { fs: fs.clone() }));
-    crate::fs_handles::register(caps, fs);
-    crate::fs_tools::register(caps, fs);
+    crate::fs_tools::register_read_only(caps, fs);
     crate::text_tools::register(caps, fs);
+}
+
+fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
+    register_fs_read_caps(caps, fs);
+    caps.register(Box::new(FsTempFileCap { fs: fs.clone() }));
+    caps.register(Box::new(FsSymlinkCap { fs: fs.clone() }));
+    caps.register(Box::new(FsChmodCap { fs: fs.clone() }));
+    caps.register(Box::new(FsWriteCap { fs: fs.clone() }));
+    caps.register(Box::new(FsAppendCap { fs: fs.clone() }));
+    crate::fs_tools::register_write(caps, fs);
+    crate::fs_handles::register(caps, fs);
 }
 
 /// `fs.readlink(path) -> str`: read the target of a symbolic link inside the
