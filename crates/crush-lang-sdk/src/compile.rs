@@ -1321,14 +1321,36 @@ fn rewrite_python_marshaling(code: &str, inputs: &[String], outputs: &[String]) 
     let epilogue = if outputs.is_empty() {
         String::new()
     } else {
-        let mut lines = String::from("\ntry:\n    __crush_out = {}\n");
+        let mut lines = String::from("\ntry:\n    __crush_out = {}\n    __crush_issue = {}\n");
         for name in outputs {
             // `name` is an identifier (from the `->` list or a bound AST
             // name), never a quote — safe to splice as the value. The dict
             // key is JSON-quoted so any Unicode identifier round-trips.
             let key = serde_json::to_string(name).expect("output name serializes");
-            lines.push_str(&format!("    __crush_out[{key}] = {name}\n"));
+            // A set, a function, NaN/inf or a custom object has no portable
+            // value; record what came back instead of failing the block with
+            // one combined message (#646). `None` is representable (null) and
+            // passes. `allow_nan=False` is what makes NaN/inf land here
+            // instead of emitting invalid JSON that reads as "no outputs"
+            // (review of #646).
+            lines.push_str(&format!(
+                "    try:
+        __crush_json.dumps({name}, allow_nan=False)
+        __crush_out[{key}] = {name}
+    except (TypeError, ValueError):
+        __crush_v = {name}
+        if isinstance(__crush_v, float):
+            __crush_issue[{key}] = \"NaN\" if __crush_v != __crush_v else (\"inf\" if __crush_v > 0 else \"-inf\")
+        else:
+            __crush_kind = type(__crush_v).__name__
+            __crush_issue[{key}] = (\"an \" if __crush_kind[:1].lower() in \"aeiou\" else \"a \") + __crush_kind
+"
+            ));
         }
+        lines.push_str(&format!(
+            "    if __crush_issue:\n        __crush_out[\"{}\"] = __crush_issue\n",
+            crush_vm::scheduler::CRUSH_OUTPUT_ISSUE_KEY
+        ));
         lines.push_str(&format!(
             "    print({PY_SENTINEL_LITERAL} + __crush_json.dumps(__crush_out))\n"
         ));
@@ -1381,11 +1403,31 @@ fn rewrite_javascript_marshaling(code: &str, inputs: &[String], outputs: &[Strin
     let epilogue = if outputs.is_empty() {
         String::new()
     } else {
-        let mut lines = String::from("\ntry {\n  var __crush_out = {};\n");
+        let mut lines =
+            String::from("\ntry {\n  var __crush_out = {};\n  var __crush_issue = {};\n");
         for name in outputs {
             let key = serde_json::to_string(name).expect("output name serializes");
-            lines.push_str(&format!("  __crush_out[{key}] = {name};\n"));
+            // `JSON.stringify` silently drops `undefined`, functions and
+            // symbols, so record what came back instead: the VM turns this
+            // into "output `x` is undefined; outputs must be null, bool,
+            // number, string, array or object" (#646).
+            for (kind, what) in [
+                ("undefined", "undefined"),
+                ("function", "a function"),
+                ("symbol", "a symbol"),
+                ("bigint", "a bigint"),
+            ] {
+                lines.push_str(&format!(
+                    "  if (typeof {name} === \"{kind}\") {{ __crush_issue[{key}] = \"{what}\"; }}\n"
+                ));
+                lines.push_str("  else ");
+            }
+            lines.push_str(&format!("{{ __crush_out[{key}] = {name}; }}\n"));
         }
+        lines.push_str(&format!(
+            "  if (Object.keys(__crush_issue).length) {{ __crush_out[\"{}\"] = __crush_issue; }}\n",
+            crush_vm::scheduler::CRUSH_OUTPUT_ISSUE_KEY
+        ));
         lines.push_str(&format!(
             "  console.log({JS_SENTINEL_LITERAL} + JSON.stringify(__crush_out));\n"
         ));

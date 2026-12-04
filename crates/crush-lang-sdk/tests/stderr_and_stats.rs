@@ -109,6 +109,89 @@ fn io_eprint_writes_to_stderr_and_leaves_stdout_alone() {
     assert_eq!(String::from_utf8_lossy(&out.stderr), "diag: 1\n");
 }
 
+/// #646: a polyglot output the guest language cannot represent is a
+/// *polyglot* failure that names the output and what came back — never
+/// `unknown capability`, which means the VM has no handler for the name.
+#[test]
+fn unrepresentable_polyglot_output_is_a_polyglot_error_not_a_capability_one() {
+    let have = |tool: &str| {
+        std::process::Command::new(tool)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    let (node, python) = (have("node"), have("python3"));
+    // (language, block body, available, expected fragment of the message)
+    let cases: [(&str, &str, bool, &str); 5] = [
+        (
+            "javascript",
+            "let out = undefined",
+            node,
+            "output `out` is undefined",
+        ),
+        (
+            "javascript",
+            "let out = 10n",
+            node,
+            "output `out` is a bigint",
+        ),
+        (
+            "python",
+            "out = float(\"nan\")",
+            python,
+            "output `out` is NaN",
+        ),
+        (
+            "python",
+            "out = float(\"inf\")",
+            python,
+            "output `out` is inf",
+        ),
+        (
+            "python",
+            "out = object()",
+            python,
+            "output `out` is an object",
+        ),
+    ];
+    let mut ran = 0;
+    for (lang, body, available, expected) in cases {
+        if !available {
+            eprintln!("{lang} not found; skipping {body}");
+            continue;
+        }
+        ran += 1;
+        let dir = tempfile::tempdir().unwrap();
+        let src = write_program(
+            dir.path(),
+            "unrepresentable.crush",
+            &format!(
+                "fn main() {{\n    @{lang} -> out {{\n        {body}\n    }}\n    print(out)\n}}\n"
+            ),
+        );
+        let out = run_in(dir.path(), &["run", &src, "--polyglot"]);
+        assert!(
+            !out.status.success(),
+            "{lang} {body}: an unrepresentable output must refuse the run"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{lang} {body}: expected {expected:?}, got: {stderr}"
+        );
+        assert!(
+            stderr.contains("outputs must be null, bool, number, string, array or object"),
+            "{lang} {body}: the error should say what is allowed, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("unknown capability"),
+            "{lang} {body}: a block that ran is not a missing capability: {stderr}"
+        );
+    }
+    assert!(ran > 0, "no polyglot runtime available to test");
+}
+
 /// A capability that is registered but failed is named, not "unknown": the
 /// `unknown capability:` prefix is reserved for a name the VM has no handler
 /// for at all (GitHub #370).
