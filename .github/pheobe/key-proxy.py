@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback proxy that holds the real API key so pheobe never has it.
 
-    key-proxy.py <port-file> <upstream-base-url> <local-token-file>
+    key-proxy.py <port-file> <upstream-base-url> <local-token-file> [log-file]
 
 The real key arrives on stdin (one line), never in argv or the environment.
 pheobe is given a throwaway local token and this proxy's URL; the proxy checks
@@ -17,6 +17,7 @@ import ctypes
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,10 +28,18 @@ except Exception:
     pass
 
 PORT_FILE, UPSTREAM, TOKEN_FILE = sys.argv[1], sys.argv[2].rstrip("/"), sys.argv[3]
+LOG = sys.argv[4] if len(sys.argv) > 4 else ""
 KEY = sys.stdin.readline().strip()
 TOKEN = open(TOKEN_FILE, encoding="utf-8").read().strip()
 os.environ.pop("PHEOBE_API_KEY", None)
 MAX_BODY = 8 * 1024 * 1024
+
+
+def note(line):
+    """One line per request: time, upstream status, seconds, sizes. Never headers or bodies."""
+    if LOG:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), line))
 
 
 class H(BaseHTTPRequestHandler):
@@ -53,6 +62,7 @@ class H(BaseHTTPRequestHandler):
         if n > MAX_BODY:
             return self._send(413, b'{"error":{"message":"too large"}}')
         body = self.rfile.read(n)
+        t0 = time.time()
         req = urllib.request.Request(
             UPSTREAM + "/chat/completions",
             data=body,
@@ -60,11 +70,16 @@ class H(BaseHTTPRequestHandler):
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + KEY},
         )
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
-                self._send(r.status, r.read(), r.headers.get("Content-Type", "application/json"))
+            with urllib.request.urlopen(req, timeout=900) as r:
+                data = r.read()
+                note("upstream %d in %.1fs, request %d bytes, reply %d bytes" % (r.status, time.time() - t0, n, len(data)))
+                self._send(r.status, data, r.headers.get("Content-Type", "application/json"))
         except urllib.error.HTTPError as e:
-            self._send(e.code, e.read()[:65536])
+            data = e.read()[:65536]
+            note("upstream HTTP %d in %.1fs, request %d bytes: %s" % (e.code, time.time() - t0, n, data[:200].decode("utf-8", "replace").replace("\n", " ")))
+            self._send(e.code, data)
         except Exception as e:  # network trouble: report the class only
+            note("upstream error %s in %.1fs, request %d bytes" % (type(e).__name__, time.time() - t0, n))
             self._send(502, json.dumps({"error": {"message": "upstream: " + type(e).__name__}}).encode())
 
 

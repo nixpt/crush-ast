@@ -126,7 +126,7 @@ jobs:
           tok="local-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           printf '%s' "$tok" > "$RUNNER_TEMP/proxy.token"
           printf '%s\n' "$UPSTREAM_KEY" | env -u UPSTREAM_KEY setsid nohup \
-            python3 tools/.github/pheobe/key-proxy.py "$RUNNER_TEMP/proxy.port" "$PHEOBE_BASE_URL" "$RUNNER_TEMP/proxy.token" \
+            python3 tools/.github/pheobe/key-proxy.py "$RUNNER_TEMP/proxy.port" "$PHEOBE_BASE_URL" "$RUNNER_TEMP/proxy.token" "$RUNNER_TEMP/proxy.log" \
             > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/proxy.pid"
           for _ in $(seq 50); do [ -s "$RUNNER_TEMP/proxy.port" ] && break; sleep 0.2; done
@@ -143,6 +143,9 @@ jobs:
       - name: pheobe review
         id: pheobe
         uses: nixpt/run-pheobe@07a6ef49ee8c334bea77516ffd7f9771b0e3ddef # v1
+        env:
+          # pheobe's per-call timeout defaults to 120 s; a large model on a big diff needs longer
+          PHEOBE_TIMEOUT_SECS: "900"
         with:
           version: "1.4.1"
           sha256: 189ef49fd7358a93727ee93be7ca73e34acee0a6a33c69312f0597f2b352bac3
@@ -159,6 +162,8 @@ jobs:
       - name: Stop the key proxy
         if: always()
         run: |
+          echo "key proxy log (status, seconds, sizes; no headers or bodies):"
+          cat "$RUNNER_TEMP/proxy.log" 2> /dev/null || echo "(empty)"
           [ -f "$RUNNER_TEMP/proxy.pid" ] && kill "$(cat "$RUNNER_TEMP/proxy.pid")" 2> /dev/null || true
 
       - name: Collect review.md and the summary
