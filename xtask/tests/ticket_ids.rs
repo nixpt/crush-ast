@@ -4,7 +4,7 @@
 //! runs `cargo test --tests -p xtask`. Fails when two files under
 //! `.jagent/planning/tickets/` (or `.jagent/planning/archive/`) share
 //! an ID, except the pre-existing duplicates grandfathered in
-//! `xtask/ticket-id-allowlist.txt`. Get a free number before minting a
+//! `tools/errand/ticket-id-allowlist.txt`. Get a free number before minting a
 //! ticket: `cargo run -p xtask --bin ticket-id -- next`.
 
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ fn repo_root() -> PathBuf {
 #[test]
 fn repo_ticket_ids_are_unique_modulo_allowlist() {
     let root = repo_root();
-    let allowlist_path = root.join("xtask/ticket-id-allowlist.txt");
+    let allowlist_path = root.join("tools/errand/ticket-id-allowlist.txt");
     let allowlist_text = std::fs::read_to_string(&allowlist_path).unwrap_or_else(|e| {
         panic!(
             "allow-list {} must exist and be readable: {e}",
@@ -36,7 +36,7 @@ fn repo_ticket_ids_are_unique_modulo_allowlist() {
     let clashes = check_repo(&root, &allowlist);
     assert!(
         clashes.is_empty(),
-        "duplicate ticket IDs found (renumber the newer file — `cargo run -p xtask --bin ticket-id -- next` prints a free one; do not extend xtask/ticket-id-allowlist.txt for new clashes):\n{}",
+        "duplicate ticket IDs found (renumber the newer file — `cargo run -p xtask --bin ticket-id -- next` prints a free one; do not extend tools/errand/ticket-id-allowlist.txt for new clashes):\n{}",
         format_clashes(&clashes)
     );
 }
@@ -214,7 +214,7 @@ fn committed_allowlist_covers_exactly_the_known_clashes() {
     // be a real duplicate on disk, so entries get removed when the old
     // tickets are ever cleaned up.
     let root = repo_root();
-    let text = std::fs::read_to_string(root.join("xtask/ticket-id-allowlist.txt")).unwrap();
+    let text = std::fs::read_to_string(root.join("tools/errand/ticket-id-allowlist.txt")).unwrap();
     let allowlist = parse_allowlist(&text);
     let raw_clashes = check_repo(&root, &BTreeSet::new());
     let raw_ids: BTreeSet<&str> = raw_clashes.iter().map(|c| c.id.as_str()).collect();

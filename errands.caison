@@ -1,0 +1,38 @@
+# errand task manifest for crush-ast (P1 of the errand design, 2026-12-04).
+# Parsed by `caison.parse` (ungated). Tasks run through the errand launcher
+# (tools/errand/src/errand.crush), which re-execs `crush-run` with exactly
+# the grants each task declares. `crush` is the release CI installs (D4).
+
+[errand]
+crush: "0.13.0"
+
+[task.tickets-check]
+about: "ticket IDs in .jagent/planning are unique (modulo the allowlist)"
+entry: "tasks/tickets.crush"
+args: ["check", ".jagent/planning/tickets", ".jagent/planning/archive", "tools/errand/ticket-id-allowlist.txt"]
+grants: ["fs"]
+fs_root: "."
+ci: true
+
+[task.tickets-next]
+about: "print the next free CRUSH-<N> (branches, worktrees, open PRs)"
+entry: "tasks/tickets_next.crush"
+args: ["next", ".jagent/planning/tickets", ".jagent/planning/archive"]
+grants: ["fs", "process"]
+ci: false
+
+[task.dejavue]
+about: "RESOLVED timeline events carry a supersession marker within 1h"
+entry: "tasks/dejavue.crush"
+args: [".dejavue/timeline.jsonl"]
+grants: ["fs"]
+fs_root: "."
+optional_input: true
+
+[task.selftest]
+about: "errand's own test suites (tickets, dejavue, launcher) against fixtures"
+entry: "tasks/selftest.crush"
+args: []
+grants: ["fs", "process"]
+fs_root: "."
+ci: true

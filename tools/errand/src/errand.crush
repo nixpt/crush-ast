@@ -1,0 +1,193 @@
+// errand — crush-ast's repo-hygiene task runner (the Crush replacement for
+// xtask; P1 of the errand design, 2026-12-04).
+//
+// Usage (from the repo root):
+//
+//   crush-run run --fs --process tools/errand/src/errand.crush -- list
+//   crush-run run --fs --process tools/errand/src/errand.crush -- run <task>
+//   crush-run run --fs --process tools/errand/src/errand.crush -- ci
+//
+// Grants are process-wide in crush-run, so one VM cannot give one task less
+// than another. The launcher therefore only reads errands.caison (--fs) and
+// re-execs crush-run with exactly the grants the task declares:
+//
+//   crush-run run <grant flags> --fs-root <task.fs_root> \
+//     -L tools/errand/src tools/errand/<entry> -- <task args>
+//
+// `import diag` inside a task resolves through that -L. CI can also skip
+// the launcher and call a task directly; the manifest stays the single
+// place that says which grants a task needs.
+//
+// Known Crush limits this file works around (all filed upstream):
+// - #626 absent map keys throw: manifest fields that may be missing (`ci`,
+//   `fs_root`, …) are read through `field()`, which catches — 0.13.0 has no
+//   `has_key`.
+// - #634 a local may not share a function's name: locals here avoid that.
+// - #652 there is no read-only fs grant yet; every fs task gets full --fs.
+
+import diag
+
+fn capsule_dir() {
+  return "tools/errand"
+}
+
+fn manifest_path() {
+  return "errands.caison"
+}
+
+fn usage_text() {
+  return "usage: errand <list|run <task>|ci>"
+}
+
+pub fn load_manifest() {
+  return caison.parse(fs.read(manifest_path()))
+}
+
+// Task sections are `[task.<name>]`; caison flattens dotted headers into
+// one key, so the doc's keys ARE the task names.
+pub fn task_keys(doc) {
+  let keys = []
+  for key in doc {
+    if str.starts_with(key, "task.") {
+      keys.push(key)
+    }
+  }
+  return keys
+}
+
+fn task_name(key) {
+  return str.substring(key, 5, collections.len(key))
+}
+
+// Read `task[key]`, falling back when the field is absent (#626).
+fn field(task, key, fallback) {
+  let value = fallback
+  try {
+    value = task[key]
+  } catch err {
+    value = fallback
+  }
+  return value
+}
+
+// Every grant maps to its crush-run flag (`fs` → `--fs`, `process` →
+// `--process`, …).
+pub fn grant_flags(grants) {
+  let flags = []
+  for g in grants {
+    flags.push("--" + g)
+  }
+  return flags
+}
+
+pub fn task_argv(task) {
+  let entry = field(task, "entry", "")
+  let argv = ["run"]
+  for flag in grant_flags(field(task, "grants", [])) {
+    argv.push(flag)
+  }
+  argv.push("--fs-root")
+  argv.push(field(task, "fs_root", "."))
+  argv.push("-L")
+  argv.push(capsule_dir() + "/src")
+  // errand tasks are trusted repo tooling: string scanning over git
+  // ls-tree output is step-hungry (the default 1M steps die inside
+  // tickets-next), so steps are unlimited while a 5-minute wall budget
+  // stays the runaway guard.
+  argv.push("--max-steps")
+  argv.push("unlimited")
+  argv.push("--max-wall-ms")
+  argv.push("300000")
+  argv.push(capsule_dir() + "/" + entry)
+  argv.push("--")
+  for a in field(task, "args", []) {
+    argv.push(a)
+  }
+  return argv
+}
+
+// Run one task and forward its streams; returns the task's exit code.
+fn run_task(task) {
+  let r = process.exec("crush-run", task_argv(task))
+  io.write(r["stdout"])
+  let err = r["stderr"]
+  if str.ends_with(err, "\n") {
+    err = str.substring(err, 0, collections.len(err) - 1)
+  }
+  if collections.len(err) > 0 {
+    for line in str.split(err, "\n") {
+      io.eprint(line)
+    }
+  }
+  return r["exit_code"]
+}
+
+fn cmd_list(doc) {
+  for key in task_keys(doc) {
+    let task = doc[key]
+    let grants = str.join(field(task, "grants", []), ",")
+    print(task_name(key) + "  " + field(task, "about", "") + "  [grants: " + grants + "]")
+  }
+  sys.exit(0)
+}
+
+fn cmd_run(doc, name) {
+  let key = "task." + name
+  let found = false
+  for k in task_keys(doc) {
+    if k == key {
+      found = true
+    }
+  }
+  if found == false {
+    diag.emit_diag(diag.code_errand(), "error", manifest_path(), "", "", "unknown task: " + name, "see `errand list`")
+    sys.exit(2)
+  }
+  sys.exit(run_task(doc[key]))
+}
+
+fn cmd_ci(doc) {
+  let ran = 0
+  let failed = 0
+  for key in task_keys(doc) {
+    let task = doc[key]
+    if field(task, "ci", true) == true {
+      ran = ran + 1
+      let code = run_task(task)
+      if code != 0 {
+        failed = failed + 1
+        diag.emit_diag(diag.code_errand(), "error", capsule_dir() + "/" + field(task, "entry", ""), "", "", "task " + task_name(key) + " failed (exit " + conv.to_str(code) + ")", "")
+      }
+    }
+  }
+  if failed > 0 {
+    diag.emit_diag(diag.code_errand(), "error", "", "", "", "errand ci: " + conv.to_str(failed) + " of " + conv.to_str(ran) + " tasks failed", "")
+    sys.exit(1)
+  }
+  print("errand ci: ok (" + conv.to_str(ran) + " tasks)")
+  sys.exit(0)
+}
+
+fn main() {
+  let args = sys.args()
+  if collections.len(args) < 1 {
+    io.eprint(usage_text())
+    sys.exit(2)
+  }
+  let cmd = args[0]
+  if cmd == "list" {
+    cmd_list(load_manifest())
+  }
+  if cmd == "run" {
+    if collections.len(args) < 2 {
+      io.eprint(usage_text())
+      sys.exit(2)
+    }
+    cmd_run(load_manifest(), args[1])
+  }
+  if cmd == "ci" {
+    cmd_ci(load_manifest())
+  }
+  io.eprint(usage_text())
+  sys.exit(2)
+}

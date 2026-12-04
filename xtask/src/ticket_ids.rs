@@ -21,7 +21,7 @@
 //! `CRUSHSDK-1`, `TASKS-…`) have no ID.
 //!
 //! Duplicates that already existed on `main` when the check landed are
-//! grandfathered through `xtask/ticket-id-allowlist.txt` (one ID per
+//! grandfathered through `tools/errand/ticket-id-allowlist.txt` (one ID per
 //! line); every new duplicate fails. Never renumber old tickets just to
 //! shrink the allow-list, and never add a new entry to silence a fresh
 //! clash — pick a free number with `ticket-id next` instead.

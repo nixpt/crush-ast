@@ -1,0 +1,76 @@
+// launcher_tests.crush — the errand launcher's suite: list/run dispatch,
+// the next-number pipeline end to end, and the manifest/grants contract:
+// every task's argv must carry exactly its declared grants (the design's
+// caps self-test). `errand ci` itself is exercised by CI's hygiene job —
+// running it here would recurse (ci runs selftest runs this suite).
+
+import errand
+import diag
+
+fn expect_true(failures, label, cond) {
+  if cond == false {
+    failures.push(label)
+    io.eprint("FAIL: " + label)
+  }
+  return cond
+}
+
+fn argv_text(argv) {
+  return str.join(argv, " ")
+}
+
+fn main() {
+  let failures = []
+  let base = ["run", "--fs", "--process", "--fs-root", ".", "tools/errand/src/errand.crush", "--"]
+
+  // list: every task, with its grants
+  let listing = process.exec("crush-run", base + ["list"])
+  expect_true(failures, "list exit", listing["exit_code"] == 0)
+  for name in ["tickets-check", "tickets-next", "dejavue", "selftest"] {
+    expect_true(failures, "list names " + name, str.contains(listing["stdout"], name))
+  }
+  expect_true(failures, "list check grants", str.contains(listing["stdout"], "tickets-check  ticket IDs in .jagent/planning are unique (modulo the allowlist)  [grants: fs]"))
+  expect_true(failures, "list next grants", str.contains(listing["stdout"], "[grants: fs,process]"))
+
+  // unknown task
+  let unknown = process.exec("crush-run", base + ["run", "nope"])
+  expect_true(failures, "unknown exit", unknown["exit_code"] == 2)
+  expect_true(failures, "unknown message", str.contains(unknown["stderr"], "unknown task: nope"))
+
+  // the next-number pipeline, end to end through the launcher: git refs,
+  // worktrees, gh titles; only the ID on stdout
+  let next = process.exec("crush-run", base + ["run", "tickets-next"])
+  expect_true(failures, "next exit", next["exit_code"] == 0)
+  expect_true(failures, "next prints an id", regex.test("^CRUSH-[0-9]+$", str.trim(next["stdout"])))
+
+  // the check task through the launcher (manifest args + fs grant wiring)
+  let check = process.exec("crush-run", base + ["run", "tickets-check"])
+  expect_true(failures, "check exit", check["exit_code"] == 0)
+  expect_true(failures, "check ok line", str.contains(check["stdout"], "tickets check: ok"))
+
+  // manifest/grants contract: each task's argv carries exactly its declared
+  // grants — the launcher is the only place grants are translated.
+  let doc = errand.load_manifest()
+  let check_argv = argv_text(errand.task_argv(doc["task.tickets-check"]))
+  expect_true(failures, "check argv fs", str.contains(check_argv, "--fs"))
+  expect_true(failures, "check argv no process", str.contains(check_argv, "--process") == false)
+  let next_argv = argv_text(errand.task_argv(doc["task.tickets-next"]))
+  expect_true(failures, "next argv fs", str.contains(next_argv, "--fs"))
+  expect_true(failures, "next argv process", str.contains(next_argv, "--process"))
+  expect_true(failures, "next argv entry", str.contains(next_argv, "tools/errand/tasks/tickets_next.crush"))
+  let dejavue_argv = argv_text(errand.task_argv(doc["task.dejavue"]))
+  expect_true(failures, "dejavue argv fs", str.contains(dejavue_argv, "--fs"))
+  expect_true(failures, "dejavue argv no process", str.contains(dejavue_argv, "--process") == false)
+  expect_true(failures, "dejavue argv root", str.contains(dejavue_argv, "--fs-root ."))
+  let self_argv = argv_text(errand.task_argv(doc["task.selftest"]))
+  expect_true(failures, "selftest argv process", str.contains(self_argv, "--process"))
+  expect_true(failures, "argv import path", str.contains(check_argv, "-L tools/errand/src"))
+  expect_true(failures, "argv separator", str.contains(check_argv, " --"))
+
+  if collections.len(failures) > 0 {
+    io.eprint("launcher_tests: " + conv.to_str(collections.len(failures)) + " failing")
+    sys.exit(1)
+  }
+  print("launcher_tests: ok")
+  sys.exit(0)
+}

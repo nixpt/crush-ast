@@ -372,6 +372,39 @@ jobs:
           "$RUNNER_TEMP/pyvenv/bin/pip" install -q "$RUNNER_TEMP"/wheel/*.whl
           "$RUNNER_TEMP/pyvenv/bin/python" -I -m unittest discover -v -s crates/crush-python/tests
 
+  # ── Repo hygiene on the pinned Crush release (errand) ─────────────────────
+  # tools/errand/ runs this repo's hygiene tasks as Crush programs: the
+  # ticket-ID uniqueness check, the dejavue timeline lint and errand's own
+  # test suites (`errand ci` = every ci:true task in errands.caison).
+  # P1 of the errand design (2026-12-04): it rides beside `cargo test -p
+  # xtask` (kept in test-rest above) for one week before xtask is deleted
+  # (P3). The job needs no Rust toolchain.
+  #
+  # Until nixpt/setup-crush@v1 is published (D3), the job downloads the
+  # pinned release tarball itself and verifies it against SHA256SUMS before
+  # anything runs. The pin lives in errands.caison ([errand] crush) — bump
+  # both in the same PR (D4).
+  hygiene:
+    name: Hygiene (errand)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tickets-next considers every ref (run by hand, not here)
+      - name: install crush 0.13.0
+        run: |
+          cd "$(mktemp -d)"
+          base=https://github.com/nixpt/crush-ast/releases/download/v0.13.0
+          curl -fsSLO "$base/crush-0.13.0-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSLO "$base/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          mkdir -p "$HOME/.crush/0.13.0"
+          tar -xzf crush-0.13.0-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/.crush/0.13.0" --strip-components=1
+          echo "$HOME/.crush/0.13.0" >> "$GITHUB_PATH"
+      - name: errand ci
+        run: crush-run run --fs --process tools/errand/src/errand.crush -- ci
+
   # ── All language SDK tests ────────────────────────────────────────────────
   test-languages:
     name: Test (walkers)

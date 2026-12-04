@@ -1,0 +1,242 @@
+// dejavue.crush — lint `.dejavue/timeline.jsonl`: any RESOLVED-named event
+// needs an explicit supersession marker (`<event>_superseded` or
+// `supersedes_<event>`) within 1 hour. A port of xtask/src/lint_dejavue.rs
+// with `json.parse` replacing the hand-rolled field regexes, and the same
+// RFC 3339 arithmetic (days_from_civil) in Crush integers.
+//
+// The timeline is gitignored (CRUSH-431), so a missing file is *skipped*,
+// said out loud, exit 0 — that is what the manifest's `optional_input`
+// means. (The xtask binary exited 2 there; the errand gate must stay green
+// on fresh checkouts.)
+//
+// Usage (grants: fs):  dejavue.crush [path/to/timeline.jsonl]
+//
+// Output: NDJSON records on stderr (E-LINT for lint findings, the same
+// codes and shapes as xtask), human summary on stdout. Exits 0 clean or
+// skipped, 1 on violations.
+
+import diag
+
+fn is_digit(c) {
+  return c >= "0" && c <= "9"
+}
+
+// True iff `event` is the *type* of RESOLVED-named event the lint flags:
+// contains "resolved", does not end with "_superseded", does not contain
+// "_final", does not start with "supersedes_".
+pub fn is_resolved_type(event) {
+  if str.contains(event, "resolved") == false {
+    return false
+  }
+  if str.ends_with(event, "_superseded") {
+    return false
+  }
+  if str.contains(event, "_final") {
+    return false
+  }
+  if str.starts_with(event, "supersedes_") {
+    return false
+  }
+  return true
+}
+
+// Howard Hinnant's days_from_civil (days from 1970-01-01). Crush integer
+// division truncates toward zero, which is what the era adjustment needs.
+fn days_from_civil(y, m, d) {
+  let y_adj = y
+  if m <= 2 {
+    y_adj = y - 1
+  }
+  let era = 0
+  if y_adj >= 0 {
+    era = y_adj / 400
+  } else {
+    era = (y_adj - 399) / 400
+  }
+  let yoe = y_adj - era * 400
+  let m_adj = m - 3
+  if m <= 2 {
+    m_adj = m + 9
+  }
+  let doy = (153 * m_adj + 2) / 5 + d - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+}
+
+// Parse an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`) into
+// Unix seconds; throws on bad input — `ts_to_unix` is the safe wrapper.
+fn time_to_unix(ts) {
+  let t_pos = str.index_of(ts, "T")
+  if t_pos < 0 {
+    return -1
+  }
+  let date = str.substring(ts, 0, t_pos)
+  let rest = str.substring(ts, t_pos + 1, collections.len(ts))
+  let dparts = str.split(date, "-")
+  if collections.len(dparts) != 3 {
+    return -1
+  }
+  let y = conv.parse_int(dparts[0], 10)
+  let mo = conv.parse_int(dparts[1], 10)
+  let d = conv.parse_int(dparts[2], 10)
+  let c1 = str.index_of(rest, ":")
+  if c1 < 0 {
+    return -1
+  }
+  let after_h = str.substring(rest, c1 + 1, collections.len(rest))
+  let c2 = str.index_of(after_h, ":")
+  if c2 < 0 {
+    return -1
+  }
+  let h = conv.parse_int(str.substring(rest, 0, c1), 10)
+  let mnt = conv.parse_int(str.substring(after_h, 0, c2), 10)
+  let after_m = str.substring(after_h, c2 + 1, collections.len(after_h))
+  let n = collections.len(after_m)
+  let i = 0
+  while i < n && is_digit(str.char_at(after_m, i)) {
+    i = i + 1
+  }
+  let sec = conv.parse_int(str.substring(after_m, 0, i), 10)
+  let tail = str.substring(after_m, i, n)
+  let offset = 0
+  if str.starts_with(tail, "Z") || str.starts_with(tail, "z") {
+    offset = 0
+  } else {
+    if str.starts_with(tail, "+") || str.starts_with(tail, "-") {
+      let sign = 1
+      if str.starts_with(tail, "-") {
+        sign = -1
+      }
+      let ohm = str.substring(tail, 1, collections.len(tail))
+      let colon = str.index_of(ohm, ":")
+      let oh = 0
+      let om = 0
+      if colon >= 0 {
+        oh = conv.parse_int(str.substring(ohm, 0, colon), 10)
+        let ostr = str.substring(ohm, colon + 1, collections.len(ohm))
+        if collections.len(ostr) > 0 {
+          om = conv.parse_int(ostr, 10)
+        }
+      } else {
+        oh = conv.parse_int(ohm, 10)
+      }
+      offset = sign * (oh * 3600 + om * 60)
+    }
+  }
+  return days_from_civil(y, mo, d) * 86400 + h * 3600 + mnt * 60 + sec - offset
+}
+
+// Safe wrapper: -1 when `ts` does not parse (same "no window" semantics as
+// xtask's Option-based helper).
+pub fn ts_to_unix(ts) {
+  let s = -1
+  try {
+    s = time_to_unix(ts)
+  } catch err {
+    s = -1
+  }
+  return s
+}
+
+// True iff `ts_after` is within `window_seconds` of `ts_before` AND not
+// before it (no negative windows).
+pub fn is_within_window(ts_before, ts_after, window_seconds) {
+  let before = ts_to_unix(ts_before)
+  let after = ts_to_unix(ts_after)
+  if before < 0 || after < 0 {
+    return false
+  }
+  return after >= before && after - before <= window_seconds
+}
+
+// Lint a JSONL timeline: every RESOLVED-named event needs a companion
+// (`<event>_superseded` or `supersedes_<event>`) within WINDOW_SECONDS.
+// Returns `ts~event~candidates~reason` strings sorted by ts.
+pub fn lint_file(path) {
+  let window = 3600
+  let raw = fs.read(path)
+  let ts_arr = []
+  let ev_arr = []
+  for line in str.split(raw, "\n") {
+    let t = str.trim(line)
+    // Only lines that look like timeline objects reach json.parse: host-cap
+    // errors are fatal even inside try/catch (ruling 5, #464), so a stray
+    // non-JSON line must be filtered before the cap runs. xtask's regex
+    // extractor skipped such lines too.
+    if collections.len(t) > 0 && str.starts_with(t, "{") {
+      try {
+        let rec = json.parse(t)
+        let ts = rec["ts"]
+        let ev = rec["event"]
+        ts_arr.push(ts)
+        ev_arr.push(ev)
+      } catch err {
+        // not a JSON object with ts/event: the regex-based extractor in
+        // xtask skipped such lines too
+      }
+    }
+  }
+  let out = []
+  let count = collections.len(ts_arr)
+  let idx = 0
+  while idx < count {
+    let ev = ev_arr[idx]
+    if is_resolved_type(ev) {
+      let suffix = ev + "_superseded"
+      let prefix = "supersedes_" + ev
+      let has = false
+      let j = 0
+      while j < count && has == false {
+        if (ev_arr[j] == suffix || ev_arr[j] == prefix) && is_within_window(ts_arr[idx], ts_arr[j], window) {
+          has = true
+        }
+        j = j + 1
+      }
+      if has == false {
+        let present = false
+        let k = 0
+        while k < count && present == false {
+          if ev_arr[k] == suffix || ev_arr[k] == prefix {
+            present = true
+          }
+          k = k + 1
+        }
+        let reason = ""
+        if present {
+          reason = "candidate `" + suffix + "` (or `" + prefix + "`) is present in the timeline but OUTSIDE the 3600-second window. Move/supersede the candidate within the window or rename to a `_final` form."
+        } else {
+          reason = "no `" + suffix + "` (or `" + prefix + "`) companion exists for this RESOLVED-named event. Add an explicit supersession marker if this RESOLVED claim was later invalidated."
+        }
+        out.push(ts_arr[idx] + "~" + ev + "~" + suffix + " | " + prefix + "~" + reason)
+      }
+    }
+    idx = idx + 1
+  }
+  return text.sort(out)
+}
+
+fn main() {
+  let args = sys.args()
+  let path = ".dejavue/timeline.jsonl"
+  if collections.len(args) > 0 {
+    path = args[0]
+  }
+  if fs.exists(path) == 0 {
+    print("skipped: " + path + " not found")
+    sys.exit(0)
+  }
+  let violations = lint_file(path)
+  let count = collections.len(violations)
+  if count == 0 {
+    diag.emit_diag(diag.code_lint(), "note", path, "", "", "OK: timeline passes lint (no premature RESOLVED claims without supersession markers)", "")
+    sys.exit(0)
+  }
+  diag.emit_diag(diag.code_lint(), "error", path, "", "", "FAIL: " + conv.to_str(count) + " violation(s)", "")
+  let i = 0
+  while i < count {
+    let parts = str.split(violations[i], "~")
+    diag.emit_diag(diag.code_lint(), "error", path, "", "", "ts=" + parts[0] + " event=" + parts[1] + " candidate=\"" + parts[2] + "\"", parts[3])
+    i = i + 1
+  }
+  sys.exit(1)
+}
