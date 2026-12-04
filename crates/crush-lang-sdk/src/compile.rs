@@ -1425,10 +1425,21 @@ fn dedent(code: &str) -> String {
         .to_string()
 }
 
+/// True when the `#` at `i` starts a shell comment: bash only treats `#` as a
+/// comment at the start of a word, so `a#b` stays one word (#645 review).
+fn starts_a_comment(bytes: &[u8], i: usize) -> bool {
+    i == 0
+        || matches!(
+            bytes[i - 1],
+            b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b'(' | b')'
+        )
+}
+
 /// Collect the variable names a `@bash` block references via `$name` or
 /// `${name}` (#255). This is deliberately a dumb scanner, not a shell
-/// parser: it skips `'...'` (no expansion there), `$$` (PID), and a
-/// backslash-escaped `$`, and takes the longest valid identifier after `$`.
+/// parser: it skips `'...'` (no expansion there), `$$` (PID), a
+/// backslash-escaped `$`, and `#` comments to end of line, and takes the
+/// longest valid identifier after `$`.
 ///
 /// Double quotes matter (#645): inside `"..."` a `'` is literal text and
 /// `$name`/`${name}` still expand, so `echo "hello '$who'"` references
@@ -1462,6 +1473,15 @@ fn bash_var_refs(code: &str) -> Vec<String> {
         // is text rather than a reference.
         if in_double_quote && b == b'\\' {
             i += 2;
+            continue;
+        }
+        // A `#` at the start of a word begins a comment to end of line
+        // (#645 review): `# it's a comment` must not open a quote region and
+        // swallow the references on the lines below.
+        if b == b'#' && starts_a_comment(bytes, i) {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
             continue;
         }
         match b {
@@ -2941,6 +2961,16 @@ mod tests {
         );
         // A lone backslash at the end cannot overflow the scan.
         assert_eq!(bash_var_refs("echo $i \\"), vec!["i".to_string()]);
+        // #645 review: `#` starts a comment to end of line, so an apostrophe
+        // inside it must not swallow the reference on the next line.
+        assert_eq!(
+            bash_var_refs("# it's a comment\n echo $who"),
+            vec!["who".to_string()]
+        );
+        // `#` mid-word is literal text, not a comment: `a#$b` still expands.
+        assert_eq!(bash_var_refs("echo a#$b"), vec!["b".to_string()]);
+        // A comment can run to the very end without a newline.
+        assert_eq!(bash_var_refs("echo $a # and $b"), vec!["a".to_string()]);
     }
 
     // #645 end-to-end: the apostrophes around `$who` used to hide the
@@ -2960,6 +2990,25 @@ mod tests {
 }
 "#;
         assert_eq!(run_both_engines(src), "hello 'crush'");
+    }
+
+    // #645 review: an apostrophe inside a bash *comment* used to open a quote
+    // region that swallowed the reference on the following line.
+    #[test]
+    fn test_bash_block_ignores_comment_apostrophes() {
+        if !bash_available() {
+            eprintln!("bash not found; skipping polyglot test");
+            return;
+        }
+        let src = r#"fn main() {
+    let who = "crush"
+    @bash {
+        # it's a comment about $who
+        echo "hello $who"
+    }
+}
+"#;
+        assert_eq!(run_both_engines(src), "hello crush");
     }
 
     // #255 end-to-end: a referenced Crush var reaches the bash block's
