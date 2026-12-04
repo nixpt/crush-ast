@@ -153,3 +153,44 @@ fn crush_run_prints_the_probes() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED);
 }
+
+/// Receiver-method forms. BLOCKED design note (vega review of PR #669):
+/// `has_key`/`map_get` ARE in RECEIVER_CAPABILITIES (the registry-agreement
+/// test demands it for dot-less caps), but §9.1 rule 5 gives that fast path
+/// only to provably-primitive receivers — maps deliberately lower to
+/// `call_member`, where §9.4 makes a member call on a map a KEY LOOKUP
+/// ("calls the value stored under the key"). So for the intended receiver
+/// (a map) the method form cannot reach the builtins without a §9.4 change
+/// (proposed: an absent-key built-in fallback mirroring the array
+/// precedent's `ARRAY_MEMBER_NAMES`) — that is a ruling, filed BLOCKED to
+/// vega, not something to slip into this PR. What this test pins is today's
+/// honest contract on both sides of the §9.1 split:
+/// - a map receiver stays §9.4 (loud "map has no member", the same error a
+///   missing plain member gives);
+/// - a primitive receiver takes the cap_call fast path and is loudly
+///   refused by the builtin ("expected a map") — never silently wrong.
+#[test]
+fn method_forms_current_contract() {
+    // Map receiver: §9.4 key-lookup semantics, loud on a missing member.
+    let program = compile(
+        "fn main() {\n    let m = {\"a\": 1}\n    print(m.has_key(\"a\"))\n}\n",
+    );
+    let err = crush_vm::run(&program, &Quotas::default()).expect_err("§9.4");
+    assert!(
+        err.to_string()
+            .contains("map has no member `has_key`"),
+        "a map member call is a key lookup (§9.4), got: {err}"
+    );
+
+    // Primitive declared binding: the cap_call fast path fires and the
+    // builtin is loud about the receiver.
+    let program = compile(
+        "fn main() { let x = 5 print(x.has_key(\"a\")) }\n",
+    );
+    let err = crush_vm::run(&program, &Quotas::default()).expect_err("primitive");
+    assert!(
+        err.to_string().contains("expected map"),
+        "the cap_call fast path must reach the builtin and refuse a non-map \
+         receiver loudly, got: {err}"
+    );
+}
