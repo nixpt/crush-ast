@@ -394,6 +394,10 @@ impl HostCap for Declared {
         self.inner.call_with_deadline(args, deadline_ms)
     }
 
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> crush_vm::HostCapPoll {
+        self.inner.start_async(args, deadline_ms)
+    }
+
     fn effects(&self) -> Option<&'static [&'static str]> {
         Some(self.effects)
     }

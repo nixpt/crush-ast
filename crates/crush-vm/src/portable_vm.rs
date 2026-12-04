@@ -2552,6 +2552,11 @@ impl PortableVm {
                     got: args.len(),
                 });
             }
+            // PortableVm intentionally uses the synchronous `call_with_deadline`
+            // fallback rather than `HostCap::start_async`: it is single-threaded
+            // and runs on targets such as `wasm32-unknown-unknown` without an OS
+            // thread-parking scheduler loop. Non-blocking green-thread parking
+            // (`start_async` / `WaitState::Cap`) lives in `scheduler.rs`.
             return match handler.call_with_deadline(
                 args,
                 crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,

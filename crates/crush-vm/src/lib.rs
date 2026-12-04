@@ -63,7 +63,9 @@ pub use caps::{CapabilitySpec, capabilities, is_privileged as cap_is_privileged}
 pub use debug::{
     DebugStop, DebugVisibility, FrameSnapshot, Redactor, StepMode, ValueView, WatchId, WatchScope,
 };
-pub use host::{HostCap, HostCapSpec, HostCaps, polyglot_gate};
+pub use host::{
+    HostCap, HostCapPoll, HostCapSpec, HostCaps, PendingCapOp, PendingPoll, polyglot_gate,
+};
 pub use io_read::InputSource;
 pub use lang_exec::{
     PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor, polyglot_executor_fn,

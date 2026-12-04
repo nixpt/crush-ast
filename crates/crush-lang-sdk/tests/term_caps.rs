@@ -284,3 +284,47 @@ fn main() {
     );
     assert_eq!(out, "x\ny\nrest\n");
 }
+
+/// Track A: `term.read_key(timeout_ms)` parks only the calling green thread so
+/// a spawned ticker task keeps running while main waits for keyboard input.
+#[test]
+fn term_read_key_does_not_block_spawned_ticker() {
+    let source = r#"
+fn ticker() {
+  await async.sleep(30)
+  print("tick")
+}
+
+fn main() {
+  let t = spawn ticker()
+  let k = term.read_key(250)
+  print("key=" + str.concat("", k))
+  await t
+}
+"#;
+    let bin = option_env!("CARGO_BIN_EXE_crush-run").unwrap_or("crush-run");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("term_ticker.crush");
+    std::fs::write(&path, source).unwrap();
+    let mut child = Command::new(bin)
+        .args(["run", "--term", "--time", path.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn crush-run");
+    // Keep stdin open (no input, no EOF) until the child finishes its timeout.
+    let _keep_stdin_open = child.stdin.take();
+    let out = child.wait_with_output().expect("wait");
+    drop(_keep_stdin_open);
+    assert!(
+        out.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout, "tick\nkey=null\n",
+        "spawned ticker should print before term.read_key(250) times out"
+    );
+}
