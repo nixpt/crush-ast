@@ -65,15 +65,52 @@ fn else_branch_of_not_equal_does_not_inherit_the_then_narrowing() {
     // The else branch of `x != null` sees x as NULL, not as the unwrapped
     // value: field access there must still be refused (the then-branch's
     // narrowing must not leak across branches).
-    let src = format!(
+    //
+    // Note: this holds on the fixed code AND on the pre-fix code — the
+    // return-type inference walk (which runs inside `check` before the
+    // statement checker and has no cross-branch narrowing) independently
+    // refuses `x.long` on an optional. The test that actually fails on the
+    // pre-fix statement checker is
+    // `else_branch_of_not_equal_refuses_a_typed_binding_of_x` below, which
+    // uses a check the walk does not perform (VarDecl type hints).
+    let program = crush_frontend::parse_source(&format!(
         "{}fn main() {{\n    let x = find([{{\"long\": \"a\"}}], \"a\")\n    if x != null {{ print(\"found\") }} else {{ print(x.long) }}\n}}\n",
         find_helper()
-    );
-    let result = compile_crush_source(&src);
+    ))
+    .expect("the repro parses");
+    let result = crush_frontend::semantics::SemanticAnalyzer::new().check(&program);
     let err = result.err().map(|e| e.to_string());
     assert!(
         err.as_deref().is_some_and(|e| e.contains("Cannot access field")),
         "the else branch of != null must not see x unwrapped, got: {:?}",
+        err
+    );
+}
+
+#[test]
+fn else_branch_of_not_equal_refuses_a_typed_binding_of_x() {
+    // Discriminating test for the statement checker's per-branch narrowing
+    // scopes (vega review of PR #662). The return-type inference walk never
+    // validates `let` type hints, so the hint check here is the statement
+    // checker's alone:
+    //
+    // - correct (a scope per branch): in the else of `x != null`, x is the
+    //   optional itself, so `let y: int = x` is a type mismatch;
+    // - pre-fix bug (one shared scratch scope): the then-branch narrowing
+    //   (x as the unwrapped Any) was still defined while the else body was
+    //   checked, so x read as `Any` and this compiled — the test fails.
+    let program = crush_frontend::parse_source(&format!(
+        "{}fn main() {{\n    let x = find([{{\"long\": \"a\"}}], \"a\")\n    if x != null {{ print(\"found\") }} else {{ let y: int = x\n        print(y) }}\n}}\n",
+        find_helper()
+    ))
+    .expect("the program parses");
+    let result = crush_frontend::semantics::SemanticAnalyzer::new().check(&program);
+    let err = result.err().map(|e| e.to_string());
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("Type mismatch for variable 'y'")),
+        "in the else of != null, x is the optional (not the unwrapped value), \
+         so binding it to an int must be a type mismatch, got: {:?}",
         err
     );
 }
