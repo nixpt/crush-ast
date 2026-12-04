@@ -1406,6 +1406,10 @@ fn emit_body(
                     out.push_str(&format!("{ind}{{ let v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(conv_ord_value(v)); }}\n"));
                     out.push_str(&next_pc_str);
                 }
+                "str.byte_len" => {
+                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::String(s) => s.len() as i64, other => {{ eprintln!(\"crush(aot): str.byte_len expects string, got {{other:?}}\"); std::process::exit(1); }} }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
+                    out.push_str(&next_pc_str);
+                }
                 "io.print" | "print" => {
                     // All `argc` arguments, concatenated like the VM (it used to
                     // pop one, so `console.log(a, b)` printed only `b`).

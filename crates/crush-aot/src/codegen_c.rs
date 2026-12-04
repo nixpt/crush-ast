@@ -2414,6 +2414,9 @@ fn emit_c_instr(
                 "conv.ord" | "str.ord" => {
                     out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"conv.ord: expected string\"); _push(mk_int(_conv_ord(__v.s))); } // cap_call conv.ord\n");
                 }
+                "str.byte_len" => {
+                    out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"str.byte_len: expected string\"); _push(mk_int((int64_t)strlen(__v.s))); } // cap_call str.byte_len\n");
+                }
                 "io.read_line" => {
                     out.push_str(
                         "                { _push(io_read_line_opt()); } // cap_call io.read_line\n",
