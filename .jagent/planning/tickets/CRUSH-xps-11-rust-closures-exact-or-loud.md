@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-11 |
 | **Priority** | P1 |
-| **Status** | In Progress — implementation merged in PR #213 (2026-10-15); three verification criteria are unticked |
+| **Status** | Done — implementation merged in PR #213; review matrix closed 2026-12-04 in PR #644 (every supported/refused form tied to a regression) |
 | **Phase** | M1 / SDK correctness |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-2, CRUSH-197 |
@@ -123,3 +123,31 @@ focused worktree; do not expand owned capture or closure traits in this lane.
 ## Survey 2026-10-31 (status)
 
 PR #213 merged 2026-10-15. Three other criteria are still unticked. Previous status: `In review`.
+
+
+## Review closure (2026-12-04, PR #644)
+
+| Case | Proof (test → asserted value) |
+|---|---|
+| `let add = |x: i32| x + 1; add(41)` | `crush-lang-sdk/tests/rust_source.rs::test_closure_basic` → `42` |
+| Several typed/wildcard parameters and unused arguments | corpus `typed_closure_captures` (wildcard `_` plus an unused parameter, rustc-compared); `rust_source::closure_parameters_shadow_outer_bindings_and_keep_argument_order` → `42\n100` |
+| Parameter shadows captured/outer `x` | same test: the parameter wins and the outer `100` is unchanged |
+| Scalar read and repeated mutable scalar capture calls | `rust_source::closure_reads_a_scalar_capture` → `42`; corpus `binding_captures`, `value_capture_assignment` |
+| Body declarations, effects, nested branches and early return | corpus `closure_blocks` (rustc-compared), `debug_closure` |
+| Wrong call arity and unknown body names | `rust_source::unsupported_closure_forms_fail_before_execution` → `expects 1 arguments`, `Undefined variable: missing`, after compile-time rejection |
+| Owned/move/async/destructured/ref cases | same test → `unsupported Rust move closure`, `unsupported Rust async closure`, `unsupported Rust closure parameter`; corpus `audit_move_closure`, `audit_destructured_closure` |
+| Same corpus through Rust/C AOT | `crush-aot/tests/rust_parity.rs::{rust_backend_is_exact_or_ticketed, c_backend_is_exact_or_ticketed}` (pinned CRUSH-251 refusal) |
+
+Review exit:
+
+- [x] Every supported/refused form above is tied to a regression with an exact
+      rustc-backed fixture or a frontend-only rejection; no vacuous success
+      assertion and no arbitrary runtime-error matching.
+- [x] Capture identity rechecked after xps-6/xps-7: corpus `binding_captures`,
+      `value_capture_assignment`, `audit_block_shadowing` remain exact; the
+      serialized CAST keeps binding identities (see xps-12 closure) so no
+      accepted fixture can reach an uninitialized slot.
+- [x] SDK, shared conformance and native proof recorded on the current
+      integration state; CRUSH-251 (AOT closure opcodes) stays its own ticket.
+- [x] PR #213 merged 2026-10-15; the supported closure/capture subset stays as
+      documented in the ticket body and `crush-lang-rust`'s README table.

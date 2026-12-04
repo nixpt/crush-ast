@@ -221,4 +221,22 @@ mod tests {
             "{error}"
         );
     }
+
+    /// xps-10 review matrix: an assignment used where a value is expected is
+    /// unit, evaluates its target exactly as usual, and does not disturb the
+    /// binding — a collection target keeps its xps-7 value class.
+    #[test]
+    fn an_assignment_value_is_unit_and_leaves_its_target_intact() {
+        assert_eq!(
+            run_rust("fn main() { let mut x = 1; let y = { x = 5 }; println(x); }").unwrap(),
+            "5"
+        );
+        assert_eq!(
+            run_rust(
+                "fn main() { let mut xs = [1, 2]; let y = { xs = [7, 8] }; println(xs[0]); println(xs[1]); }"
+            )
+            .unwrap(),
+            "7\n8"
+        );
+    }
 }
