@@ -334,21 +334,19 @@ if git remote get-url origin >/dev/null 2>&1; then
   git push origin "v${NEXT}"
   log "pushed ${MAIN_BRANCH} + v${NEXT} to origin"
   # A pushed tag is not a GitHub Release — the Releases page / `gh release
-  # list` only shows actual Release objects. Policy (captain, 2026-10-31,
-  # CRUSH-342; supersedes the earlier "pre-1.0 stay tag-only, cut a release at
-  # 1.0" rule): every tag gets a GitHub Release. Pre-1.0 it is marked
-  # PRE-RELEASE and not "latest" (`--prerelease --latest=false`); from 1.0 it
-  # is a normal release. release.yml then dispatches artifacts.yml, which
+  # list` only shows actual Release objects. Policy: every tag gets a GitHub
+  # Release (captain, 2026-10-31, CRUSH-342), and it is a normal release that
+  # becomes "latest" (captain, 2026-12-04; it used to be a pre-release, never
+  # latest, before 1.0). release.yml then dispatches artifacts.yml, which
   # builds the tag's binaries + crush-web pkg and attaches them to this
   # Release (creating it first if this step did not). Non-fatal: a missing
   # `gh` or an already-existing release (re-run, race) must not fail the
   # bump — the tag+push already succeeded and is the source of truth.
   if command -v gh >/dev/null 2>&1; then
-    rel_flags="--prerelease --latest=false"
-    if [ "$MA" -ge 1 ] 2>/dev/null; then rel_flags=""; fi
+    rel_flags="--latest"
     # shellcheck disable=SC2086 # rel_flags is a deliberate word-split flag list
     if gh release create "v${NEXT}" --title "v${NEXT}" --generate-notes --verify-tag ${rel_flags}; then
-      log "created GitHub Release v${NEXT} ${rel_flags:-(normal release, >= 1.0)}"
+      log "created GitHub Release v${NEXT} (normal release, latest)"
     else
       log "gh release create failed (non-fatal) — tag+push already succeeded"
     fi
