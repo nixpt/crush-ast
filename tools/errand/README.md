@@ -127,11 +127,29 @@ identical in both, and the same budget-less file fails with
 `instruction quota exceeded (1000)` in both.
 
 **Known failures.** `conformance-known-failures.txt` lists files that fail on
-main (`path | #issue | reason`), like `ticket-id-allowlist.txt` does for
-ticket IDs; the examples themselves are not edited to add `xfail` lines. A
-listed file must still fail: if it passes (or has vanished from the corpus)
-that is a REGRESSION until its line is removed, and a failure that is not
-listed fails the task. Do not add a file to silence a new failure.
+main (`path | #issue | signature | reason`), like `ticket-id-allowlist.txt`
+does for ticket IDs; the examples themselves are not edited to add `xfail`
+lines. A listed file is excused only for the recorded failure: the signature
+must be a substring of the failure text (the error text, or the
+expected-vs-actual report), otherwise it is a FAIL ("fails differently"). A
+listed file that passes, has lost its annotations or has vanished from the
+corpus is a REGRESSION until its line is removed, and a failure that is not
+listed fails the task. A missing or malformed list file is a harness error
+(exit 2). Do not add a file to silence a new failure.
+
+**Divergences from the Rust runner** (none affects the current corpus):
+
+- `sys.exit(n)`: crush-run turns it into process exit `n`, so `sys.exit(0)`
+  is a pass here, while the Rust runner reports `VmError::Exit` as an error
+  (and `sys.exit(3)` after printing is a failure here with an empty reason).
+  No corpus file calls `sys.exit`.
+- The error text is the runner's whole stderr, so `io.eprint` output and
+  compile warnings can satisfy an `expect-error:` substring that the Rust
+  runner (which sees only the error) would never have matched.
+- A runner that exits non-zero with no stdout and no stderr is treated as
+  broken (crush-run always prints a diagnostic when a program fails): the task
+  stops with exit 2 instead of counting a crash as an xfail or expected-error
+  pass. `--runner false` demonstrates it.
 
 **Output.** Counts (`pass`, `pass (expected error)`, `xpass (known failure)`,
 `FAIL`, `REGRESSION`, `skipped (no annotations)`, plus `known failure
@@ -148,7 +166,8 @@ REGRESSION, 2 when the runner cannot start or an option is unknown.
 - #652 — there is no read-only fs grant yet, so fs tasks get full `--fs`
   (design D6: file `--fs-read-only` upstream).
 - Host-cap errors are fatal even inside try/catch (ruling 5, #464), so
-  `dejavue.crush` filters non-JSON lines before `json.parse` runs.
+  `dejavue.crush` filters non-JSON lines before `json.parse` runs, and
+  `conformance.crush` asks `fs.exists` before reading the known-failures file.
 - The import loader reads through the fs sandbox: a task's `-L` directory
   must live inside its `--fs-root` (the launcher roots tasks at the repo,
   and the test suites root their sub-exec at `tools/errand`).

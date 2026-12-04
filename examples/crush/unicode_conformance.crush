@@ -1,5 +1,5 @@
 // caps: stdlib
-// Unicode conformance: s[i] per character, len() (bytes), ord/chr, iteration,
+// Unicode conformance: s[i] per character, len() (chars, #632), ord/chr, iteration,
 // expect: idx: [héd]
 // expect: neg-idx: [dh]
 // expect: u: [日語🎉!]
@@ -10,8 +10,8 @@
 // expect: chr-jp: [日]
 // expect: ord-emoji: 127881
 // expect: chr-emoji: [🎉]
-// expect: len-s: 13
-// expect: len-u: 14
+// expect: len-s: 11
+// expect: len-u: 5
 // expect: concat: [café日]
 // expect: eq: truetrue
 // expect: rebuilt: true
@@ -32,9 +32,9 @@ fn main() {
     print("chr-jp: [" + conv.chr(0x65E5) + "]")
     print("ord-emoji: " + conv.ord(u[3]))  // 🎉 U+1F389 = 127881
     print("chr-emoji: [" + conv.chr(127881) + "]")
-    // len(): pinned to BYTE length (CRUSH-114)
-    print("len-s: " + len(s))     // 11 chars, é+ö are 2B: 13
-    print("len-u: " + len(u))     // 5 chars but 3+3+3+4+1 = 14B
+    // len(): counts chars since #632 (ruling 3, supersedes CRUSH-114)
+    print("len-s: " + len(s))     // 11 chars (é+ö are 2B each, 13 bytes)
+    print("len-u: " + len(u))     // 5 chars (3+3+3+4+1 = 14 bytes)
     // concat & equality across scripts
     print("concat: [" + "café" + u[0] + "]")
     print("eq: " + (conv.chr(233) == "é") + (conv.chr(127881) == u[3]))

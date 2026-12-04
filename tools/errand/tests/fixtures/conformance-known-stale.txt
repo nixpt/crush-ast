@@ -1,1 +1,1 @@
-tools/errand/tests/fixtures/conformance-ok/gone.crush | #1 | listed but not in the corpus
+tools/errand/tests/fixtures/conformance-ok/gone.crush | #1 | boom | listed but not in the corpus

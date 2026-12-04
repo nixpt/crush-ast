@@ -24,9 +24,11 @@
 // non-zero exit (the compile and the runtime errors both end up there).
 //
 // Known failures: files that fail on main today are listed, one per line, in
-// conformance-known-failures.txt (`path | #issue | reason`). A listed file
-// must still fail — if it passes, that is a REGRESSION like an unexpected
-// xpass — and a failure that is not listed fails the task.
+// conformance-known-failures.txt (`path | #issue | signature | reason`). A
+// listed file is excused only for the recorded failure: the signature must
+// appear in the failure text, else it is a FAIL. If it passes it is a
+// REGRESSION like an unexpected xpass, and a failure that is not listed
+// fails the task.
 //
 // Usage (grants: fs, process):
 //   conformance.crush [--runner <bin>] [--root <dir>] [--corpus <dir>]...
@@ -172,7 +174,7 @@ pub fn caps_flags(caps_text, root) {
 pub fn run_crush(runner, root, path, ann) {
   let caps = caps_flags(ann["caps"], root)
   if caps["error"] != "" {
-    return {"ok": false, "output": "", "error": caps["error"]}
+    return {"ok": false, "output": "", "error": caps["error"], "crashed": false}
   }
   let argv = ["run", "--max-steps", conv.to_str(ann["budget"]), "--max-output", "1048576"]
   for f in caps["flags"] {
@@ -181,9 +183,13 @@ pub fn run_crush(runner, root, path, ann) {
   argv.push(path)
   let r = process.exec(runner, argv)
   if r["exit_code"] == 0 {
-    return {"ok": true, "output": r["stdout"], "error": ""}
+    return {"ok": true, "output": r["stdout"], "error": "", "crashed": false}
   }
-  return {"ok": false, "output": r["stdout"], "error": r["stderr"]}
+  // crush-run always prints a diagnostic when a program fails, so a failure
+  // with no output at all means the runner itself is broken (crash, signal,
+  // `false`): that must not satisfy an xfail or an expect-error.
+  let crashed = r["stdout"] == "" && r["stderr"] == ""
+  return {"ok": false, "output": r["stdout"], "error": r["stderr"], "crashed": crashed, "code": r["exit_code"]}
 }
 
 pub fn expected_output(expect) {
@@ -213,6 +219,9 @@ pub fn evaluate(runner, root, path, source) {
     return {"kind": "skip", "reason": "", "output": ""}
   }
   let res = run_crush(runner, root, path, ann)
+  if res["crashed"] {
+    return {"kind": "harness", "reason": "the runner exited " + conv.to_str(res["code"]) + " with no output at all: it crashed or is not a crush-run", "output": ""}
+  }
   if ann["has_xfail"] {
     if res["ok"] {
       return {"kind": "regression", "reason": "xfail program unexpectedly passed: " + ann["xfail"], "output": res["output"]}
@@ -241,31 +250,38 @@ pub fn evaluate(runner, root, path, source) {
 
 // ---- known failures ----
 
-// `path | #issue | reason` lines; `#` at the start of a line is a comment.
-// Returns {"paths": [...], "issues": {path: "#N"}, "reasons": {path: "..."}}.
+// `path | #issue | signature | reason` lines; `#` at the start of a line is a
+// comment. The signature is a substring the failure text must contain.
+// Returns {"paths", "issues", "sigs", "reasons", "bad"} (maps keyed by path;
+// `bad` lists malformed lines).
 pub fn parse_known(text) {
   let paths = []
   let issues = {}
+  let sigs = {}
   let reasons = {}
+  let bad = []
   for raw in source_lines(text) {
     let line = str.trim(raw)
     if collections.len(line) > 0 && str.starts_with(line, "#") == false {
       let parts = str.split(line, "|")
-      let p = str.trim(parts[0])
-      paths.push(p)
-      if collections.len(parts) > 1 {
+      if collections.len(parts) < 4 || str.trim(parts[2]) == "" {
+        bad.push(line)
+      } else {
+        let p = str.trim(parts[0])
+        paths.push(p)
         issues[p] = str.trim(parts[1])
-      } else {
-        issues[p] = ""
-      }
-      if collections.len(parts) > 2 {
-        reasons[p] = str.trim(str.join(parts[2:], "|"))
-      } else {
-        reasons[p] = ""
+        sigs[p] = str.trim(parts[2])
+        let rest = []
+        let k = 3
+        while k < collections.len(parts) {
+          rest.push(parts[k])
+          k = k + 1
+        }
+        reasons[p] = str.trim(str.join(rest, "|"))
       }
     }
   }
-  return {"paths": paths, "issues": issues, "reasons": reasons}
+  return {"paths": paths, "issues": issues, "sigs": sigs, "reasons": reasons, "bad": bad}
 }
 
 // ---- corpus discovery ----
@@ -355,16 +371,21 @@ fn main() {
     sys.exit(2)
   }
 
-  let known = {"paths": [], "issues": {}, "reasons": {}}
+  let known = {"paths": [], "issues": {}, "sigs": {}, "reasons": {}, "bad": []}
   if known_path != "" {
-    let known_text = ""
-    try {
-      known_text = fs.read(join_root(root, known_path))
-    } catch err {
-      diag.emit_diag(diag.code_io(), "error", known_path, "", "", "cannot read the known-failures file", "the file is tracked; restore it")
-      sys.exit(1)
+    let known_full = join_root(root, known_path)
+    // host-cap errors are fatal even inside try, so ask first
+    if fs.exists(known_full) == 0 {
+      diag.emit_diag(diag.code_io(), "error", known_path, "", "", "the known-failures file does not exist", "the file is tracked; restore it or drop --known-failures")
+      sys.exit(2)
     }
-    known = parse_known(known_text)
+    known = parse_known(fs.read(known_full))
+    if collections.len(known["bad"]) > 0 {
+      for b in known["bad"] {
+        diag.emit_diag(diag.code_io(), "error", known_path, "", "", "malformed known-failures line (want `path | #issue | signature | reason`): " + b, "")
+      }
+      sys.exit(2)
+    }
   }
 
   let paths = selected
@@ -396,6 +417,11 @@ fn main() {
     let o = evaluate(runner, root, p, source)
     let listed = collections.includes(known["paths"], rel) == 1
     let kind = o["kind"]
+    if kind == "harness" {
+      diag.emit_diag(diag.code_errand(), "error", rel, "", "", "runner under test is broken: " + o["reason"], "pass --runner <path to a crush-run built from this tree>")
+      print("runner under test is broken on " + rel + ": " + o["reason"])
+      sys.exit(2)
+    }
     if kind == "skip" {
       n_skip = n_skip + 1
       if listed {
@@ -403,11 +429,14 @@ fn main() {
         report.push({"kind": "regression", "file": rel, "reason": "listed as a known failure but has no annotations to fail", "output": ""})
       }
     } else if kind == "fail" {
-      if listed {
+      if listed && str.contains(o["reason"], known["sigs"][rel]) {
         n_known = n_known + 1
         if verbose {
           io.eprint("  KNOWN " + rel + " " + known["issues"][rel])
         }
+      } else if listed {
+        n_fail = n_fail + 1
+        report.push({"kind": "fail", "file": rel, "reason": "listed as a known failure " + known["issues"][rel] + " but it fails differently (recorded signature: " + known["sigs"][rel] + ")\n" + o["reason"], "output": ""})
       } else {
         n_fail = n_fail + 1
         report.push({"kind": "fail", "file": rel, "reason": o["reason"], "output": ""})

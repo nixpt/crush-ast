@@ -80,9 +80,12 @@ fn main() {
   expect_eq(failures, "caps unknown", conformance.caps_flags("fs, net", ".")["error"], "unknown `// caps:` entry 'net'")
   expect_eq(failures, "caps none", json.stringify(conformance.caps_flags("", ".")["flags"]), "[]")
   // known-failures file
-  let kn = conformance.parse_known("# c\n\nexamples/a.crush | #12 | reason | with bar\nb.crush\n")
-  expect_eq(failures, "known paths", json.stringify(kn["paths"]), "[\"examples/a.crush\",\"b.crush\"]")
+  let kn = conformance.parse_known("# c\n\nexamples/a.crush | #12 | sig text | reason | with bar\nb.crush | #1 | only three\n")
+  expect_eq(failures, "known paths", json.stringify(kn["paths"]), "[\"examples/a.crush\"]")
   expect_eq(failures, "known issue", kn["issues"]["examples/a.crush"], "#12")
+  expect_eq(failures, "known signature", kn["sigs"]["examples/a.crush"], "sig text")
+  expect_eq(failures, "known reason keeps bars", kn["reasons"]["examples/a.crush"], "reason | with bar")
+  expect_eq(failures, "known malformed", json.stringify(kn["bad"]), "[\"b.crush | #1 | only three\"]")
 
   // ---- end to end: one fixture per outcome ----
   check_one(failures, "pass.crush", 0, "pass: 1")
@@ -97,6 +100,8 @@ fn main() {
   check_one(failures, "budget_default.crush", 0, "pass (expected error): 1")
   check_one(failures, "expect_exit_unchecked.crush", 0, "pass: 1")
   // failures
+  let ep = check_one(failures, "expect_exit_prints.crush", 1, "FAIL: 1")
+  expect_true(failures, "expect-exit-only file must print nothing", str.contains(ep["stdout"], "output mismatch"))
   let mm = check_one(failures, "mismatch.crush", 1, "FAIL: 1")
   expect_true(failures, "mismatch shows the diff", str.contains(mm["stdout"], "output mismatch"))
   expect_true(failures, "mismatch NDJSON", str.contains(mm["stderr"], "\"code\":\"E-CONF\"") && str.contains(mm["stderr"], "\"file\":\"" + fx("mismatch.crush") + "\"") && str.contains(mm["stderr"], "\"line\":null"))
@@ -129,6 +134,17 @@ fn main() {
   let ks = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-stale.txt", "--corpus", "tools/errand/tests/fixtures/conformance-ok"])
   expect_eq(failures, "stale entry exit", ks["exit_code"], 1)
   expect_true(failures, "stale entry named", str.contains(ks["stdout"], "not in the corpus"))
+  let kw = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-wrongsig.txt", fx("mismatch.crush")])
+  expect_eq(failures, "listed with another signature exit", kw["exit_code"], 1)
+  expect_true(failures, "different failure is a FAIL", str.contains(kw["stdout"], "fails differently") && str.contains(kw["stdout"], "FAIL: 1"))
+  let kn2 = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-noannot.txt", fx("no_annotations.crush")])
+  expect_eq(failures, "listed unannotated exit", kn2["exit_code"], 1)
+  expect_true(failures, "listed unannotated is a REGRESSION", str.contains(kn2["stdout"], "REGRESSION: 1") && str.contains(kn2["stdout"], "no annotations"))
+  let km = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-missing.txt", fx("pass.crush")])
+  expect_eq(failures, "missing known file exit", km["exit_code"], 2)
+  expect_true(failures, "missing known file named", str.contains(km["stderr"], "known-failures file does not exist"))
+  let kb = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-malformed.txt", fx("pass.crush")])
+  expect_eq(failures, "malformed known file exit", kb["exit_code"], 2)
   let ku = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-fail.txt", fx("error_mismatch.crush")])
   expect_eq(failures, "unlisted failure still fails", ku["exit_code"], 1)
 
@@ -138,6 +154,13 @@ fn main() {
   let norun = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "tools/errand/no-such-runner", fx("pass.crush")])
   expect_eq(failures, "missing runner exit", norun["exit_code"], 2)
   expect_true(failures, "missing runner message", str.contains(norun["stderr"], "cannot start the runner under test"))
+
+  // a runner that dies silently is a harness error, never an xfail/expect-error pass
+  let dead = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "false", fx("xfail_fails.crush")])
+  expect_eq(failures, "crashing runner exit", dead["exit_code"], 2)
+  expect_true(failures, "crashing runner message", str.contains(dead["stdout"], "runner under test is broken") && str.contains(dead["stdout"], "xpass") == false)
+  let dead2 = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "false", fx("expected_error.crush")])
+  expect_eq(failures, "crashing runner vs expect-error exit", dead2["exit_code"], 2)
 
   if collections.len(failures) > 0 {
     io.eprint("conformance_tests: " + conv.to_str(collections.len(failures)) + " failing")

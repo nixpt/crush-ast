@@ -1,0 +1,6 @@
+// expect-exit: 0
+// An expect-exit-only file expects EMPTY output (no expect lines), so a
+// program that prints fails, like the Rust runner.
+fn main() {
+  print("surprise")
+}

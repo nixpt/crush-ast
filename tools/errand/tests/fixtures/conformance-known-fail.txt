@@ -1,2 +1,2 @@
 # a comment
-tools/errand/tests/fixtures/conformance/mismatch.crush | #1 | listed and failing
+tools/errand/tests/fixtures/conformance/mismatch.crush | #1 | output mismatch | listed and failing
