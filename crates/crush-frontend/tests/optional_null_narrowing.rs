@@ -61,6 +61,24 @@ fn narrowed_then_branch_admits_field_access_without_cast() {
 }
 
 #[test]
+fn else_branch_of_not_equal_does_not_inherit_the_then_narrowing() {
+    // The else branch of `x != null` sees x as NULL, not as the unwrapped
+    // value: field access there must still be refused (the then-branch's
+    // narrowing must not leak across branches).
+    let src = format!(
+        "{}fn main() {{\n    let x = find([{{\"long\": \"a\"}}], \"a\")\n    if x != null {{ print(\"found\") }} else {{ print(x.long) }}\n}}\n",
+        find_helper()
+    );
+    let result = compile_crush_source(&src);
+    let err = result.err().map(|e| e.to_string());
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("Cannot access field")),
+        "the else branch of != null must not see x unwrapped, got: {:?}",
+        err
+    );
+}
+
+#[test]
 fn narrowed_else_branch_admits_field_access_without_cast() {
     let src = format!(
         "{}fn main() {{\n    let x = find([{{\"long\": \"a\"}}], \"a\")\n    if x == null {{ print(\"missing\") }} else {{ print(x.long) }}\n}}\n",

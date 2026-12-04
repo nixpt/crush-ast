@@ -443,9 +443,10 @@ impl SemanticAnalyzer {
                 check_condition("If", &cond_type)?;
                 // Null-narrowing (CRUSH-346): inside `if x != null { … }` a
                 // variable of an inferred-optional type is the unwrapped value;
-                // `x == null` mirrors the narrowing into the else branch. The
-                // narrowed binding is defined in a scratch scope so it cannot
-                // outlive the branch.
+                // `x == null` mirrors the narrowing into the else branch. Each
+                // branch gets its OWN scratch scope, so the then-branch's
+                // narrowing can never be visible while the else body is
+                // checked (and vice versa), and neither outlives the branch.
                 let then_narrow = self.null_narrowing(condition, true);
                 let else_narrow = self.null_narrowing(condition, false);
                 self.enter_scope();
@@ -453,16 +454,20 @@ impl SemanticAnalyzer {
                     self.define_var(name, ty.clone());
                 }
                 let then_result = self.check_block(then_body);
-                if else_body.is_some()
-                    && let Some((name, ty)) = &else_narrow
-                {
-                    self.define_var(name, ty.clone());
-                }
+                self.exit_scope();
+
                 let else_result = match else_body {
-                    Some(eb) => self.check_block(eb),
+                    Some(eb) => {
+                        self.enter_scope();
+                        if let Some((name, ty)) = &else_narrow {
+                            self.define_var(name, ty.clone());
+                        }
+                        let result = self.check_block(eb);
+                        self.exit_scope();
+                        result
+                    }
                     None => Ok(()),
                 };
-                self.exit_scope();
                 then_result?;
                 else_result?;
             }
