@@ -334,6 +334,7 @@ impl HostCapsBuilder {
             args: self.script_args.clone(),
         }));
         caps.register(Box::new(SysExitCap));
+        caps.register(Box::new(IoIsTtyCap));
         caps.grant_polyglot(&self.polyglot);
         if let Some(executor) = self.polyglot_executor.clone() {
             caps.set_polyglot_executor(executor);
@@ -1121,6 +1122,49 @@ impl HostCap for SysArgsCap {
         Ok(Some(Value::new_array(
             self.args.iter().cloned().map(Value::Str).collect(),
         )))
+    }
+}
+
+/// `io.is_tty(stream?)`: whether `"stdout"` (default), `"stderr"`, or
+/// `"stdin"` is attached to an interactive terminal.
+pub struct IoIsTtyCap;
+impl HostCap for IoIsTtyCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "io.is_tty".to_string(),
+            argc: None,
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use std::io::IsTerminal;
+        let which = match args.as_slice() {
+            [] => "stdout",
+            [Value::Str(s)] => s.as_str(),
+            [other] => {
+                return Err(format!(
+                    "io.is_tty: expected stream name ('stdout'|'stderr'|'stdin'), got {}",
+                    other.type_name()
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "io.is_tty: expected 0 or 1 argument, got {}",
+                    args.len()
+                ));
+            }
+        };
+        let is_tty = match which {
+            "stdout" => std::io::stdout().is_terminal(),
+            "stderr" => std::io::stderr().is_terminal(),
+            "stdin" => std::io::stdin().is_terminal(),
+            other => {
+                return Err(format!(
+                    "io.is_tty: unknown stream '{other}' (expected 'stdout', 'stderr', or 'stdin')"
+                ));
+            }
+        };
+        Ok(Some(Value::Bool(is_tty)))
     }
 }
 
