@@ -40,7 +40,7 @@ required-features = ["debug"]
 # crush-debugger, whose crush-vm dependency has default features, so the wasm
 # build (crush-web) leaves it off along with the other defaults.
 debug = ["dep:crush-debugger"]
-default = ["native-plugins", "debug", "tcp", "tcp-tls", "polyglot-python", "polyglot-javascript", "polyglot-javascript-swc", "polyglot-rust", "stdlib", "net", "term"]
+default = ["native-plugins", "debug", "tcp", "tcp-tls", "polyglot-python", "polyglot-javascript", "polyglot-javascript-swc", "polyglot-rust", "stdlib", "net", "term", "repl-helper"]
 # `net.http_*` (ureq). On by default (CRUSH-264): still grant-gated, a program
 # using `net.*` is refused unless run with `--net`. Cargo features are
 # per-package, not per-binary, so the binaries cannot take it alone; embedders

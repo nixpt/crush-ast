@@ -994,11 +994,129 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
     Ok(())
 }
 
+#[cfg(feature = "repl-helper")]
+fn collect_completion_symbols(state: &ReplState, config: &ReplConfig) -> Vec<String> {
+    let mut syms = Vec::new();
+    for name in state.functions.keys() {
+        if name == "main" || name.starts_with("__") {
+            continue;
+        }
+        if let Some((prefix, rest)) = name.rsplit_once("::") {
+            let qual = prefix.rsplit("::").next().unwrap_or(prefix);
+            syms.push(qual.to_string());
+            syms.push(format!("{qual}.{rest}"));
+        } else {
+            syms.push(name.clone());
+        }
+    }
+    for stmt in &state.main_statements {
+        if let Statement::VarDecl { name, .. } = stmt
+            && !name.starts_with("__")
+        {
+            syms.push(name.clone());
+        }
+    }
+    for name in state.structs.keys() {
+        syms.push(name.clone());
+    }
+    for pkg in &config.packages {
+        syms.push(pkg.name.clone());
+    }
+    syms
+}
+
+#[cfg(feature = "repl-helper")]
+fn repl_history_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+        })?;
+    Some(base.join("crush").join("repl_history"))
+}
+
+enum ReadOutcome {
+    Line(String),
+    #[cfg(feature = "repl-helper")]
+    Interrupted,
+    Eof,
+}
+
+enum LineReader<'a> {
+    Piped(io::StdinLock<'a>),
+    #[cfg(feature = "repl-helper")]
+    Interactive {
+        editor: Box<rustyline::Editor<crate::repl_helper::CrushHelper>>,
+        history_path: Option<std::path::PathBuf>,
+    },
+}
+
+impl<'a> LineReader<'a> {
+    fn next_line(
+        &mut self,
+        prompt: &str,
+        #[cfg_attr(not(feature = "repl-helper"), allow(unused_variables))] state: &ReplState,
+        #[cfg_attr(not(feature = "repl-helper"), allow(unused_variables))] config: &ReplConfig,
+    ) -> anyhow::Result<ReadOutcome> {
+        match self {
+            LineReader::Piped(input) => {
+                print!("{}", crate::theme::format_repl_prompt(prompt));
+                io::stdout().flush()?;
+                let mut line = String::new();
+                let read = input.read_line(&mut line)?;
+                if read == 0 {
+                    Ok(ReadOutcome::Eof)
+                } else {
+                    Ok(ReadOutcome::Line(
+                        line.trim_end_matches(['\r', '\n']).to_string(),
+                    ))
+                }
+            }
+            #[cfg(feature = "repl-helper")]
+            LineReader::Interactive { editor, .. } => {
+                if let Some(helper) = editor.helper_mut() {
+                    helper.set_prompt(crate::theme::format_repl_prompt(prompt));
+                    helper.set_symbols(collect_completion_symbols(state, config));
+                }
+                match editor.readline(prompt) {
+                    Ok(line) => {
+                        if !line.trim().is_empty() {
+                            editor.add_history_entry(&line);
+                        }
+                        Ok(ReadOutcome::Line(line))
+                    }
+                    Err(rustyline::error::ReadlineError::Interrupted) => {
+                        Ok(ReadOutcome::Interrupted)
+                    }
+                    Err(rustyline::error::ReadlineError::Eof) => Ok(ReadOutcome::Eof),
+                    Err(e) => Err(e.into()),
+                }
+            }
+        }
+    }
+
+    fn save_history(&mut self) {
+        #[cfg(feature = "repl-helper")]
+        if let LineReader::Interactive {
+            editor,
+            history_path: Some(path),
+        } = self
+        {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = editor.save_history(path);
+        }
+    }
+}
+
 pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
     check_stdlib_available(&config)?;
     crate::theme::init_styling();
     let stdin = io::stdin();
-    let mut input = stdin.lock();
     let mut state = ReplState::new();
     let mut pending = String::new();
 
@@ -1032,20 +1150,49 @@ pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
     }
     println!("Type \x1b[1;36m.help\x1b[0m for commands, \x1b[1;31m.quit\x1b[0m to exit.\n");
 
-    loop {
-        if pending.is_empty() {
-            print!("{}", crate::theme::format_repl_prompt("crush> "));
-        } else {
-            print!("{}", crate::theme::format_repl_prompt("...> "));
+    let mut reader = {
+        #[cfg(feature = "repl-helper")]
+        {
+            if interactive {
+                match rustyline::Editor::new() {
+                    Ok(mut editor) => {
+                        editor.set_helper(Some(crate::repl_helper::CrushHelper::new()));
+                        let history_path = repl_history_path();
+                        if let Some(ref p) = history_path {
+                            let _ = editor.load_history(p);
+                        }
+                        LineReader::Interactive {
+                            editor: Box::new(editor),
+                            history_path,
+                        }
+                    }
+                    Err(_) => LineReader::Piped(stdin.lock()),
+                }
+            } else {
+                LineReader::Piped(stdin.lock())
+            }
         }
-        io::stdout().flush()?;
+        #[cfg(not(feature = "repl-helper"))]
+        {
+            LineReader::Piped(stdin.lock())
+        }
+    };
 
-        let mut line = String::new();
-        let read = input.read_line(&mut line)?;
-        if read == 0 {
-            break;
-        }
-        let line = line.trim_end_matches(['\r', '\n']).to_string();
+    loop {
+        let prompt = if pending.is_empty() {
+            "crush> "
+        } else {
+            "...> "
+        };
+        let line = match reader.next_line(prompt, &state, &config)? {
+            ReadOutcome::Line(l) => l,
+            #[cfg(feature = "repl-helper")]
+            ReadOutcome::Interrupted => {
+                pending.clear();
+                continue;
+            }
+            ReadOutcome::Eof => break,
+        };
         let trimmed = line.trim();
 
         if pending.is_empty() && is_meta_command(trimmed) {
@@ -1156,6 +1303,7 @@ pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
         }
     }
 
+    reader.save_history();
     Ok(())
 }
 
