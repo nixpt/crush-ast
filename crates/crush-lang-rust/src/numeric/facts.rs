@@ -386,6 +386,16 @@ fn error(meta: &Meta, reason: &str) -> anyhow::Error {
     )
 }
 
+/// The width of a narrow (`i8`..`u32`) integer fact: arithmetic with such an
+/// operand wraps at it (#624). `i64` is the guest's own width, and
+/// `u64`/`usize` are bounded refusals, so neither wraps.
+fn narrow_width(ty: &Ty) -> Option<Integer> {
+    match ty {
+        Ty::Int(i) if !i.bounded() && i.bits < 64 => Some(*i),
+        _ => None,
+    }
+}
+
 struct Check<'a> {
     signatures: &'a HashMap<String, Signature>,
     summaries: &'a HashMap<String, Fact>,
@@ -508,7 +518,54 @@ impl<'a> Check<'a> {
                         Some(e) => self.expr(e, expected)?,
                         None => Fact::scalar(Ty::Other),
                     };
-                    let fact = fact.coerce(&self.result);
+                    let mut fact = fact.coerce(&self.result);
+                    // A narrow return type normalizes what the function
+                    // yields (#624): recursive calls and unproven producers
+                    // wrap at the width instead of refusing, so every
+                    // i32/u32-returning call yields a canonical value. (In
+                    // a lambda the enclosing signature means nothing; those
+                    // stay legacy until capture analysis exists.)
+                    if let (Some(e), Ty::Int(i)) = (value.as_mut(), &self.result)
+                        && !i.bounded()
+                        && i.bits < 64
+                        && !self.in_lambda
+                        && (!fact.exact
+                            || fact.range.is_none_or(|(lo, hi)| {
+                                let (min, max) = i.bounds();
+                                lo < min || hi > max
+                            }))
+                    {
+                        let inner = std::mem::replace(
+                            e,
+                            E::BoolLiteral {
+                                value: false,
+                                meta: Meta::new(),
+                            },
+                        );
+                        let mut wrap_meta = meta.clone();
+                        wrap_meta.insert("rust_numeric_suffix".into(), json!(i.name));
+                        *e = E::Call {
+                            function: CAST.to_string(),
+                            args: vec![
+                                inner,
+                                E::IntLiteral {
+                                    value: i.bits.into(),
+                                    meta: Meta::new(),
+                                },
+                                E::BoolLiteral {
+                                    value: i.signed,
+                                    meta: Meta::new(),
+                                },
+                            ],
+                            meta: wrap_meta,
+                        };
+                        fact = Fact {
+                            ty: Ty::Int(*i),
+                            range: Some(i.bounds()),
+                            exact: true,
+                        }
+                        .coerce(&self.result);
+                    }
                     if self.strict && self.result.bounded() && !fact.exact {
                         return Err(error(
                             meta,
@@ -720,47 +777,45 @@ impl<'a> Check<'a> {
                         }
                     }
                     // Narrow typed arithmetic normalizes at the operation
-                    // (CRUSH-xps-8 8c): the VM computes in guest i64, so a
-                    // `u8` add must wrap like `rustc -O` instead of printing
-                    // the widened intermediate. The wrap reuses the dynamic
-                    // cast intrinsic, which every engine already evaluates
-                    // exactly; the node is rewritten after its walk.
-                    let wrap = if matches!(operator.as_str(), "+" | "-" | "*")
-                        && !self.in_lambda
-                        && l.exact
-                        && r.exact
-                        && l.ty == r.ty
-                        && let Ty::Int(i) = &l.ty
-                        && !i.bounded()
-                        && i.bits < 64
-                        && let (Some((a, b)), Some((c, d))) = (l.range, r.range)
-                    {
-                        let (lo, hi) = match operator.as_str() {
-                            "+" => (a + c, b + d),
-                            "-" => (a - d, b - c),
-                            _ => {
-                                let products = [a * c, a * d, b * c, b * d];
-                                (
-                                    *products.iter().min().unwrap(),
-                                    *products.iter().max().unwrap(),
-                                )
-                            }
-                        };
-                        let (min, max) = i.bounds();
-                        let in_width = lo >= min && hi <= max;
-                        if in_width {
-                            // binary() already proves this exact with the
-                            // tighter range; keep it unwrapped.
-                            None
-                        } else {
-                            // Proven operands wrap at the width
-                            // unconditionally (#624): the guest computes in
-                            // i64, so an extreme `u32 *` product can still
-                            // hit the VM's loud arithmetic-overflow error
-                            // where rustc -O wraps — a divergence that
-                            // fails loudly, never silently.
-                            Some((*i, meta.clone()))
+                    // (CRUSH-xps-8 8c, #624): the guest computes in i64, so
+                    // ANY `+`/`-`/`*` with a narrow-typed operand wraps at
+                    // that width — proven operands or not. That is exactly
+                    // rustc -O's per-operation wrapping, it keeps every
+                    // i32-range intermediate inside the guest i64, and it is
+                    // why written loop accumulators and recursive calls wrap
+                    // instead of refusing (the #625 review demand). Only
+                    // when the ranges already prove the result stays in
+                    // width does binary()'s tighter unwrapped fact stand; an
+                    // extreme `u32 *` product can still hit the VM's loud
+                    // arithmetic-overflow error where rustc -O wraps —
+                    // loud, never silent.
+                    let narrow = narrow_width(&l.ty).or_else(|| narrow_width(&r.ty));
+                    let proven_in_width = match (narrow, l.range, r.range) {
+                        (Some(i), Some((a, b)), Some((c, d))) => {
+                            let (lo, hi) = match operator.as_str() {
+                                "+" => (a + c, b + d),
+                                "-" => (a - d, b - c),
+                                "*" => {
+                                    let products = [a * c, a * d, b * c, b * d];
+                                    (
+                                        *products.iter().min().unwrap(),
+                                        *products.iter().max().unwrap(),
+                                    )
+                                }
+                                _ => (0, 0),
+                            };
+                            let (min, max) = i.bounds();
+                            l.exact && r.exact && lo >= min && hi <= max
                         }
+                        _ => false,
+                    };
+                    let wrap = if matches!(operator.as_str(), "+" | "-" | "*")
+                        && l.ty != Ty::F64
+                        && r.ty != Ty::F64
+                        && let Some(i) = narrow
+                        && !proven_in_width
+                    {
+                        Some((i, meta.clone()))
                     } else {
                         None
                     };
@@ -800,18 +855,6 @@ impl<'a> Check<'a> {
                         return Err(error(
                             meta,
                             "bounded unsigned arithmetic needs a proven canonical integer result",
-                        ));
-                    }
-                    if self.strict
-                        && !fact.exact
-                        && matches!(operator.as_str(), "+" | "-" | "*")
-                        && let Ty::Int(i) = &fact.ty
-                        && !i.bounded()
-                        && i.bits < 64
-                    {
-                        return Err(error(
-                            meta,
-                            "narrow integer arithmetic needs proven canonical operands for its exact width wrap; written bindings and mixed widths are unsupported",
                         ));
                     }
                     fact

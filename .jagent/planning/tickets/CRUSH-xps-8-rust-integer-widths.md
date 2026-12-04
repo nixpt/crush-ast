@@ -204,9 +204,28 @@ probe pinned (2147483600 + 100 printed 2147483700; rustc -O wraps to
   through the public SDK. Still legacy: `/`, `%`, shifts, unsuffixed
   literal i32 default-typing (no narrow hint to activate on), i64/u64.
 
-Validation: rust walker 19, rustc_corpus 11, rust_numeric 6,
-rust_formatting 6, AOT rust_parity 6 — green; full workspace `cargo test`
-and `cargo clippy --all-targets` green (recorded in the PR).
+### Review amendments on #625 (seal f40d6d86)
+
+The first #624 cut refused unproven narrow arithmetic, which broke
+ordinary code that runs on main: a written loop accumulator (`let mut
+s: i32 = 0; for i in 0..10 { s = s + i; }` → 45) and recursive i32 fib
+(→ 6765) were refused. Per review, the wrap now applies to ANY
+`+`/`-`/`*` with a narrow-typed operand — proven or not — which is
+exactly rustc -O's per-operation wrapping and keeps every i32-range
+intermediate inside the guest i64; narrow-typed returns normalize
+through the same intrinsic (recursive calls yield canonical values, so
+their summaries converge trusted in the fixed point); the narrow
+refusal is gone. New exact corpus entries: `numeric_loop_accumulator`
+(45), `numeric_fib_i32` (6765), `numeric_fnv_u32` (3795608245, a u32
+multiply loop); the rustc_corpus VM quota moves 500k → 2M (a runaway
+guard, not a policy line — normalized returns cost a few extra
+instructions per call). Still refused loudly: casts of unproven values
+(xps-8's conservative cast policy) and u64/usize arithmetic.
+
+Validation (amended): rust walker 19, rustc_corpus 11, rust_numeric 6,
+rust_methods 7, rust_formatting 6, AOT rust_parity 6 — green; full
+workspace `cargo test` 336 suites green, `cargo clippy --all-targets`
+clean, rustfmt clean on changed files.
 
 ## First implementation slice
 
