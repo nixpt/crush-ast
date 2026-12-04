@@ -1,0 +1,243 @@
+# pheobe as a pull-request REVIEWER (trial). It reads the diff and writes
+# review.md; a second job posts that file as ONE comment. It never pushes,
+# never opens a PR and never changes code.
+#
+# Trust gate: the `pheobe-review` label (set by someone with triage rights) on a
+# SAME-REPO pull request. Fork PRs are skipped: PR text is untrusted prompt
+# input and this job holds a model API key. No pull_request_target.
+# Design notes and the security proof: .github/pheobe/README.md
+name: pheobe-review
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number (same-repo PRs only)"
+        required: true
+        type: string
+      sha:
+        description: "PR commit to review (optional; default: the PR head)"
+        required: false
+        type: string
+      post_comment:
+        description: "Post the review as a PR comment"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+env:
+  PHEOBE_MODEL: redhatai-kimi-k3-nvfp4
+  PHEOBE_BASE_URL: https://api.packet.ai/v1
+
+jobs:
+  review:
+    name: review
+    # A `labeled` event only counts for the pheobe-review label; any other
+    # event needs the label to be on the PR. Same-repo head only.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.action != 'labeled' || github.event.label.name == 'pheobe-review') &&
+       contains(github.event.pull_request.labels.*.name, 'pheobe-review'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Job level, so a skipped job (another label, no label) cannot cancel a running review.
+    concurrency:
+      group: pheobe-review-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
+    # The job that holds the model key can read, never write.
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      gate: ${{ steps.collect.outputs.gate }}
+    steps:
+      - name: Start clock
+        run: echo "PHEOBE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      # The review tooling comes from the workflow's own ref, kept apart from the
+      # code under review.
+      - name: Check out the review tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: tools
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      - name: Resolve the PR and save its text as data files
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          INPUT_SHA: ${{ github.event.pull_request.head.sha || inputs.sha }}
+          CTX_DIR: ${{ runner.temp }}/pheobe-ctx
+        run: bash tools/.github/pheobe/resolve-pr.sh
+
+      - name: Check out the PR head (full history)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.resolve.outputs.head_sha }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Write the review context (diff, file list, PR text) into the checkout
+        working-directory: repo
+        env:
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+          CTX_DIR: ${{ runner.temp }}/pheobe-ctx
+        run: bash "$GITHUB_WORKSPACE/tools/.github/pheobe/build-context.sh"
+
+      # strict = bubblewrap with the network off. Ubuntu 24.04 blocks
+      # unprivileged user namespaces by default; the runner is a throwaway VM.
+      - name: Sandbox prerequisites (bubblewrap)
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
+          if bwrap --unshare-pid --unshare-net --ro-bind / / true; then
+            echo "bwrap works"
+          else
+            echo "::warning::bwrap does not work here; pheobe's bash tool will fail closed (read/grep/write still work)"
+          fi
+
+      # pheobe 1.4.1 passes its whole environment to model-run commands and its
+      # read tool accepts ../ paths, so a key in pheobe's environment is readable
+      # by the model. The key therefore never goes to pheobe: a loopback proxy
+      # holds it (stdin only, non-dumpable process) and pheobe gets a throwaway
+      # token. Proof: .github/pheobe/tests/security.sh
+      - name: Start the key proxy
+        id: proxy
+        env:
+          UPSTREAM_KEY: ${{ secrets.PHEOBE_API_KEY }}
+        run: |
+          if [ -z "$UPSTREAM_KEY" ]; then
+            echo "::error::secret PHEOBE_API_KEY is not set (or not visible to this run)"
+            exit 1
+          fi
+          umask 077
+          tok="local-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '%s' "$tok" > "$RUNNER_TEMP/proxy.token"
+          printf '%s\n' "$UPSTREAM_KEY" | env -u UPSTREAM_KEY setsid nohup \
+            python3 tools/.github/pheobe/key-proxy.py "$RUNNER_TEMP/proxy.port" "$PHEOBE_BASE_URL" "$RUNNER_TEMP/proxy.token" \
+            > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/proxy.pid"
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/proxy.port" ] && break; sleep 0.2; done
+          [ -s "$RUNNER_TEMP/proxy.port" ] || { echo "::error::key proxy did not start"; exit 1; }
+          echo "token=$tok" >> "$GITHUB_OUTPUT"
+          echo "url=http://127.0.0.1:$(cat "$RUNNER_TEMP/proxy.port")/v1" >> "$GITHUB_OUTPUT"
+
+      - name: Write the task file
+        run: |
+          install -m 0755 -d "$RUNNER_TEMP/review-tools"
+          cp tools/.github/pheobe/check-review.sh "$RUNNER_TEMP/review-tools/check-review.sh"
+          bash tools/.github/pheobe/make-task.sh repo "$RUNNER_TEMP/review-tools/check-review.sh" "$RUNNER_TEMP/review-task.json"
+
+      - name: pheobe review
+        id: pheobe
+        uses: nixpt/run-pheobe@07a6ef49ee8c334bea77516ffd7f9771b0e3ddef # v1
+        with:
+          version: "1.4.1"
+          sha256: 189ef49fd7358a93727ee93be7ca73e34acee0a6a33c69312f0597f2b352bac3
+          task-file: ${{ runner.temp }}/review-task.json
+          working-directory: repo
+          base-url: ${{ steps.proxy.outputs.url }}
+          model: ${{ env.PHEOBE_MODEL }}
+          api-key: ${{ steps.proxy.outputs.token }}
+          open-pr: "false"
+          fail-on-error: "false"
+          upload-report: "true"
+          artifact-name: pheobe-report-pr${{ github.event.pull_request.number || inputs.pr }}
+
+      - name: Stop the key proxy
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/proxy.pid" ] && kill "$(cat "$RUNNER_TEMP/proxy.pid")" 2> /dev/null || true
+
+      - name: Collect review.md and the summary
+        id: collect
+        if: always()
+        env:
+          WORKTREE: ${{ steps.pheobe.outputs.worktree }}
+          STATUS: ${{ steps.pheobe.outputs.status }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: |
+          out="$RUNNER_TEMP/review-out"; mkdir -p "$out"
+          gate=none
+          # a symlinked review.md could point at any runner file: refuse it
+          if [ -n "$WORKTREE" ] && [ -f "$WORKTREE/review.md" ] && [ ! -L "$WORKTREE/review.md" ]; then
+            cp "$WORKTREE/review.md" "$out/review.md"
+            if bash tools/.github/pheobe/check-review.sh "$out/review.md"; then gate=pass; else gate=fail; fi
+          fi
+          secs=$(( $(date +%s) - PHEOBE_T0 ))
+          echo "gate=$gate" >> "$GITHUB_OUTPUT"
+          {
+            echo "### pheobe review"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| model | \`$PHEOBE_MODEL\` |"
+            echo "| reviewed sha | \`${HEAD_SHA:-unknown}\` |"
+            echo "| pheobe status | \`${STATUS:-did not run}\` |"
+            echo "| review.md gate | \`$gate\` |"
+            echo "| runtime | ${secs}s |"
+            if [ "$gate" != pass ]; then
+              echo
+              echo "**No usable review.md.** See the step log and the \`pheobe-report\` artifact."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload review.md
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pheobe-review-pr${{ github.event.pull_request.number || inputs.pr }}
+          path: ${{ runner.temp }}/review-out/review.md
+          if-no-files-found: ignore
+
+  comment:
+    name: comment
+    needs: review
+    if: >-
+      always() && needs.review.result != 'skipped' && needs.review.result != 'cancelled' &&
+      (github.event_name == 'pull_request' || inputs.post_comment == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # No model, no key, no PR code here: only this job can write to the PR.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the review tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      - name: Fetch review.md
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pheobe-review-pr${{ github.event.pull_request.number || inputs.pr }}
+          path: ${{ runner.temp }}/review-in
+
+      - name: Post or update the review comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          HEAD_SHA: ${{ needs.review.outputs.head_sha }}
+          GATE: ${{ needs.review.outputs.gate }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_FILE: ${{ runner.temp }}/review-in/review.md
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
+          HEAD_SHA="${HEAD_SHA:-unknown}" GATE="${GATE:-none}" MODEL="$PHEOBE_MODEL" \
+            bash .github/pheobe/post-comment.sh
