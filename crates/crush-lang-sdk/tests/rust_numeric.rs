@@ -91,6 +91,85 @@ fn narrow_overflow_wraps_like_rustc_release() {
     }
 }
 
+const NL: &str = "\n";
+
+#[test]
+fn wrapping_methods_wrap_at_their_width_like_rustc_release() {
+    // CRUSH-xps-8: `wrapping_*` is total arithmetic — rustc defines it to
+    // wrap at the operand's width, so the guest must do exactly that.
+    // `wrapping_div(MIN, -1)` is MIN (the one division rustc allows to
+    // overflow); `wrapping_neg(MIN)` is MIN; shifts mask the count like
+    // every other shift. Values are the rustc -O outputs of the corpus
+    // fixture of the same family.
+    for (source, expected) in [
+        (
+            r#"fn add(a: i32, b: i32) -> i32 { a.wrapping_add(b) } fn main() { println!("{}", add(2147483647, 1)); }"#,
+            format!("-2147483648{NL}"),
+        ),
+        (
+            r#"fn main() { println!("{}", (-2147483648i32).wrapping_neg()); }"#,
+            format!("-2147483648{NL}"),
+        ),
+        (
+            r#"fn main() { println!("{}", (-2147483648i32).wrapping_div(-1)); }"#,
+            format!("-2147483648{NL}"),
+        ),
+        (
+            r#"fn main() { println!("{}", (1i32).wrapping_shl(33)); }"#,
+            format!("2{NL}"),
+        ),
+        (
+            r#"fn main() { println!("{}", (200u8).wrapping_mul(2)); }"#,
+            format!("144{NL}"),
+        ),
+        (
+            // u32*u32 past the guest i64 wraps mod 2^32 (the #651 review).
+            r#"fn main() { println!("{}", 4294967295u32.wrapping_mul(4294967295)); }"#,
+            format!("1{NL}"),
+        ),
+        (
+            r#"fn mul(a: u32, b: u32) -> u32 { a.wrapping_mul(b) } fn main() { println!("{}", mul(4294967294, 4294967294)); }"#,
+            format!("4{NL}"),
+        ),
+        (
+            // i64 `<<` wraps at the sign bit like rustc -O.
+            r#"fn main() { println!("{}", 1i64 << 63); }"#,
+            format!("-9223372036854775808{NL}"),
+        ),
+        (
+            r#"fn main() { println!("{}", (-9223372036854775808i64).wrapping_shl(1)); }"#,
+            format!("0{NL}"),
+        ),
+    ] {
+        let program = compile_rust_source(source).unwrap();
+        let result = Runtime::new()
+            .with_host_caps(HostCapsBuilder::new().stdlib(true).build())
+            .run(&program)
+            .unwrap();
+        assert_eq!(result.output, expected, "{source}");
+    }
+    // An unsuffixed receiver is E0689 in rustc — inherent methods need a
+    // concrete type, the i32 fallback never rescues one, bare literal or
+    // fallback-bound variable alike — and an i64 receiver has no width below
+    // the guest's own i64. Both are refused loudly, never wrapped somewhere
+    // else.
+    for source in [
+        r#"fn main() { println!("{}", 2147483647.wrapping_add(1)); }"#,
+        r#"fn main() { let n = 1i64; println!("{}", n.wrapping_add(1)); }"#,
+    ] {
+        let error = format!("{:#}", compile_rust_source(source).unwrap_err());
+        let needle = if source.contains("2147483647.wrapping_add") {
+            "ambiguous numeric type"
+        } else {
+            "needs a narrow integer receiver"
+        };
+        assert!(
+            error.contains(needle) && error.contains("CRUSH-xps-8") && error.contains(" at 1:"),
+            "{source}: {error}"
+        );
+    }
+}
+
 #[test]
 fn crush_arithmetic_keeps_its_existing_policy() {
     let program =

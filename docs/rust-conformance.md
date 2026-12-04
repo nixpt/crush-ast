@@ -59,7 +59,10 @@ routing is available.
 | Implicit owned transfers, nested clones, borrowed views, `pop`/`unwrap`, indexed writes, owned captures | Rejected with location (CRUSH-xps-7) |
 | Other mutable string operations and struct value semantics | Rejected; CRUSH-xps-7 and COSM K3 |
 | Proven integer casts, lengths and bounded unsigned values | Exact within the numeric proof profile; unproven cases refused (CRUSH-xps-8) |
-| Typed arithmetic and release overflow | Known silent divergence; CRUSH-xps-8 remains open |
+| Typed arithmetic and release overflow | Narrow `+ - * / %` wrap at their width at every step, matching rustc -O (#623/#624/#625) |
+| Shifts and division edges | rustc -O shift semantics for every type except u64: counts mask by the operand width and `<<` wraps at it (`1i32 << 33` is `2`; `1i64 << 63` is `i64::MIN` — i64 lowers to the wrapping kernel, since the VM's own `<<` is checked); constant out-of-range counts, division by zero and `MIN / -1` are refused at source where rustc denies them; runtime `MIN / -1` wraps at the width. u64 shifts are refused at compile (`bounded unsigned method needs a proven compatible numeric result`), as are u64 literals above `i64::MAX` (CRUSH-xps-8, PR #650 + review) |
+| `wrapping_*` methods | Exact at narrow widths, computed in i128 where the product would overflow the guest (`u32` `wrapping_mul(MAX, MAX)` is `1`); `wrapping_div(MIN, -1)` and `wrapping_neg(MIN)` are `MIN`; `wrapping_shl/shr` on `i64` work (masked, wrapping). On an `i64` receiver every other `wrapping_*` form is refused loudly — local binding, parameter and suffixed literal alike — because no width below the guest's i64 exists; the one accepted-divergence is a fallback-bound variable receiver, where rustc refuses (E0689) and crush accepts with the value-correct result. An unsuffixed bare-literal receiver is refused like rustc's E0689 (CRUSH-xps-8) |
+| Unsuffixed integer literals | Rust's default `i32`: constant `+ - *` that leaves i32 is refused like rustc's `deny(arithmetic_overflow)` (CRUSH-xps-8) |
 | Proven typed `{:?}` / `{name:?}` | Shared kernel on SDK VM/Rust AOT; C refuses dynamic calls pending its bridge (CRUSH-xps-9) |
 | Walker assignments / loops | Exact baseline; CRUSH-xps-10 |
 | Supported closures | Exact on VM; AOT rejects closure opcodes (CRUSH-251) |
@@ -145,8 +148,10 @@ Float/char/pointer casts, 128-bit integers, unknown aliases, unproven producers,
 recursive or indirect calls, and casts inside closures remain refused. Mutable
 collection lengths and NUL-containing text lengths are refused in this numeric
 profile. This is a closed-program proof profile, not a Rust type checker.
-General typed arithmetic/wrapping remains unfinished: the overflow audit stays
-a known silent divergence. CRUSH-xps-8 and normal `.rs` CLI dispatch remain gated.
+Typed narrow arithmetic, shifts, division edges and `wrapping_*` now match
+`rustc -O` or refuse where rustc refuses (CRUSH-xps-8); unsuffixed literals
+outside constants — whose width Rust infers from context — remain the open
+default-typing gap.
 
 ## Rust binding identity
 

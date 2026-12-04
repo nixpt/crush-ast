@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-8 |
 | **Priority** | P1 |
-| **Status** | In Progress; dynamic casts, bounded unsigned, narrow+i32/u32 overflow wrap — silent policies removed |
+| **Status** | In Progress; dynamic casts, bounded unsigned, narrow+i32/u32 overflow wrap, shifts and the division edges — silent policies removed (shifts/division: PR #650) |
 | **Phase** | M2 / Rust parity |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-3, CRUSH-xps-5, CRUSH-xps-6, CRUSH-xps-7 |
@@ -333,3 +333,103 @@ public SDK with explicit stdlib registration and compare with a rustc binary.
 
 A Rust type checker, arbitrary precision, a new generic integer ABI, debug
 panic equivalence, Rust object/COSM production, or CLI/Cargo dispatch.
+
+## Shift and division boundary (2026-12-04, PR #650)
+
+The matrix row *"Division/remainder zero and `MIN / -1`; large shifts"* now has
+a dedicated contract, measured against real `rustc --edition=2021 -O` first:
+
+| Form | `rustc -O` | crush |
+|---|---|---|
+| runtime `1i32 << 33` / `1i32 << 32` / `3i32 << 30` | `2` / `1` / `-1073741824` | identical — count masked by the operand width, `<<` wrapped at it |
+| runtime `-8i32 >> 33`, `200u8 << 33` | `-4`, `144` | identical |
+| constant `let a: i32 = 1; a << 33` | compile error (`deny(arithmetic_overflow)`) | source refusal: `shift count 33 is out of range for i32; rustc refuses this at compile time` |
+| constant `10 / z` with `z: i32 = 0` | compile error (`deny(unconditional_panic)`) | source refusal: `constant division by zero; rustc refuses this at compile time` |
+| constant `i32::MIN / -1` | compile error (`deny(unconditional_panic)`) | source refusal naming `i32::MIN / -1` |
+| runtime `MIN / -1` (divisor from a parameter) | panic, exit 101 | wraps to `MIN` at the operand width — the documented narrow-arithmetic contract, unlike rustc's panic |
+| runtime division by zero | panic, exit 101 | the VM's existing loud `division by zero` error |
+
+An unsuffixed shift operand takes Rust's default `i32`, and an unsuffixed
+literal that does not fit `i32` is refused rather than silently widened. `i64`
+shifts mask by 63 for the same reason. Division and remainder results now join
+`+ - *` in wrapping at the operand width, so no accepted narrow operation
+silently widens.
+
+Proof: corpus `numeric_shift_mask` (exact, `.out` from `rustc -O`) and the LOUD
+entries `numeric_shift_constant`, `numeric_divide_zero`, `numeric_divide_min`
+(rustc refuses all three, so the rustc-freshness gate now accepts a LOUD
+fixture whose program rustc itself refuses — the refusal is the reference).
+SDK `rust_source::shifts_mask_their_count_and_division_edges_are_refused` pins
+the runtime numbers, the refusals and the `MIN / -1` wrap.
+
+### Wrapping methods and the unsuffixed boundary (2026-12-04)
+
+`wrapping_*` is total arithmetic, so the guest now performs it exactly where
+rustc defines it: `wrapping_add/sub/mul` wrap at the operand width through the
+shared cast normalization, `wrapping_div`/`wrapping_rem` are exempt from the
+constant `MIN / -1` refusal (rustc defines that result as `MIN`) and still
+refuse constant division by zero, `wrapping_neg(MIN)` is `MIN`, and
+`wrapping_shl/shr` mask the count like every other shift.
+
+An unsuffixed receiver is refused with rustc's own reason: inherent methods
+need a concrete type, so `2147483647.wrapping_add(1)` is E0689 even through a
+fallback-bound variable (`let x = 5; x.wrapping_add(3)` is E0689 in rustc
+too; crush currently accepts the variable form with the value-correct result
+because the binding mints the default `Int(i32)` fact — the accepted-
+divergence listed below). An `i64`/`u64`/`usize` receiver is refused: the
+guest has no width below its own i64 to wrap in, and it already refuses i64
+overflow loudly there.
+
+Unsuffixed plain-literal arithmetic (`2147483647 + 1`) is refused at lowering
+whenever the constant leaves i32 — rustc's `deny(arithmetic_overflow)` —
+instead of silently computing in the guest i64.
+
+Proof: corpus `numeric_wrapping_methods` (exact, `.out` from `rustc -O`,
+including the `MIN` results, the masked shifts and the u8 case) plus LOUD
+entries `numeric_wrapping_i64`, `numeric_wrapping_ambiguous` and
+`numeric_default_overflow` (the rustc refusal is the reference). SDK
+`rust_numeric::wrapping_methods_wrap_at_their_width_like_rustc_release` pins
+five exact values and the refusals. AOT `rust_parity` runs the exact fixture
+through both backends.
+
+Still open on this ticket: i64/u64/usize overflow semantics (the guest
+refuses loudly today), erased non-integer casts, and unsuffixed-literal
+default typing — whose one known accepted-divergence is a fallback-bound
+variable used as a method receiver, where rustc refuses (E0689) and crush
+accepts with the value-correct result.
+
+### The i64-word boundary (review of PR #651, 2026-12-04)
+
+Two operations' full results do not fit the guest i64, so the *operation*
+itself must be total, not just its normalization:
+
+- **u32 `wrapping_mul`** — the product reaches ~1.8e19, past i64::MAX, so
+  the guest multiply raised before any cast could wrap it. `*` with two
+  `u32`-typed operands now rewrites into the `rust.num` kernel's
+  `mul_wrap`, which computes the product in i128 and reduces mod 2^32;
+  every engine runs the same kernel (the AOT backends embed its source
+  verbatim). A constant product rustc refuses (`deny(arithmetic_overflow)`)
+  is still refused at source; `wrapping_mul` is total, like rustc.
+- **i64 `<<`** — a left shift that reaches the sign bit raised
+  `ArithmeticOverflow` in the VM's checked SHL (ruling 46), while rustc -O
+  wraps (`1i64 << 63` is `i64::MIN`). i64 `<<` now lowers to the kernel's
+  `shl_wrap` (count masked, bit pattern shifted mod 2^64); `>>` is
+  arithmetic and never overflows, so it keeps the masked guest shift.
+
+The activation scan gained a precise i64-shift rule: an i64 hint alone
+must not activate the proof domain (its length/bounded checks would refuse
+programs that never entered it), so a left shift activates only when its
+left operand carries an i64 suffix or the enclosing function's signature
+is i64.
+
+Proof: `numeric_shift_mask` gains the five i64 rows and
+`numeric_wrapping_methods` the four u32 `wrapping_mul` rows plus
+`i64::MIN.wrapping_shl(1)`, all `.out`-generated by `rustc -O`; a new LOUD
+entry `numeric_mul_const_overflow` pins the constant-u32 refusal (rustc
+refusal as the reference). The SDK pin covers the same cases through the
+public API, and AOT parity runs both fixtures through both backends.
+
+Which i64 `wrapping_*` forms work, per review question: only
+`wrapping_shl`/`wrapping_shr`. Every other form on an `i64` receiver is
+refused loudly — local binding, parameter and suffixed literal alike —
+and `docs/rust-conformance.md` says so next to the shift contract.

@@ -105,6 +105,28 @@ fn lower_expr_inner(expr: &Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Expressio
                 }
                 _ => anyhow::bail!("unsupported binary operator: {:?}", e.op),
             };
+            // Unsuffixed integer literals are Rust's default `i32`. Their
+            // arithmetic is therefore constant-folded at i32 by rustc, which
+            // *refuses* a result that leaves i32 (`deny(arithmetic_overflow)`);
+            // computing it in the guest's i64 would be silently wider
+            // (CRUSH-xps-8). Only unsuffixed literals are affected: `10i64 + 1`
+            // and every typed binding keep their own width.
+            if matches!(operator, "+" | "-" | "*")
+                && let (Some(a), Some(b)) = (unsuffixed_int(&e.left), unsuffixed_int(&e.right))
+            {
+                let value = match operator {
+                    "+" => a.checked_add(b),
+                    "-" => a.checked_sub(b),
+                    _ => a.checked_mul(b),
+                };
+                if let Some(value) = value
+                    && !(i32::MIN as i128..=i32::MAX as i128).contains(&value)
+                {
+                    anyhow::bail!(
+                        "constant arithmetic overflows i32 (Rust's default integer type); rustc refuses this at compile time"
+                    );
+                }
+            }
             Ok(Expression::BinaryOp {
                 operator: operator.to_string(),
                 left: Box::new(left),
@@ -210,6 +232,18 @@ fn lower_expr_inner(expr: &Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Expressio
             "use return as a function or closure statement",
         )),
         Expr::MethodCall(e) => {
+            // A method on a bare unsuffixed integer literal is E0689 in rustc
+            // ("can't call method on ambiguous numeric type `{integer}`") —
+            // the i32 fallback only applies through a binding, not at the
+            // literal itself.
+            if e.method.to_string().starts_with("wrapping_")
+                && unsuffixed_int(&e.receiver).is_some()
+            {
+                anyhow::bail!(
+                    "can't call method `{}` on ambiguous numeric type `{{integer}}`; rustc refuses this at compile time (E0689, CRUSH-xps-8)",
+                    e.method
+                );
+            }
             let receiver = lower_expr(&e.receiver, ctx)?;
             let mut args = vec![receiver];
             for arg in &e.args {
@@ -681,6 +715,26 @@ pub fn format_args_to_expr(
     Ok(acc)
 }
 
+/// The value of an integer literal that carries no type suffix, if `e` is one
+/// — a plain literal, a negation of one, or a parenthesized/grouped form.
+/// Used to const-fold the arithmetic rustc folds at its default `i32`.
+fn unsuffixed_int(e: &syn::Expr) -> Option<i128> {
+    match e {
+        syn::Expr::Lit(literal) => match &literal.lit {
+            syn::Lit::Int(integer) if integer.suffix().is_empty() => {
+                integer.base10_parse::<i128>().ok()
+            }
+            _ => None,
+        },
+        syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            unsuffixed_int(&unary.expr).map(|value| -value)
+        }
+        syn::Expr::Paren(paren) => unsuffixed_int(&paren.expr),
+        syn::Expr::Group(group) => unsuffixed_int(&group.expr),
+        _ => None,
+    }
+}
+
 /// `match x { 1 | 2 => a, n => b, _ => c }` → CAST `Match` (CRUSH-197).
 fn lower_match(e: &syn::ExprMatch, ctx: &LowerCtx<'_>) -> anyhow::Result<Expression> {
     use crate::lower_stmt::{Tail, lower_block};
@@ -795,6 +849,74 @@ fn lower_method(
         ("ends_with", 2) => call("rust.str.ends_with", args, meta),
         ("abs" | "sqrt" | "floor" | "ceil" | "round", 1) | ("pow" | "powi" | "powf", 2) => {
             call("__crush_rust_numeric_method__", args, meta)
+        }
+        // `wrapping_*` is Rust's total arithmetic: the same operation with the
+        // overflow made explicit (CRUSH-xps-8). A narrow result already wraps
+        // at its width, so these lower to the plain operator and the numeric
+        // pass refuses the widths where the guest would fail loudly instead.
+        (
+            op @ ("wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_div"
+            | "wrapping_rem"),
+            2,
+        ) => {
+            let mut meta = meta;
+            meta.insert("rust_wrapping_op".into(), serde_json::json!(true));
+            // Not a value-semantics method: the numeric pass wraps the plain
+            // operator, and a stale marker here would make the value pass
+            // read the wrapped call as a method (it did once).
+            meta.remove("rust_value_method");
+            let operator = match op {
+                "wrapping_add" => "+",
+                "wrapping_sub" => "-",
+                "wrapping_mul" => "*",
+                "wrapping_div" => "/",
+                _ => "%",
+            };
+            let left = args.remove(0);
+            let right = args.remove(0);
+            Expression::BinaryOp {
+                operator: operator.to_string(),
+                left: Box::new(left),
+                right: Box::new(right),
+                meta,
+            }
+        }
+        ("wrapping_neg", 1) => {
+            let mut meta = meta;
+            meta.insert("rust_wrapping_op".into(), serde_json::json!(true));
+            // Not a value-semantics method: the numeric pass wraps the plain
+            // operator, and a stale marker here would make the value pass
+            // read the wrapped call as a method (it did once).
+            meta.remove("rust_value_method");
+            let value = args.remove(0);
+            Expression::BinaryOp {
+                operator: "-".to_string(),
+                left: Box::new(Expression::IntLiteral {
+                    value: 0,
+                    meta: HashMap::new(),
+                }),
+                right: Box::new(value),
+                meta,
+            }
+        }
+        // `wrapping_shl`/`wrapping_shr` are the masked shifts every shift
+        // already is here, at any width.
+        ("wrapping_shl" | "wrapping_shr", 2) => {
+            let operator = if method == "wrapping_shl" { "<<" } else { ">>" };
+            let mut meta = meta;
+            meta.insert("rust_wrapping_op".into(), serde_json::json!(true));
+            meta.remove("rust_value_method");
+            // Not a value-semantics method: the numeric pass wraps the plain
+            // operator, and a stale marker here would make the value pass
+            // read the wrapped call as a method (it did once).
+            let left = args.remove(0);
+            let right = args.remove(0);
+            Expression::BinaryOp {
+                operator: operator.to_string(),
+                left: Box::new(left),
+                right: Box::new(right),
+                meta,
+            }
         }
         ("to_uppercase", 1) => call("str.to_upper", args, meta),
         ("to_lowercase", 1) => call("str.to_lower", args, meta),

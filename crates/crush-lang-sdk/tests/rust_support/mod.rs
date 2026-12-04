@@ -31,6 +31,55 @@ pub enum Expected {
 
 const ALL_ENGINES: &[(&str, Expected)] = &[
     (
+        "numeric_shift_constant",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "out of range for i32",
+        },
+    ),
+    (
+        "numeric_divide_zero",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "constant division by zero",
+        },
+    ),
+    (
+        "numeric_divide_min",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "i32::MIN / -1",
+        },
+    ),
+    (
+        "numeric_wrapping_i64",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "needs a narrow integer receiver",
+        },
+    ),
+    (
+        "numeric_default_overflow",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "constant arithmetic overflows i32",
+        },
+    ),
+    (
+        "numeric_wrapping_ambiguous",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "ambiguous numeric type",
+        },
+    ),
+    (
+        "numeric_mul_const_overflow",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "constant arithmetic overflows u32",
+        },
+    ),
+    (
         "methods_async",
         Expected::Loud {
             ticket: "CRUSH-xps-13",
@@ -554,12 +603,29 @@ pub fn assert_rustc_freshness() {
                 .arg(&binary)
                 .arg(&path),
         );
-        assert!(
-            compile.status.success(),
-            "rustc failed on {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&compile.stderr)
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let loud = matches!(
+            expectation(name, Engine::Vm),
+            Expected::Loud { .. } | Expected::Silent { .. }
         );
+        if !compile.status.success() {
+            // A LOUD fixture may be a program rustc itself refuses — a
+            // constant shift count, division by zero, `MIN / -1`. That
+            // refusal is the reference, so there is no binary to run and no
+            // `.out` to compare (the audit compares our refusal instead).
+            assert!(
+                loud,
+                "rustc failed on {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&compile.stderr)
+            );
+            assert!(
+                !compile.stderr.is_empty(),
+                "rustc refused {} without a diagnostic",
+                path.display()
+            );
+            continue;
+        }
         let output = run_bounded(&mut Command::new(&binary));
         assert!(
             output.status.success(),
@@ -632,7 +698,10 @@ mod tests {
             Outcome::Output("42\n".into()),
         )
         .unwrap_err();
-        assert!(error.contains("now exact") && error.contains("remove it"), "{error}");
+        assert!(
+            error.contains("now exact") && error.contains("remove it"),
+            "{error}"
+        );
     }
 
     #[test]

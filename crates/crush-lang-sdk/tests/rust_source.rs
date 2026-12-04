@@ -239,4 +239,52 @@ mod tests {
             "7\n8"
         );
     }
+
+    /// xps-8 final numeric slice: a shift count is masked by the operand
+    /// width and `<<` wraps at it, exactly like rustc -O (`1i32 << 33 == 2`,
+    /// `3i32 << 30 == -1073741824`); the counts and divisions rustc refuses
+    /// at compile time are refused here, at source.
+    #[test]
+    fn shifts_mask_their_count_and_division_edges_are_refused() {
+        assert_eq!(
+            run_rust(
+                "fn shift(a: i32, s: i32) -> i32 { a << s } fn main() { println!(\"{}\", shift(1, 33)); println!(\"{}\", shift(3, 30)); }"
+            )
+            .unwrap(),
+            "2\n-1073741824"
+        );
+        assert_eq!(
+            run_rust("fn shr(a: i32, s: i32) -> i32 { a >> s } fn main() { println!(\"{}\", shr(-8, 33)); }")
+                .unwrap(),
+            "-4"
+        );
+        for (src, expected) in [
+            (
+                "fn main() { let a: i32 = 1; println!(\"{}\", a << 33); }",
+                "out of range for i32",
+            ),
+            (
+                "fn main() { let z: i32 = 0; println!(\"{}\", 10 / z); }",
+                "constant division by zero",
+            ),
+            (
+                "fn main() { let a: i32 = -2147483648; println!(\"{}\", a / -1); }",
+                "i32::MIN / -1",
+            ),
+        ] {
+            let error = compile_source("rust", src).unwrap_err().to_string();
+            assert!(error.contains(expected), "{src}: {error}");
+        }
+        // Runtime division edge: a constant MIN dividend with a parameter
+        // divisor of -1 cannot be refused (the divisor is a runtime value),
+        // so it wraps at the operand width like every narrow operation.
+        // rustc panics here; the wrap is the documented crush contract.
+        assert_eq!(
+            run_rust(
+                "fn div(a: i32, b: i32) -> i32 { a / b } fn main() { println!(\"{}\", div(-2147483648, -1)); }"
+            )
+            .unwrap(),
+            "-2147483648"
+        );
+    }
 }
