@@ -121,6 +121,7 @@ jobs:
           UPSTREAM_KEY: ${{ secrets.PHEOBE_API_KEY }}
           # not secret: stream upstream (the gateway cuts a silent request at ~120 s) and think less
           PROXY_STREAM: "1"
+          PROXY_FORCE_TOOLS: "1"
           PROXY_EXTRA_JSON: '{"reasoning_effort":"low"}'
         run: |
           if [ -z "$UPSTREAM_KEY" ]; then

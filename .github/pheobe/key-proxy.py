@@ -36,6 +36,7 @@ MAX_BODY = 8 * 1024 * 1024
 EXTRA = json.loads(os.environ.get("PROXY_EXTRA_JSON") or "{}")
 STREAM = os.environ.get("PROXY_STREAM") == "1"
 TRIES = 3
+FORCE_TOOLS = os.environ.get("PROXY_FORCE_TOOLS") == "1"
 
 
 def read_stream(r):
@@ -79,6 +80,43 @@ def note(line):
             f.write("%s %s\n" % (time.strftime("%H:%M:%S"), line))
 
 
+def ask(body, streamed, n):
+    """POST body upstream with retries; returns (status, bytes)."""
+    last = (502, b"{}")
+    for attempt in range(1, TRIES + 1):
+        t0 = time.time()
+        req = urllib.request.Request(
+            UPSTREAM + "/chat/completions",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + KEY},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=900) as r:
+                data = json.dumps(read_stream(r)).encode() if streamed else r.read()
+                note("try %d: upstream %d in %.1fs, request %d bytes, reply %d bytes" % (attempt, r.status, time.time() - t0, n, len(data)))
+                return r.status, data
+        except urllib.error.HTTPError as e:
+            data = e.read()[:65536]
+            note("try %d: upstream HTTP %d in %.1fs, request %d bytes: %s" % (attempt, e.code, time.time() - t0, n, data[:120].decode("utf-8", "replace").replace("\n", " ")))
+            last = (e.code, data)
+            if e.code < 500:
+                break
+        except Exception as e:  # network trouble: report the class only
+            note("try %d: upstream error %s in %.1fs, request %d bytes" % (attempt, type(e).__name__, time.time() - t0, n))
+            last = (502, json.dumps({"error": {"message": "upstream: " + type(e).__name__}}).encode())
+        time.sleep(2)
+    return last
+
+
+def has_tool_call(data):
+    try:
+        return bool(json.loads(data)["choices"][0]["message"].get("tool_calls"))
+    except Exception:
+        return False
+
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *_a):  # never log request lines
         pass
@@ -100,6 +138,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(413, b'{"error":{"message":"too large"}}')
         body = self.rfile.read(n)
         streamed = False
+        obj = {}
         try:
             obj = json.loads(body)
             obj.update(EXTRA)
@@ -110,34 +149,14 @@ class H(BaseHTTPRequestHandler):
             body = json.dumps(obj).encode()
         except ValueError:
             pass
-        last = None
-        for attempt in range(1, TRIES + 1):
-            t0 = time.time()
-            req = urllib.request.Request(
-                UPSTREAM + "/chat/completions",
-                data=body,
-                method="POST",
-                headers={"Content-Type": "application/json", "Authorization": "Bearer " + KEY},
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=900) as r:
-                    if streamed:
-                        data = json.dumps(read_stream(r)).encode()
-                    else:
-                        data = r.read()
-                    note("try %d: upstream %d in %.1fs, request %d bytes, reply %d bytes" % (attempt, r.status, time.time() - t0, n, len(data)))
-                    return self._send(r.status, data)
-            except urllib.error.HTTPError as e:
-                data = e.read()[:65536]
-                note("try %d: upstream HTTP %d in %.1fs, request %d bytes: %s" % (attempt, e.code, time.time() - t0, n, data[:120].decode("utf-8", "replace").replace("\n", " ")))
-                last = (e.code, data)
-                if e.code < 500:
-                    break
-            except Exception as e:  # network trouble: report the class only
-                note("try %d: upstream error %s in %.1fs, request %d bytes" % (attempt, type(e).__name__, time.time() - t0, n))
-                last = (502, json.dumps({"error": {"message": "upstream: " + type(e).__name__}}).encode())
-            time.sleep(2)
-        self._send(*last)
+        status, data = ask(body, streamed, n)
+        if FORCE_TOOLS and status == 200 and obj.get("tools") and not has_tool_call(data):
+            forced = dict(obj, tool_choice="required")
+            note("reply had no tool call; asking again with tool_choice=required")
+            st2, d2 = ask(json.dumps(forced).encode(), streamed, n)
+            if st2 == 200 and has_tool_call(d2):
+                status, data = st2, d2
+        self._send(status, data)
 
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)

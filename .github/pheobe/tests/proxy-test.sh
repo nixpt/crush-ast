@@ -31,4 +31,11 @@ start b STUB_FAIL=2; proxy b
 check "two 502s are retried, third try served" '[ "$(post b "$BODY")" = 200 ] && [ "$(wc -l < "$W/b.log")" = 3 ]'
 start c STUB_FAIL=9; proxy c
 check "persistent 502 is passed through after 3 tries" '[ "$(post c "$BODY")" = 502 ] && [ "$(wc -l < "$W/c.log")" = 3 ]'
+echo '[{"say":"I will now look at the diff."}]' > "$W/say.json"
+cp "$W/say.json" "$W/s.json"; start e STUB_FAIL=0
+proxy e PROXY_FORCE_TOOLS=1
+TBODY='{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}]}'
+check "text-only reply with tools -> asked again with tool_choice=required, tool call returned" \
+    '[ "$(post e "$TBODY")" = 200 ] && jq -e ".choices[0].message.tool_calls[0].function.name==\"handoff\"" "$W/out" >/dev/null && jq -s -e "length==2 and .[1].tool_choice==\"required\"" "$W/e.log" >/dev/null'
+check "same text-only reply without tools is left alone" '[ "$(post e "$BODY")" = 200 ] && jq -e ".choices[0].message.content!=null" "$W/out" >/dev/null'
 exit $fail

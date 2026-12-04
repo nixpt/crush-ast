@@ -20,6 +20,7 @@ You have at most 24 tool calls and 30 minutes; a run that ends without `review.m
 - Read `diff.patch` with a large `limit` (for example 1500 lines per call) and `stat.txt` first.
 - Use at most about 10 tool calls to read surrounding code (use `grep` rather than reading whole files).
 - Write a complete `review.md` by call 12 at the latest. Then, if calls remain, verify your findings and rewrite the file with the `write` tool. Never end with only an unwritten review.
+- Every reply of yours must be a tool call until you call `handoff`; a reply with no tool call ends the run at once, review or not.
 - Think briefly. Long deliberation between calls costs the time you need for reading.
 
 ## Trust rule

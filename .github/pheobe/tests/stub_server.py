@@ -57,7 +57,7 @@ class H(BaseHTTPRequestHandler):
         last = tools[-1].get("content", "") if tools else ""
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps({"auth": self.headers.get("Authorization"), "path": self.path, "n_tools": n, "last_tool_result": last,
-                                "stream": bool(req.get("stream")), "reasoning_effort": req.get("reasoning_effort")}) + "\n")
+                                "stream": bool(req.get("stream")), "reasoning_effort": req.get("reasoning_effort"), "tool_choice": req.get("tool_choice")}) + "\n")
         SEEN[0] += 1
         if SEEN[0] <= FAIL:
             self.send_response(502)
@@ -66,6 +66,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b"error code: 502")
             return
         step = STEPS[n] if n < len(STEPS) else {"tool": "handoff", "args": {"ok": True, "summary": "done", "next_steps": [], "doubts": []}}
+        if "say" in step and req.get("tool_choice") == "required":
+            step = {"tool": "handoff", "args": {"ok": True, "summary": "forced", "next_steps": [], "doubts": []}}
         if req.get("stream"):
             msg = reply(step)["choices"][0]["message"]
             chunks = []
