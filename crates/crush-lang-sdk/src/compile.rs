@@ -1427,19 +1427,30 @@ fn dedent(code: &str) -> String {
 
 /// Collect the variable names a `@bash` block references via `$name` or
 /// `${name}` (#255). This is deliberately a dumb scanner, not a shell
-/// parser: it skips single-quoted regions (no expansion there) and `$$`
-/// (PID), and takes the longest valid identifier after `$`. False positives
-/// (e.g. `$name` inside a double-quoted string that bash would expand
-/// anyway) are harmless — an extra env var costs nothing. False negatives
-/// would silently drop a variable, so when in doubt we include.
+/// parser: it skips `'...'` (no expansion there), `$$` (PID), and a
+/// backslash-escaped `$`, and takes the longest valid identifier after `$`.
+///
+/// Double quotes matter (#645): inside `"..."` a `'` is literal text and
+/// `$name`/`${name}` still expand, so `echo "hello '$who'"` references
+/// `who` — treating that apostrophe as a quote region silently dropped the
+/// variable. Backslash escapes inside double quotes (`\"`, `\$`, `\\`) are
+/// honoured. `$(...)` and backticks need no handling: scanning carries on
+/// inside them, so names there are collected too.
+///
+/// False positives (e.g. `$name` in text bash would not expand) are
+/// harmless — an extra env var costs nothing. False negatives would
+/// silently drop a variable, so when in doubt we include.
 fn bash_var_refs(code: &str) -> Vec<String> {
     let mut refs = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let bytes = code.as_bytes();
     let mut i = 0;
     let mut in_single_quote = false;
+    let mut in_double_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
+        // Single quotes suppress expansion and take no escapes: every byte
+        // is literal until the closing quote.
         if in_single_quote {
             if b == b'\'' {
                 in_single_quote = false;
@@ -1447,10 +1458,26 @@ fn bash_var_refs(code: &str) -> Vec<String> {
             i += 1;
             continue;
         }
+        // Inside double quotes `\` escapes the next byte, so an escaped `$`
+        // is text rather than a reference.
+        if in_double_quote && b == b'\\' {
+            i += 2;
+            continue;
+        }
         match b {
-            b'\'' => {
+            // A quote only opens a suppressed region *outside* double
+            // quotes: `"'"` is a literal apostrophe (#645).
+            b'\'' if !in_double_quote => {
                 in_single_quote = true;
                 i += 1;
+            }
+            b'"' => {
+                in_double_quote = !in_double_quote;
+                i += 1;
+            }
+            // Outside quotes a backslash also escapes the next byte.
+            b'\\' => {
+                i += 2;
             }
             b'$' => {
                 let next = bytes.get(i + 1).copied();
@@ -2107,6 +2134,15 @@ mod tests {
     /// isn't on PATH (same convention as the AOT backends' `gcc`/`cc` gates).
     fn python3_available() -> bool {
         std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// The `@bash` end-to-end tests spawn a real `bash`; skip without one.
+    fn bash_available() -> bool {
+        std::process::Command::new("bash")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -2879,6 +2915,51 @@ mod tests {
             bash_var_refs("echo ${name:-fallback}"),
             vec!["name".to_string()]
         );
+        // #645: an apostrophe inside a double-quoted string is literal text,
+        // so the reference next to it still expands — the natural English
+        // apostrophe is the common trigger.
+        assert_eq!(
+            bash_var_refs(r#"echo "hello '$who'""#),
+            vec!["who".to_string()]
+        );
+        assert_eq!(
+            bash_var_refs(r#"echo "it's $who""#),
+            vec!["who".to_string()]
+        );
+        // Mixed quoting: '...' suppresses, "..." expands (apostrophes inside
+        // it are text), a backslash escapes `$`, and `${name:-default}` counts.
+        assert_eq!(
+            bash_var_refs(r#"'$a' "$b" "'$c'" "\$d" "${e:-x}""#),
+            vec!["b".to_string(), "c".to_string(), "e".to_string()]
+        );
+        // An escaped quote does not close the double-quoted string.
+        assert_eq!(bash_var_refs(r#"echo "\"$f\"""#), vec!["f".to_string()]);
+        // Command substitution and backticks are scanned, not skipped.
+        assert_eq!(
+            bash_var_refs(r#"echo "$(date +$g)" `echo $h`"#),
+            vec!["g".to_string(), "h".to_string()]
+        );
+        // A lone backslash at the end cannot overflow the scan.
+        assert_eq!(bash_var_refs("echo $i \\"), vec!["i".to_string()]);
+    }
+
+    // #645 end-to-end: the apostrophes around `$who` used to hide the
+    // reference from the scanner, so the block printed `hello ''` and exited
+    // 0 — silent, in a language that refuses to be silent.
+    #[test]
+    fn test_bash_block_expands_a_var_beside_literal_apostrophes() {
+        if !bash_available() {
+            eprintln!("bash not found; skipping polyglot test");
+            return;
+        }
+        let src = r#"fn main() {
+    let who = "crush"
+    @bash {
+        echo "hello '$who'"
+    }
+}
+"#;
+        assert_eq!(run_both_engines(src), "hello 'crush'");
     }
 
     // #255 end-to-end: a referenced Crush var reaches the bash block's
