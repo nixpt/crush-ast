@@ -420,6 +420,79 @@ impl HostCap for TermReadKeyCap {
                 .map_err(HostCapError::Message),
         }
     }
+
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> crush_vm::HostCapPoll {
+        // Scripted test input completes immediately without waiting.
+        if self.input.is_some() {
+            return crush_vm::HostCapPoll::Ready(self.call_with_deadline(args, deadline_ms));
+        }
+        let timeout = match timeout_arg("term.read_key", &args) {
+            Ok(t) => t,
+            Err(e) => return crush_vm::HostCapPoll::Ready(Err(HostCapError::Message(e))),
+        };
+        if timeout == 0 {
+            return crush_vm::HostCapPoll::Ready(self.call_with_deadline(args, deadline_ms));
+        }
+        let deadline_governs = timeout < 0 || timeout as u64 > deadline_ms;
+        let effective_ms = if deadline_governs {
+            deadline_ms
+        } else {
+            timeout as u64
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(effective_ms);
+        let mut op = PendingReadKeyOp {
+            deadline,
+            deadline_governs,
+        };
+        match crush_vm::PendingCapOp::poll(&mut op) {
+            crush_vm::PendingPoll::Ready(res) => crush_vm::HostCapPoll::Ready(res),
+            crush_vm::PendingPoll::Pending { wake_at } => crush_vm::HostCapPoll::Pending {
+                op: Box::new(op),
+                wake_at,
+            },
+        }
+    }
+}
+
+struct PendingReadKeyOp {
+    deadline: std::time::Instant,
+    deadline_governs: bool,
+}
+
+impl crush_vm::PendingCapOp for PendingReadKeyOp {
+    fn poll(&mut self) -> crush_vm::PendingPoll {
+        if stdin_is_tty() && take_resize() {
+            return crush_vm::PendingPoll::Ready(Ok(Some(Value::Str("resize".to_string()))));
+        }
+        let mut next = stdin_next;
+        match next(Wait::Now) {
+            Some(b) => {
+                let key = decode_key(b, &mut next, Wait::Ms(10)).map(Value::Str);
+                crush_vm::PendingPoll::Ready(Ok(key))
+            }
+            None => {
+                if stdin_is_tty() && take_resize() {
+                    return crush_vm::PendingPoll::Ready(Ok(Some(Value::Str(
+                        "resize".to_string(),
+                    ))));
+                }
+                if crush_vm::io_read::stdin_exhausted() {
+                    return crush_vm::PendingPoll::Ready(Ok(None));
+                }
+                if std::time::Instant::now() >= self.deadline {
+                    if self.deadline_governs {
+                        crush_vm::PendingPoll::Ready(Err(HostCapError::Timeout))
+                    } else {
+                        crush_vm::PendingPoll::Ready(Ok(None))
+                    }
+                } else {
+                    crush_vm::PendingPoll::Pending {
+                        wake_at: Some(self.deadline),
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `term.raw(on)` — enter or leave raw / no-echo mode (`--term`). A no-op on

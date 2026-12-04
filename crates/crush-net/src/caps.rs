@@ -52,7 +52,7 @@ fn cached_sni(sni: &str) -> &'static str {
     leaked
 }
 
-use crush_vm::host::HostCapError;
+use crush_vm::host::{HostCapError, HostCapPoll, PendingCapOp, PendingPoll};
 use crush_vm::vm::Value;
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
 use std::time::{Duration, Instant};
@@ -312,6 +312,42 @@ impl TcpAcceptCap {
         Ok(Some(Value::Int(id)))
     }
 }
+struct PendingAcceptOp {
+    state: Arc<Mutex<NetState>>,
+    listener: Arc<Mutex<TcpListener>>,
+    bound: Bound,
+}
+
+impl PendingCapOp for PendingAcceptOp {
+    fn poll(&mut self) -> PendingPoll {
+        let got = {
+            let guard = self.listener.lock().unwrap();
+            guard.try_accept_conn()
+        };
+        match got {
+            Ok(Some(tcp_conn)) => {
+                let mut s = self.state.lock().unwrap();
+                let id = s.alloc_conn();
+                s.conns.insert(id, Arc::new(Mutex::new(tcp_conn)));
+                PendingPoll::Ready(Ok(Some(Value::Int(id))))
+            }
+            Ok(None) => {
+                if self.bound.remaining().is_some_and(|d| d.is_zero()) {
+                    PendingPoll::Ready(Err(self.bound.expired("tcp.accept")))
+                } else {
+                    let next_poll = Instant::now() + Duration::from_millis(2);
+                    let wake_at = match self.bound.deadline {
+                        Some(d) => Some(d.min(next_poll)),
+                        None => Some(next_poll),
+                    };
+                    PendingPoll::Pending { wake_at }
+                }
+            }
+            Err(e) => PendingPoll::Ready(Err(format!("tcp.accept: {e}").into())),
+        }
+    }
+}
+
 impl HostCap for TcpAcceptCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
@@ -330,6 +366,41 @@ impl HostCap for TcpAcceptCap {
         deadline_ms: u64,
     ) -> Result<Option<Value>, HostCapError> {
         self.accept(&args, Some(deadline_ms))
+    }
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> HostCapPoll {
+        let timeout_ms = match timeout_opt("tcp.accept", &args, 1) {
+            Ok(t) => t,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let listener_id = match id_arg(&args, 0) {
+            Ok(id) => id,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let listener = {
+            let s = self.0.lock().unwrap();
+            match s.listeners.get(&listener_id) {
+                Some(l) => l.clone(),
+                None => {
+                    return HostCapPoll::Ready(Err(format!(
+                        "tcp.accept: unknown listener {listener_id}"
+                    )
+                    .into()));
+                }
+            }
+        };
+        let bound = Bound::new(timeout_ms, Some(deadline_ms));
+        let mut op = PendingAcceptOp {
+            state: Arc::clone(&self.0),
+            listener,
+            bound,
+        };
+        match op.poll() {
+            PendingPoll::Ready(res) => HostCapPoll::Ready(res),
+            PendingPoll::Pending { wake_at } => HostCapPoll::Pending {
+                op: Box::new(op),
+                wake_at,
+            },
+        }
     }
 }
 
@@ -488,6 +559,133 @@ impl TcpRecvCap {
         }
     }
 }
+enum RecvSource {
+    Plain(SharedConn),
+    #[cfg(feature = "tls")]
+    TlsClient(
+        Arc<Mutex<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>>,
+    ),
+    #[cfg(feature = "tls")]
+    TlsServer(
+        Arc<Mutex<rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>>>,
+    ),
+}
+
+impl RecvSource {
+    fn lookup(state: &NetState, id: ConnId) -> Option<Self> {
+        #[cfg(feature = "tls")]
+        {
+            if let Some(tls) = state.tls_client_conns.get(&id).cloned() {
+                return Some(Self::TlsClient(tls));
+            }
+            if let Some(tls) = state.tls_server_conns.get(&id).cloned() {
+                return Some(Self::TlsServer(tls));
+            }
+        }
+        state.conns.get(&id).cloned().map(Self::Plain)
+    }
+
+    fn try_read_nonblocking(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(conn) => conn.lock().unwrap().try_read_nonblocking(buf),
+            #[cfg(feature = "tls")]
+            Self::TlsClient(tls) => {
+                use std::io::Read;
+                let mut g = tls.lock().unwrap();
+                g.sock.set_nonblocking(true)?;
+                let res = g.read(buf);
+                let _ = g.sock.set_nonblocking(false);
+                res
+            }
+            #[cfg(feature = "tls")]
+            Self::TlsServer(tls) => {
+                use std::io::Read;
+                let mut g = tls.lock().unwrap();
+                g.sock.set_nonblocking(true)?;
+                let res = g.read(buf);
+                let _ = g.sock.set_nonblocking(false);
+                res
+            }
+        }
+    }
+}
+
+struct PendingRecvOp {
+    state: Arc<Mutex<NetState>>,
+    source: RecvSource,
+    id: ConnId,
+    bound: Bound,
+    data: Vec<u8>,
+}
+
+impl PendingCapOp for PendingRecvOp {
+    fn poll(&mut self) -> PendingPoll {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            if self.bound.remaining().is_some_and(|d| d.is_zero()) {
+                let tail = std::mem::take(&mut self.data);
+                if !tail.is_empty() {
+                    self.state.lock().unwrap().pending.insert(self.id, tail);
+                }
+                return PendingPoll::Ready(Err(self.bound.expired("tcp.recv")));
+            }
+            let read_res = self.source.try_read_nonblocking(&mut buf);
+            let n = match read_res {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let next_poll = Instant::now() + Duration::from_millis(2);
+                    let wake_at = match self.bound.deadline {
+                        Some(d) => Some(d.min(next_poll)),
+                        None => Some(next_poll),
+                    };
+                    return PendingPoll::Pending { wake_at };
+                }
+                Err(e) => {
+                    let tail = std::mem::take(&mut self.data);
+                    if !tail.is_empty() {
+                        self.state.lock().unwrap().pending.insert(self.id, tail);
+                    }
+                    return PendingPoll::Ready(Err(format!("tcp.recv: {e}").into()));
+                }
+            };
+            if n == 0 {
+                if !self.data.is_empty() {
+                    return PendingPoll::Ready(Err(format!(
+                        "tcp.recv: connection closed inside a UTF-8 character ({} byte(s) left)",
+                        self.data.len()
+                    )
+                    .into()));
+                }
+                return PendingPoll::Ready(Ok(Some(Value::Str(String::new()))));
+            }
+            self.data.extend_from_slice(&buf[..n]);
+            match std::str::from_utf8(&self.data) {
+                Ok(_) => {
+                    let s = String::from_utf8(std::mem::take(&mut self.data)).expect("checked");
+                    return PendingPoll::Ready(Ok(Some(Value::Str(s))));
+                }
+                Err(e) if e.error_len().is_some() => {
+                    return PendingPoll::Ready(Err(format!(
+                        "tcp.recv: invalid UTF-8 at byte {} of the received text",
+                        e.valid_up_to()
+                    )
+                    .into()));
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    if valid == 0 {
+                        continue; // only part of one UTF-8 character so far
+                    }
+                    let tail = self.data.split_off(valid);
+                    self.state.lock().unwrap().pending.insert(self.id, tail);
+                    let s = String::from_utf8(std::mem::take(&mut self.data)).expect("checked");
+                    return PendingPoll::Ready(Ok(Some(Value::Str(s))));
+                }
+            }
+        }
+    }
+}
+
 impl HostCap for TcpRecvCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
@@ -506,6 +704,39 @@ impl HostCap for TcpRecvCap {
         deadline_ms: u64,
     ) -> Result<Option<Value>, HostCapError> {
         self.recv(&args, Some(deadline_ms))
+    }
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> HostCapPoll {
+        let timeout_ms = match timeout_opt("tcp.recv", &args, 1) {
+            Ok(t) => t,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let id = match id_arg(&args, 0) {
+            Ok(id) => id,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let (source, data) = {
+            let mut s = self.0.lock().unwrap();
+            let Some(source) = RecvSource::lookup(&s, id) else {
+                return HostCapPoll::Ready(Err(format!("tcp.recv: unknown conn {id}").into()));
+            };
+            let data = s.pending.remove(&id).unwrap_or_default();
+            (source, data)
+        };
+        let bound = Bound::new(timeout_ms, Some(deadline_ms));
+        let mut op = PendingRecvOp {
+            state: Arc::clone(&self.0),
+            source,
+            id,
+            bound,
+            data,
+        };
+        match op.poll() {
+            PendingPoll::Ready(res) => HostCapPoll::Ready(res),
+            PendingPoll::Pending { wake_at } => HostCapPoll::Pending {
+                op: Box::new(op),
+                wake_at,
+            },
+        }
     }
 }
 
@@ -594,6 +825,35 @@ impl TcpRecvBytesCap {
     }
 }
 
+struct PendingRecvBytesOp {
+    source: RecvSource,
+    bound: Bound,
+}
+
+impl PendingCapOp for PendingRecvBytesOp {
+    fn poll(&mut self) -> PendingPoll {
+        if self.bound.remaining().is_some_and(|d| d.is_zero()) {
+            return PendingPoll::Ready(Err(self.bound.expired("tcp.recv_bytes")));
+        }
+        let mut buf = vec![0u8; 16 * 1024];
+        match self.source.try_read_nonblocking(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                PendingPoll::Ready(Ok(Some(Value::Bytes(buf))))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let next_poll = Instant::now() + Duration::from_millis(2);
+                let wake_at = match self.bound.deadline {
+                    Some(d) => Some(d.min(next_poll)),
+                    None => Some(next_poll),
+                };
+                PendingPoll::Pending { wake_at }
+            }
+            Err(e) => PendingPoll::Ready(Err(format!("tcp.recv_bytes: {e}").into())),
+        }
+    }
+}
+
 impl HostCap for TcpRecvBytesCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
@@ -611,6 +871,36 @@ impl HostCap for TcpRecvBytesCap {
         deadline_ms: u64,
     ) -> Result<Option<Value>, HostCapError> {
         self.recv_bytes(&args, Some(deadline_ms))
+    }
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> HostCapPoll {
+        let timeout_ms = match timeout_opt("tcp.recv_bytes", &args, 1) {
+            Ok(t) => t,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let id = match id_arg(&args, 0) {
+            Ok(id) => id,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let source = {
+            let s = self.0.lock().unwrap();
+            match RecvSource::lookup(&s, id) {
+                Some(src) => src,
+                None => {
+                    return HostCapPoll::Ready(Err(
+                        format!("tcp.recv_bytes: unknown conn {id}").into(),
+                    ));
+                }
+            }
+        };
+        let bound = Bound::new(timeout_ms, Some(deadline_ms));
+        let mut op = PendingRecvBytesOp { source, bound };
+        match op.poll() {
+            PendingPoll::Ready(res) => HostCapPoll::Ready(res),
+            PendingPoll::Pending { wake_at } => HostCapPoll::Pending {
+                op: Box::new(op),
+                wake_at,
+            },
+        }
     }
 }
 
@@ -968,11 +1258,10 @@ pub struct TcpTlsAcceptCap(pub Arc<Mutex<NetState>>);
 
 #[cfg(feature = "tls")]
 impl TcpTlsAcceptCap {
-    fn accept_inner(
+    fn prepare_handshake(
         &self,
         args: &[Value],
-        deadline_ms: Option<u64>,
-    ) -> Result<Option<Value>, HostCapError> {
+    ) -> Result<(ConnId, rustls::ServerConnection, std::net::TcpStream), HostCapError> {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -1008,17 +1297,44 @@ impl TcpTlsAcceptCap {
                 HostCapError::Message(format!("tcp.tls_accept: unknown conn {conn_id}"))
             })?
         };
-        let mut raw_stream = shared_conn
+        let raw_stream = shared_conn
             .lock()
             .unwrap()
             .clone_stream()
             .map_err(|e| HostCapError::Message(format!("tcp.tls_accept: clone stream: {e}")))?;
+        let srv_conn = rustls::ServerConnection::new(std::sync::Arc::new(config))
+            .map_err(|e| HostCapError::Message(format!("tcp.tls_accept: ServerConnection: {e}")))?;
+        Ok((conn_id, srv_conn, raw_stream))
+    }
+
+    fn finish_handshake(
+        state: &Arc<Mutex<NetState>>,
+        conn_id: ConnId,
+        srv_conn: rustls::ServerConnection,
+        raw_stream: std::net::TcpStream,
+    ) -> Value {
+        let owned = rustls::StreamOwned::new(srv_conn, raw_stream);
+        let mut g = state.lock().unwrap();
+        // Remove the raw connection (matching client handshake()) so writes to
+        // the old id cannot corrupt the TLS stream and closing the TLS id
+        // actually closes the underlying socket.
+        g.conns.remove(&conn_id);
+        let new_id = g.alloc_conn();
+        g.tls_server_conns
+            .insert(new_id, std::sync::Arc::new(std::sync::Mutex::new(owned)));
+        Value::Int(new_id)
+    }
+
+    fn accept_inner(
+        &self,
+        args: &[Value],
+        deadline_ms: Option<u64>,
+    ) -> Result<Option<Value>, HostCapError> {
+        let (conn_id, mut srv_conn, mut raw_stream) = self.prepare_handshake(args)?;
         raw_stream
             .set_nonblocking(false)
             .map_err(|e| HostCapError::Message(format!("tcp.tls_accept: set_nonblocking: {e}")))?;
         let deadline = deadline_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-        let mut srv_conn = rustls::ServerConnection::new(std::sync::Arc::new(config))
-            .map_err(|e| HostCapError::Message(format!("tcp.tls_accept: ServerConnection: {e}")))?;
         while srv_conn.is_handshaking() {
             if let Some(dl) = deadline {
                 let rem = dl.saturating_duration_since(Instant::now());
@@ -1055,16 +1371,70 @@ impl TcpTlsAcceptCap {
         }
         let _ = raw_stream.set_read_timeout(None);
         let _ = raw_stream.set_write_timeout(None);
-        let owned = rustls::StreamOwned::new(srv_conn, raw_stream);
-        let mut g = self.0.lock().unwrap();
-        // Remove the raw connection (matching client handshake()) so writes to
-        // the old id cannot corrupt the TLS stream and closing the TLS id
-        // actually closes the underlying socket.
-        g.conns.remove(&conn_id);
-        let new_id = g.alloc_conn();
-        g.tls_server_conns
-            .insert(new_id, std::sync::Arc::new(std::sync::Mutex::new(owned)));
-        Ok(Some(Value::Int(new_id)))
+        Ok(Some(Self::finish_handshake(
+            &self.0,
+            conn_id,
+            srv_conn,
+            raw_stream,
+        )))
+    }
+}
+
+#[cfg(feature = "tls")]
+struct PendingTlsAcceptOp {
+    state: Arc<Mutex<NetState>>,
+    conn_id: ConnId,
+    srv_conn: Option<rustls::ServerConnection>,
+    raw_stream: Option<std::net::TcpStream>,
+    bound: Bound,
+}
+
+#[cfg(feature = "tls")]
+impl PendingCapOp for PendingTlsAcceptOp {
+    fn poll(&mut self) -> PendingPoll {
+        let Some(srv_conn) = self.srv_conn.as_mut() else {
+            return PendingPoll::Ready(Err(HostCapError::Message(
+                "tcp.tls_accept: polled after completion".into(),
+            )));
+        };
+        let Some(raw_stream) = self.raw_stream.as_mut() else {
+            return PendingPoll::Ready(Err(HostCapError::Message(
+                "tcp.tls_accept: polled after completion".into(),
+            )));
+        };
+        while srv_conn.is_handshaking() {
+            if self.bound.remaining().is_some_and(|d| d.is_zero()) {
+                return PendingPoll::Ready(Err(self.bound.expired("tcp.tls_accept")));
+            }
+            match srv_conn.complete_io(raw_stream) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if self.bound.remaining().is_some_and(|d| d.is_zero()) {
+                        return PendingPoll::Ready(Err(self.bound.expired("tcp.tls_accept")));
+                    }
+                    let next_poll = Instant::now() + Duration::from_millis(2);
+                    let wake_at = match self.bound.deadline {
+                        Some(d) => Some(d.min(next_poll)),
+                        None => Some(next_poll),
+                    };
+                    return PendingPoll::Pending { wake_at };
+                }
+                Err(e) => {
+                    return PendingPoll::Ready(Err(HostCapError::Message(format!(
+                        "tcp.tls_accept: handshake: {e}"
+                    ))));
+                }
+            }
+        }
+        let srv_conn = self.srv_conn.take().expect("checked");
+        let raw_stream = self.raw_stream.take().expect("checked");
+        if let Err(e) = raw_stream.set_nonblocking(false) {
+            return PendingPoll::Ready(Err(HostCapError::Message(format!(
+                "tcp.tls_accept: set_nonblocking: {e}"
+            ))));
+        }
+        let val = TcpTlsAcceptCap::finish_handshake(&self.state, self.conn_id, srv_conn, raw_stream);
+        PendingPoll::Ready(Ok(Some(val)))
     }
 }
 
@@ -1092,6 +1462,33 @@ impl HostCap for TcpTlsAcceptCap {
         deadline_ms: u64,
     ) -> Result<Option<Value>, HostCapError> {
         self.accept_inner(&args, Some(deadline_ms))
+    }
+
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> HostCapPoll {
+        let (conn_id, srv_conn, raw_stream) = match self.prepare_handshake(&args) {
+            Ok(parts) => parts,
+            Err(e) => return HostCapPoll::Ready(Err(e)),
+        };
+        if let Err(e) = raw_stream.set_nonblocking(true) {
+            return HostCapPoll::Ready(Err(HostCapError::Message(format!(
+                "tcp.tls_accept: set_nonblocking: {e}"
+            ))));
+        }
+        let bound = Bound::new(None, Some(deadline_ms));
+        let mut op = PendingTlsAcceptOp {
+            state: Arc::clone(&self.0),
+            conn_id,
+            srv_conn: Some(srv_conn),
+            raw_stream: Some(raw_stream),
+            bound,
+        };
+        match op.poll() {
+            PendingPoll::Ready(res) => HostCapPoll::Ready(res),
+            PendingPoll::Pending { wake_at } => HostCapPoll::Pending {
+                op: Box::new(op),
+                wake_at,
+            },
+        }
     }
 }
 
@@ -1283,6 +1680,353 @@ mod host_essentials_net_tests {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "tcp.tls_accept should time out promptly, took {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[cfg(test)]
+mod async_tcp_tests {
+    use super::*;
+
+    /// Track A proof: a single Crush VM runs a spawned TCP server (`tcp.accept`,
+    /// `tcp.recv`, `tcp.send`) and a TCP client on the main green thread
+    /// concurrently without deadlocking the OS thread.
+    #[test]
+    fn tcp_accept_and_recv_run_concurrently_across_green_threads() {
+        // Reserve a free loopback port, then drop the std listener before binding via tcp.listen.
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
+        let port = probe.local_addr().expect("addr").port();
+        drop(probe);
+        let uri = format!("tcp://127.0.0.1:{port}");
+
+        let src = format!(
+            "\
+.func main
+    PUSH_STR \"{uri}\"
+    CAP_CALL \"tcp.listen\" 1
+    STORE 0
+    LOAD 0
+    PUSH_STR \"server\"
+    SPAWN 1
+    STORE 1
+    YIELD
+    PUSH_STR \"{uri}\"
+    CAP_CALL \"tcp.connect\" 1
+    STORE 2
+    LOAD 2
+    PUSH_STR \"ping\"
+    CAP_CALL \"tcp.send\" 2
+    POP
+    LOAD 2
+    CAP_CALL \"tcp.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 2
+    CAP_CALL \"tcp.close\" 1
+    POP
+    LOAD 1
+    AWAIT
+    POP
+    HALT
+.func server
+    STORE 0
+    LOAD 0
+    CAP_CALL \"tcp.accept\" 1
+    STORE 1
+    LOAD 1
+    CAP_CALL \"tcp.recv\" 1
+    STORE 2
+    LOAD 1
+    LOAD 2
+    CAP_CALL \"tcp.send\" 2
+    POP
+    LOAD 1
+    CAP_CALL \"tcp.close\" 1
+    POP
+    RET"
+        );
+        let prog = crush_vm::assemble(
+            &src,
+            Some(&[
+                "tcp.listen",
+                "tcp.accept",
+                "tcp.connect",
+                "tcp.send",
+                "tcp.recv",
+                "tcp.close",
+                "io.print",
+            ]),
+            None,
+        )
+        .expect("assemble");
+        let mut caps = HostCaps::new();
+        crate::register(&mut caps);
+        let quotas = crush_vm::Quotas {
+            max_wall_time_ms: 5_000,
+            ..Default::default()
+        };
+        let res = crush_vm::run_with_caps(&prog, &quotas, Some(&caps)).expect("run");
+        assert_eq!(res.output, "ping\n");
+    }
+
+    /// Track A proof for #643's `tcp.recv_bytes`: a spawned TCP server calling
+    /// `tcp.accept` + `tcp.recv_bytes` and a client on the main green thread
+    /// run concurrently in one VM without deadlocking.
+    #[test]
+    fn tcp_recv_bytes_runs_concurrently_across_green_threads() {
+        let src = "\
+.func main
+    PUSH_STR \"tcp://127.0.0.1:0\"
+    CAP_CALL \"tcp.listen\" 1
+    STORE 0
+    LOAD 0
+    CAP_CALL \"tcp.local_addr\" 1
+    STORE 3
+    LOAD 0
+    PUSH_STR \"server\"
+    SPAWN 1
+    STORE 1
+    YIELD
+    PUSH_STR \"tcp://\"
+    LOAD 3
+    ADD
+    CAP_CALL \"tcp.connect\" 1
+    STORE 2
+    LOAD 2
+    PUSH_STR \"raw-bytes\"
+    CAP_CALL \"tcp.send\" 2
+    POP
+    LOAD 2
+    CAP_CALL \"tcp.recv_bytes\" 1
+    DUP
+    CAP_CALL \"io.print\" 1
+    LOAD 2
+    CAP_CALL \"tcp.close\" 1
+    POP
+    LOAD 1
+    AWAIT
+    POP
+    HALT
+.func server
+    STORE 0
+    LOAD 0
+    CAP_CALL \"tcp.accept\" 1
+    STORE 1
+    LOAD 1
+    CAP_CALL \"tcp.recv_bytes\" 1
+    STORE 2
+    LOAD 1
+    LOAD 2
+    CAP_CALL \"tcp.send\" 2
+    POP
+    LOAD 1
+    CAP_CALL \"tcp.close\" 1
+    POP
+    RET";
+        let prog = crush_vm::assemble(
+            src,
+            Some(&[
+                "tcp.listen",
+                "tcp.local_addr",
+                "tcp.accept",
+                "tcp.connect",
+                "tcp.send",
+                "tcp.recv_bytes",
+                "tcp.close",
+                "io.print",
+            ]),
+            None,
+        )
+        .expect("assemble");
+        let mut caps = HostCaps::new();
+        crate::register(&mut caps);
+        let quotas = crush_vm::Quotas {
+            max_wall_time_ms: 5_000,
+            ..Default::default()
+        };
+        let res = crush_vm::run_with_caps(&prog, &quotas, Some(&caps)).expect("run");
+        assert_eq!(res.output, "<9 bytes>\n");
+        assert_eq!(res.stack, vec![Value::Bytes(b"raw-bytes".to_vec())]);
+    }
+
+    /// Track A proof for #643's `tcp.tls_accept`: while a spawned server green
+    /// thread is parked in `tcp.tls_accept` waiting for a delayed TLS client,
+    /// the main green thread continues making progress instead of stalling,
+    /// and once the client completes the handshake the server echoes over TLS
+    /// via non-blocking `tcp.recv` + `tcp.send`.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn tcp_tls_accept_does_not_block_sibling_green_thread() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_pem = cert.cert.pem();
+        let key_pem = cert.key_pair.serialize_pem();
+        let cert_der = cert.cert.der().clone();
+
+        let state = crate::new_state();
+        let mut caps = HostCaps::new();
+        super::register(&mut caps, Arc::clone(&state));
+
+        let listener_id = caps
+            .get("tcp.listen")
+            .unwrap()
+            .call(vec![Value::Str("tcp://127.0.0.1:0".into())])
+            .unwrap()
+            .unwrap();
+        let Some(Value::Str(bound)) = caps
+            .get("tcp.local_addr")
+            .unwrap()
+            .call(vec![listener_id.clone()])
+            .unwrap()
+        else {
+            panic!("expected bound addr");
+        };
+        let Value::Int(lid) = listener_id else {
+            panic!("expected int id");
+        };
+
+        // Background OS-thread TLS client: connects immediately (so tcp.accept
+        // finishes and server enters tcp.tls_accept), waits 60ms before sending
+        // ClientHello so tcp.tls_accept MUST park in Pending, then sends "tls-ok".
+        let client_handle = std::thread::spawn(move || {
+            let client_state = crate::new_state();
+            let connect = TcpConnectCap(Arc::clone(&client_state));
+            let tls_wrap =
+                TcpTlsWrapCap::with_extra_roots(Arc::clone(&client_state), vec![cert_der]);
+            let send = TcpSendCap(Arc::clone(&client_state));
+            let recv = TcpRecvCap(Arc::clone(&client_state));
+
+            let raw_id = connect
+                .call(vec![Value::Str(format!("tcp://{bound}"))])
+                .unwrap()
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            let tls_id = tls_wrap
+                .call(vec![raw_id, Value::Str("localhost".into())])
+                .unwrap()
+                .unwrap();
+            send.call(vec![tls_id.clone(), Value::Str("tls-ok".into())])
+                .unwrap();
+            let echoed = recv.call(vec![tls_id]).unwrap().unwrap();
+            assert_eq!(echoed, Value::Str("tls-ok".into()));
+        });
+
+        let cert_lit = serde_json::to_string(&cert_pem).expect("escape cert");
+        let key_lit = serde_json::to_string(&key_pem).expect("escape key");
+        let src = format!(
+            "\
+.func main
+    PUSH {lid}
+    PUSH_STR \"server\"
+    SPAWN 1
+    STORE 0
+    YIELD
+    PUSH_STR \"sibling-ran\"
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    AWAIT
+    POP
+    HALT
+.func server
+    STORE 0
+    LOAD 0
+    CAP_CALL \"tcp.accept\" 1
+    STORE 1
+    LOAD 1
+    PUSH_STR {cert_lit}
+    PUSH_STR {key_lit}
+    CAP_CALL \"tcp.tls_accept\" 3
+    STORE 2
+    LOAD 2
+    CAP_CALL \"tcp.recv\" 1
+    STORE 3
+    LOAD 2
+    LOAD 3
+    CAP_CALL \"tcp.send\" 2
+    POP
+    LOAD 2
+    CAP_CALL \"tcp.close\" 1
+    POP
+    PUSH_STR \"server-done\"
+    CAP_CALL \"io.print\" 1
+    RET"
+        );
+        let prog = crush_vm::assemble(
+            &src,
+            Some(&[
+                "tcp.accept",
+                "tcp.tls_accept",
+                "tcp.recv",
+                "tcp.send",
+                "tcp.close",
+                "io.print",
+            ]),
+            None,
+        )
+        .expect("assemble");
+        let quotas = crush_vm::Quotas {
+            max_wall_time_ms: 5_000,
+            ..Default::default()
+        };
+        let res = crush_vm::run_with_caps(&prog, &quotas, Some(&caps)).expect("run");
+        client_handle.join().unwrap();
+        // Sibling green thread MUST print BEFORE server finishes the delayed TLS handshake.
+        assert_eq!(res.output, "sibling-ran\nserver-done\n");
+    }
+
+    /// `tcp.tls_accept` via `start_async` honors the wall-clock deadline when a
+    /// client connects and never sends a ClientHello.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn tcp_tls_accept_start_async_honors_wall_deadline() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert_pem = cert.cert.pem();
+        let key_pem = cert.key_pair.serialize_pem();
+
+        let state = crate::new_state();
+        let mut caps = HostCaps::new();
+        super::register(&mut caps, Arc::clone(&state));
+        let listener_id = caps
+            .get("tcp.listen")
+            .unwrap()
+            .call(vec![Value::Str("tcp://127.0.0.1:0".into())])
+            .unwrap()
+            .unwrap();
+        let Some(Value::Str(bound)) = caps
+            .get("tcp.local_addr")
+            .unwrap()
+            .call(vec![listener_id.clone()])
+            .unwrap()
+        else {
+            panic!("expected bound addr");
+        };
+        let _silent = std::net::TcpStream::connect(&bound).unwrap();
+        let accept = TcpAcceptCap(Arc::clone(&state));
+        let tls_accept = TcpTlsAcceptCap(Arc::clone(&state));
+        let conn_id = accept.call(vec![listener_id]).unwrap().unwrap();
+
+        let start = Instant::now();
+        let poll = tls_accept.start_async(
+            vec![conn_id, Value::Str(cert_pem), Value::Str(key_pem)],
+            120,
+        );
+        let mut op = match poll {
+            HostCapPoll::Pending { op, .. } => op,
+            HostCapPoll::Ready(other) => panic!("expected Pending, got {other:?}"),
+        };
+        let err = loop {
+            match op.poll() {
+                PendingPoll::Ready(Err(e)) => break e,
+                PendingPoll::Ready(Ok(v)) => panic!("expected timeout error, got {v:?}"),
+                PendingPoll::Pending { .. } => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert!(
+            matches!(err, HostCapError::Timeout),
+            "expected Timeout, got {err:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "start_async tls_accept should time out promptly, took {:?}",
             start.elapsed()
         );
     }
