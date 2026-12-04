@@ -1300,7 +1300,7 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "arr_len" | "len" => {
-            out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::Array(a) => a.borrow().len() as i64, RuntimeValue::String(s) => s.len() as i64, RuntimeValue::Object(m) => m.borrow().len() as i64, _ => 0 }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
+            out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::Array(a) => a.borrow().len() as i64, RuntimeValue::String(s) => s.chars().count() as i64, RuntimeValue::Object(m) => m.borrow().len() as i64, _ => 0 }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
             out.push_str(&next_pc_str);
         }
         "map_keys" => {

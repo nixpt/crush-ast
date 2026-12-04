@@ -57,6 +57,7 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
     caps.register(Box::new(StrPadRightCap));
     caps.register(Box::new(StrRepeatCap));
     caps.register(Box::new(StrSubstringCap));
+    caps.register(Box::new(StrByteLenCap));
     caps.register(Box::new(StrCharAtCap));
     caps.register(Box::new(StrIndexOfCap));
     caps.register(Box::new(StrFormatCap));
@@ -400,10 +401,11 @@ str_cap!(StrPadLeftCap, "pad_left", 3, |args: &[Value]| {
     let len = get_bounded_len(args, 1, "str.pad_left")?;
     let ch = get_str(args, 2).unwrap_or_else(|_| " ".to_string());
     let pad_char = ch.chars().next().unwrap_or(' ');
-    if s.len() >= len {
+    let char_len = s.chars().count();
+    if char_len >= len {
         return Ok(Some(Value::Str(s)));
     }
-    let padding: String = std::iter::repeat_n(pad_char, len - s.len()).collect();
+    let padding: String = std::iter::repeat_n(pad_char, len - char_len).collect();
     Ok(Some(Value::Str(format!("{}{}", padding, s))))
 });
 
@@ -412,10 +414,11 @@ str_cap!(StrPadRightCap, "pad_right", 3, |args: &[Value]| {
     let len = get_bounded_len(args, 1, "str.pad_right")?;
     let ch = get_str(args, 2).unwrap_or_else(|_| " ".to_string());
     let pad_char = ch.chars().next().unwrap_or(' ');
-    if s.len() >= len {
+    let char_len = s.chars().count();
+    if char_len >= len {
         return Ok(Some(Value::Str(s)));
     }
-    let padding: String = std::iter::repeat_n(pad_char, len - s.len()).collect();
+    let padding: String = std::iter::repeat_n(pad_char, len - char_len).collect();
     Ok(Some(Value::Str(format!("{}{}", s, padding))))
 });
 
@@ -433,20 +436,41 @@ str_cap!(StrRepeatCap, "repeat", 2, |args: &[Value]| {
     }
 });
 
+str_cap!(StrByteLenCap, "byte_len", 1, |args: &[Value]| {
+    let s = get_str(args, 0)?;
+    Ok(Some(Value::Int(s.len() as i64)))
+});
+
+// `str.substring(s, start, end)` slices by Unicode scalar value (character)
+// index, clamping negative and out-of-range bounds cleanly so it never panics
+// on multi-byte UTF-8 strings (issue #632).
 str_cap!(StrSubstringCap, "substring", 3, |args: &[Value]| {
     let s = get_str(args, 0)?;
     let start_i = get_int(args, 1)?;
     let end_i = get_int(args, 2)?;
     let start = start_i.max(0) as usize;
     let end = end_i.max(0) as usize;
-    let end = end.min(s.len());
-    let start = start.min(end);
-    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
-        return Err(format!(
-            "str.substring: byte range {start}..{end} is not on a UTF-8 character boundary"
-        ));
+    if start >= end {
+        return Ok(Some(Value::Str(String::new())));
     }
-    Ok(Some(Value::Str(s[start..end].to_string())))
+    if s.is_ascii() {
+        let end = end.min(s.len());
+        let start = start.min(end);
+        return Ok(Some(Value::Str(s[start..end].to_string())));
+    }
+    let mut byte_start = s.len();
+    let mut byte_end = s.len();
+    for (ci, (bi, _)) in s.char_indices().enumerate() {
+        if ci == start {
+            byte_start = bi;
+        }
+        if ci == end {
+            byte_end = bi;
+            break;
+        }
+    }
+    let byte_start = byte_start.min(byte_end);
+    Ok(Some(Value::Str(s[byte_start..byte_end].to_string())))
 });
 
 str_cap!(StrCharAtCap, "char_at", 2, |args: &[Value]| {
@@ -471,7 +495,14 @@ str_cap!(StrIndexOfCap, "index_of", 2, |args: &[Value]| {
     let s = get_str(args, 0)?;
     let needle = get_str(args, 1)?;
     match s.find(&needle) {
-        Some(pos) => Ok(Some(Value::Int(pos as i64))),
+        Some(byte_pos) => {
+            let char_pos = if s.is_ascii() {
+                byte_pos
+            } else {
+                s[..byte_pos].chars().count()
+            };
+            Ok(Some(Value::Int(char_pos as i64)))
+        }
         None => Ok(Some(Value::Int(-1))),
     }
 });
@@ -3162,19 +3193,18 @@ mod tests {
 
     #[cfg(feature = "stdlib")]
     #[test]
-    fn test_str_substring_rejects_non_utf8_boundary_and_clamps_negatives() {
+    fn test_str_substring_slices_utf8_by_char_and_clamps_negatives() {
         let caps = setup_caps();
         let cap = caps.get("str.substring").unwrap();
-        // "héllo": 'h' is byte 0, 'é' is bytes 1..3 — slicing at byte 2 used to panic
-        let err = cap.call(vec![
-            Value::Str("héllo".to_string()),
-            Value::Int(1),
-            Value::Int(2),
-        ]);
-        assert!(
-            err.is_err(),
-            "mid-UTF-8-char slice must return Err, not panic"
-        );
+        // Issue #632: "héllo" sliced by char index 1..2 returns "é" without panicking.
+        let res = cap
+            .call(vec![
+                Value::Str("héllo".to_string()),
+                Value::Int(1),
+                Value::Int(2),
+            ])
+            .unwrap();
+        assert_eq!(res, Some(Value::Str("é".to_string())));
 
         // Negative end index must clamp to 0 (empty), not wrap to usize::MAX
         let res = cap
@@ -3273,6 +3303,97 @@ mod tests {
             err.contains("bytes.to_base64: result would be")
                 && err.contains(&MAX_STDLIB_ALLOC_BYTES.to_string()),
             "unexpected to_base64 error: {err}"
+        );
+    }
+
+    #[test]
+    fn issue_632_unicode_char_indexing_never_panics_and_agrees_across_str_caps() {
+        let caps = setup_caps();
+        let sub = caps.get("str.substring").unwrap();
+        let char_at = caps.get("str.char_at").unwrap();
+        let index_of = caps.get("str.index_of").unwrap();
+        let pad_l = caps.get("str.pad_left").unwrap();
+        let pad_r = caps.get("str.pad_right").unwrap();
+        let byte_len = caps.get("str.byte_len").unwrap();
+
+        // Issue #632 repro: "#über" (5 chars, 6 bytes) must slice cleanly by char.
+        assert_eq!(
+            sub.call(vec![Value::Str("#über".into()), Value::Int(0), Value::Int(2)])
+                .unwrap(),
+            Some(Value::Str("#ü".into()))
+        );
+        assert_eq!(
+            sub.call(vec![Value::Str("über".into()), Value::Int(0), Value::Int(1)])
+                .unwrap(),
+            Some(Value::Str("ü".into()))
+        );
+        assert_eq!(
+            sub.call(vec![Value::Str("日本語".into()), Value::Int(1), Value::Int(3)])
+                .unwrap(),
+            Some(Value::Str("本語".into()))
+        );
+        assert_eq!(
+            sub.call(vec![Value::Str("a😀b".into()), Value::Int(1), Value::Int(2)])
+                .unwrap(),
+            Some(Value::Str("😀".into()))
+        );
+        // Combining sequence: 'e' + U+0301 = 2 scalar values.
+        assert_eq!(
+            sub.call(vec![
+                Value::Str("e\u{0301}x".into()),
+                Value::Int(0),
+                Value::Int(2)
+            ])
+            .unwrap(),
+            Some(Value::Str("e\u{0301}".into()))
+        );
+        // Negative / out-of-range / reversed bounds clamp cleanly without panic.
+        assert_eq!(
+            sub.call(vec![Value::Str("über".into()), Value::Int(-5), Value::Int(99)])
+                .unwrap(),
+            Some(Value::Str("über".into()))
+        );
+        assert_eq!(
+            sub.call(vec![Value::Str("über".into()), Value::Int(3), Value::Int(1)])
+                .unwrap(),
+            Some(Value::Str(String::new()))
+        );
+
+        // str.len (via crush_vm::str_len), str.byte_len, str.char_at, str.index_of agree.
+        assert_eq!(crush_vm::str_len::str_len("über"), 4);
+        assert_eq!(
+            byte_len.call(vec![Value::Str("über".into())]).unwrap(),
+            Some(Value::Int(5))
+        );
+        assert_eq!(
+            char_at.call(vec![Value::Str("über".into()), Value::Int(1)]).unwrap(),
+            Some(Value::Str("b".into()))
+        );
+        assert_eq!(
+            index_of
+                .call(vec![Value::Str("über".into()), Value::Str("b".into())])
+                .unwrap(),
+            Some(Value::Int(1))
+        );
+        assert_eq!(
+            index_of
+                .call(vec![Value::Str("日本語".into()), Value::Str("語".into())])
+                .unwrap(),
+            Some(Value::Int(2))
+        );
+
+        // str.pad_left / str.pad_right count characters, not UTF-8 bytes.
+        assert_eq!(
+            pad_l
+                .call(vec![Value::Str("ü".into()), Value::Int(3), Value::Str(" ".into())])
+                .unwrap(),
+            Some(Value::Str("  ü".into()))
+        );
+        assert_eq!(
+            pad_r
+                .call(vec![Value::Str("ü".into()), Value::Int(3), Value::Str(".".into())])
+                .unwrap(),
+            Some(Value::Str("ü..".into()))
         );
     }
 }
