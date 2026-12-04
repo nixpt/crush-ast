@@ -30,7 +30,9 @@ on:
 permissions: {}
 
 env:
-  PHEOBE_MODEL: redhatai-kimi-k3-nvfp4
+  # redhatai-kimi-k3-nvfp4 (the intended model) timed out on every request on 2026-12-04 and
+  # the endpoint lists it with supports_tools=false; pheobe needs tool calls. Switch back when it serves.
+  PHEOBE_MODEL: nvidia-deepseek-v4-1-flash-nvfp4
   PHEOBE_BASE_URL: https://api.packet.ai/v1
 
 jobs:
