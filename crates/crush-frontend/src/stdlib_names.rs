@@ -10,23 +10,30 @@
 //!
 //! Names outside those modules stay capabilities: `fs.`, `time.`, `net.`,
 //! `env.`, `tcp.` and plugin exports depend on the host the program runs on, so
-//! only the host can answer. The same goes for a name the program declares
-//! itself (`@capabilities [str.mine]`): the checker leaves declared names to
-//! the host rather than guessing.
+//! only the host can answer. `io.` and `sys.` are in the same group even
+//! though the 0.13 runtime's own calls there are pure: hosts in the fleet
+//! register their own functions under those namespaces (exosphere's capsule
+//! runtime treats `sys.*` as capabilities; `sys.hostname`, `sys.cpu_count`,
+//! `sys.env`, `io.input`, `io.readline` elsewhere), so a name the runtime lacks
+//! may still exist where the program is run. The same goes for a name the
+//! program declares itself (`@capabilities [str.mine]`): the checker leaves
+//! declared names to the host rather than guessing.
 //!
 //! [`FUNCTIONS`] mirrors what `crush-lang-sdk`'s stdlib registers plus the
-//! names this crate lowers inline (`str.contains`, `math.power`, …). Keeping it
-//! complete matters more than keeping it small: a name missing here would turn
-//! a valid call into a compile error.
+//! names this crate lowers inline (`str.contains`, `math.power`, …), minus
+//! `io.` and `sys.` for the reason above. Keeping it complete matters more than
+//! keeping it small: a name missing here would turn a valid call into a compile
+//! error.
 
 use std::cmp::Ordering;
 
-/// Modules whose functions the pure stdlib owns. Anything else is host
-/// authority (`fs`, `time`, `net`, `env`, `tcp`, …) or a plugin's namespace.
-const MODULES: [&str; 7] = ["collections", "conv", "io", "json", "math", "str", "sys"];
+/// Modules whose functions only the pure stdlib defines. Anything else is host
+/// authority (`fs`, `time`, `net`, `env`, `tcp`, `io`, `sys`, …) or a plugin's
+/// namespace, where another host may register names this runtime lacks.
+const MODULES: [&str; 5] = ["collections", "conv", "json", "math", "str"];
 
 /// Every function those modules provide, dotted and sorted.
-const FUNCTIONS: [&str; 79] = [
+const FUNCTIONS: [&str; 72] = [
     "collections.all",
     "collections.any",
     "collections.chunk",
@@ -53,11 +60,6 @@ const FUNCTIONS: [&str; 79] = [
     "conv.to_int",
     "conv.to_str",
     "conv.type_of",
-    "io.eprint",
-    "io.print",
-    "io.read",
-    "io.read_line",
-    "io.write",
     "json.parse",
     "json.stringify",
     "json.stringify_pretty",
@@ -104,8 +106,6 @@ const FUNCTIONS: [&str; 79] = [
     "str.trim",
     "str.trim_end",
     "str.trim_start",
-    "sys.args",
-    "sys.exit",
 ];
 
 /// Names authors reach for that the stdlib has never had, and the function
@@ -232,8 +232,6 @@ mod tests {
             "math.round",
             "conv.to_str",
             "json.stringify_pretty",
-            "io.print",
-            "sys.exit",
         ] {
             assert_eq!(unknown_function(name), None, "{name} is a stdlib function");
         }
@@ -248,6 +246,12 @@ mod tests {
             "env.get",
             "tcp.ping",
             "message_bus.publish",
+            // Registered by the runtime, but other hosts extend these two
+            // namespaces with names of their own.
+            "io.print",
+            "io.input",
+            "sys.args",
+            "sys.hostname",
             "str",
             "str.",
             "print",

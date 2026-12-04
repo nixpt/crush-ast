@@ -1,7 +1,7 @@
 //! crush-ast#630: a name in a pure stdlib module that the stdlib does not
 //! provide is a compile error with a did-you-mean, while a real host
-//! capability (`fs.`, `time.`, `net.`, `env.`, a plugin export) keeps
-//! compiling to a capability call — the shape whose run-time message is
+//! capability (`fs.`, `time.`, `net.`, `env.`, `io.`, `sys.`, a plugin export)
+//! keeps compiling to a capability call — the shape whose run-time message is
 //! `not available in this host: <name>`.
 
 use crush_frontend::compile_crush_source;
@@ -46,6 +46,9 @@ fn real_capabilities_keep_their_capability_call() {
         ("net.fetch", "net.fetch(\"http://example.invalid\")"),
         ("env.get", "env.get(\"PATH\")"),
         ("message_bus.publish", "message_bus.publish(\"topic\", 1)"),
+        // `io.` and `sys.` are extended by other hosts in the fleet.
+        ("sys.hostname", "sys.hostname()"),
+        ("io.input", "io.input(\"name? \")"),
     ] {
         let source = format!("fn main() {{\n    print({call})\n}}\n");
         let program = program_of(&source);
