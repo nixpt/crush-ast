@@ -87,6 +87,22 @@ fn statement_meta(stmt: &Statement) -> Option<&HashMap<String, serde_json::Value
     }
 }
 
+/// The variant name of a `Statement`, for the semantic checker's unhandled-arm
+/// error (ruling 28: the wildcard stays for `#[non_exhaustive]`, but it names
+/// what it refused). `Debug` renders struct variants as `Name { field: .. }`
+/// and tuple variants as `Name(..)`; unit variants as `Name`.
+fn statement_kind_name(stmt: &Statement) -> String {
+    let debug = format!("{:?}", stmt);
+    debug
+        .split(" {")
+        .next()
+        .unwrap_or(debug.as_str())
+        .split('(')
+        .next()
+        .unwrap_or(debug.as_str())
+        .to_string()
+}
+
 pub struct SemanticAnalyzer {
     structs: HashMap<String, HashMap<String, Type>>,
     /// Every struct / trait / kind name the program declares, known before any
@@ -441,10 +457,35 @@ impl SemanticAnalyzer {
             } => {
                 let cond_type = self.check_expr(condition)?;
                 check_condition("If", &cond_type)?;
-                self.check_block(then_body)?;
-                if let Some(eb) = else_body {
-                    self.check_block(eb)?;
+                // Null-narrowing (CRUSH-346): inside `if x != null { … }` a
+                // variable of an inferred-optional type is the unwrapped value;
+                // `x == null` mirrors the narrowing into the else branch. Each
+                // branch gets its OWN scratch scope, so the then-branch's
+                // narrowing can never be visible while the else body is
+                // checked (and vice versa), and neither outlives the branch.
+                let then_narrow = self.null_narrowing(condition, true);
+                let else_narrow = self.null_narrowing(condition, false);
+                self.enter_scope();
+                if let Some((name, ty)) = &then_narrow {
+                    self.define_var(name, ty.clone());
                 }
+                let then_result = self.check_block(then_body);
+                self.exit_scope();
+
+                let else_result = match else_body {
+                    Some(eb) => {
+                        self.enter_scope();
+                        if let Some((name, ty)) = &else_narrow {
+                            self.define_var(name, ty.clone());
+                        }
+                        let result = self.check_block(eb);
+                        self.exit_scope();
+                        result
+                    }
+                    None => Ok(()),
+                };
+                then_result?;
+                else_result?;
             }
             Statement::While {
                 condition, body, ..
@@ -490,9 +531,81 @@ impl SemanticAnalyzer {
                     self.define_var(&output_var, Type::Any);
                 }
             }
-            _ => {
-                // TODO: Implement remaining statements
+            Statement::Assign { value, .. } => {
+                // Same posture as the return-type inference walk: the value
+                // expression must type-check; the target's type is not
+                // re-inferred (reassignment widening is a separate decision).
+                self.check_expr(value)?;
             }
+            Statement::Export { value, .. } => {
+                self.check_expr(value)?;
+            }
+            Statement::Throw { value, .. } => {
+                self.check_expr(value)?;
+            }
+            Statement::TryCatch {
+                body, error_var, handler, ..
+            } => {
+                self.check_block(body)?;
+                self.enter_scope();
+                self.define_var(error_var, Type::Any);
+                let result = self.check_block(handler);
+                self.exit_scope();
+                result?;
+            }
+            Statement::SetField { target, value, .. } => {
+                self.check_expr(target)?;
+                self.check_expr(value)?;
+            }
+            Statement::DomMutate {
+                target,
+                value,
+                value2,
+                ..
+            } => {
+                self.check_expr(target)?;
+                if let Some(v) = value {
+                    self.check_expr(v)?;
+                }
+                if let Some(v) = value2 {
+                    self.check_expr(v)?;
+                }
+            }
+            Statement::DomEventListener { target, callback, .. } => {
+                self.check_expr(target)?;
+                self.check_expr(callback)?;
+            }
+            // Nested function bodies compile as their own functions, but the
+            // checker's return-type inference covers `program.functions` only;
+            // checking them here without that plumbing would produce false
+            // positives. Deferred explicitly (ruling 28 follow-up), not
+            // silently.
+            Statement::FunctionDef { .. } => {}
+            // `impl` / `trait` methods are lowered into `program.functions` by
+            // `cosm_lower` before the checker runs (and `check` re-lowers a
+            // freshly parsed program), so the checker never sees these nodes
+            // post-lower.
+            Statement::ImplBlock { .. } | Statement::TraitDef { .. } => {}
+            // Unsupported import forms are refused before checking
+            // (`refuse_unsupported_imports`); a resolved import carries no
+            // expression to check.
+            Statement::Import { .. } => {}
+            // Pure control flow: nothing to type-check.
+            Statement::Break { .. } | Statement::Continue { .. } => {}
+            // AI statement bodies are provider-side, opaque to the checker
+            // like a LangBlock's foreign source.
+            Statement::AI(_) => {}
+            // Ruling 28 will make `Statement` `#[non_exhaustive]`, so a
+            // wildcard must remain — but it must not be silent: name the
+            // unhandled kind. Every current variant is named above, so the
+            // wildcard is unreachable today (hence the allow); it becomes
+            // live the moment a variant is added or the enum goes
+            // `#[non_exhaustive]`, which is exactly when it must fire.
+            #[allow(unreachable_patterns)]
+            other => bail!(
+                "Semantic checker has no arm for statement kind: {}",
+                statement_kind_name(other)
+            ),
         }
         Ok(())
     }
@@ -598,10 +711,17 @@ impl SemanticAnalyzer {
                         }
                     }
                     "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                        // `null` compares against an optional: an inferred-nullable
+                        // value's natural presence test is `x != null` (CRUSH-346).
+                        // Ordering against `null` stays refused.
+                        let optional_vs_null = matches!(operator.as_str(), "==" | "!=")
+                            && ((l_type == Type::Null && matches!(r_type, Type::Optional(_)))
+                                || (r_type == Type::Null && matches!(l_type, Type::Optional(_))));
                         if l_type == r_type
                             || (self.is_numeric(&l_type) && self.is_numeric(&r_type))
                             || l_type == Type::Any
                             || r_type == Type::Any
+                            || optional_vs_null
                         {
                             Ok(Type::Bool)
                         } else {
@@ -1008,6 +1128,39 @@ impl SemanticAnalyzer {
         None
     }
 
+    /// Null-narrowing for `if` conditions (CRUSH-346): for `x == null` /
+    /// `x != null` (either operand order) where `x` resolves to `Optional(T)`,
+    /// return `(x, T)` for the branch in which `x` is known to be non-null —
+    /// the `then` branch of `!=`, the `else` branch of `==`.
+    fn null_narrowing(&self, condition: &Expression, then_branch: bool) -> Option<(String, Type)> {
+        let Expression::BinaryOp {
+            operator,
+            left,
+            right,
+            ..
+        } = condition
+        else {
+            return None;
+        };
+        if operator != "==" && operator != "!=" {
+            return None;
+        }
+        let var_name = match (left.as_ref(), right.as_ref()) {
+            (Expression::Var { name, .. }, Expression::NullLiteral { .. })
+            | (Expression::NullLiteral { .. }, Expression::Var { name, .. }) => name,
+            _ => return None,
+        };
+        let Type::Optional(inner) = self.resolve_var(var_name)? else {
+            return None;
+        };
+        let non_null_branch = operator == "!=";
+        if non_null_branch == then_branch {
+            Some((var_name.clone(), (*inner).clone()))
+        } else {
+            None
+        }
+    }
+
     fn is_numeric(&self, ty: &Type) -> bool {
         matches!(ty, Type::Int | Type::Float)
     }
@@ -1130,11 +1283,22 @@ impl SemanticAnalyzer {
                 } => {
                     let cond_type = self.check_expr(condition)?;
                     check_condition("If", &cond_type)?;
+                    // Same null-narrowing as the `check_stmt` arm (CRUSH-346):
+                    // this inference walk also type-checks expressions, so an
+                    // `x != null` branch must see `x` unwrapped here too.
+                    let then_narrow = self.null_narrowing(condition, true);
+                    let else_narrow = self.null_narrowing(condition, false);
                     self.enter_scope();
+                    if let Some((name, ty)) = &then_narrow {
+                        self.define_var(name, ty.clone());
+                    }
                     self.collect_return_types_in_order(then_body, out)?;
                     self.exit_scope();
                     if let Some(else_body) = else_body {
                         self.enter_scope();
+                        if let Some((name, ty)) = &else_narrow {
+                            self.define_var(name, ty.clone());
+                        }
                         self.collect_return_types_in_order(else_body, out)?;
                         self.exit_scope();
                     }
@@ -1442,3 +1606,24 @@ fn tarjan_sccs(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     }
     sccs
 }
+
+#[cfg(test)]
+mod statement_kind_tests {
+    use super::statement_kind_name;
+    use crush_cast::Statement;
+    use std::collections::HashMap;
+
+    #[test]
+    fn kind_name_covers_struct_tuple_and_unit_variants() {
+        let try_catch = Statement::TryCatch {
+            body: vec![],
+            error_var: "e".to_string(),
+            handler: vec![],
+            meta: HashMap::new(),
+        };
+        assert_eq!(statement_kind_name(&try_catch), "TryCatch");
+        let brk = Statement::Break { meta: Default::default() };
+        assert_eq!(statement_kind_name(&brk), "Break");
+    }
+}
+

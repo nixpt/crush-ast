@@ -14,6 +14,7 @@ add its entry after yours.
 
 ## [Unreleased]
 
+- **Behaviour change** — `len(s)`, `str.len(s)`, `str.index_of`, `str.substring`, and `str.pad_left`/`str.pad_right` now use Unicode character (scalar value) units consistently across VM, JIT, AOT (Rust/C), and stdlib (#632, CRUSH-467, ruling 3); use `str.byte_len(s)` for UTF-8 byte length.
 - feat(parser): native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence, matching CPython on the #425 cases (CRUSH-378)
 
 ## [0.13.0] - 2026-12-03

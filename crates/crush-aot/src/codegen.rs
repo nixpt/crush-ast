@@ -1300,7 +1300,7 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "arr_len" | "len" => {
-            out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::Array(a) => a.borrow().len() as i64, RuntimeValue::String(s) => s.len() as i64, RuntimeValue::Object(m) => m.borrow().len() as i64, _ => 0 }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
+            out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::Array(a) => a.borrow().len() as i64, RuntimeValue::String(s) => s.chars().count() as i64, RuntimeValue::Object(m) => m.borrow().len() as i64, _ => 0 }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
             out.push_str(&next_pc_str);
         }
         "map_keys" => {
@@ -1404,6 +1404,10 @@ fn emit_body(
                 }
                 "conv.ord" | "str.ord" => {
                     out.push_str(&format!("{ind}{{ let v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(conv_ord_value(v)); }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "str.byte_len" => {
+                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::String(s) => s.len() as i64, other => {{ eprintln!(\"crush(aot): str.byte_len expects string, got {{other:?}}\"); std::process::exit(1); }} }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "io.print" | "print" => {
