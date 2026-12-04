@@ -43,7 +43,7 @@ pub mod transport;
 pub mod udp;
 
 #[cfg(feature = "tls")]
-pub use caps::TcpTlsWrapCap;
+pub use caps::{TcpTlsAcceptCap, TcpTlsWrapCap};
 pub use caps::{
     ConnId, NetState, SharedConn, TcpAcceptCap, TcpCloseCap, TcpConnectCap, TcpListenCap,
     TcpPingCap, TcpRecvCap, TcpSendCap, build_state, register_client, register_io, register_listen,

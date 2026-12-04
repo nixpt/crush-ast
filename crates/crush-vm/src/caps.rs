@@ -365,6 +365,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             privileged: false,
             summary: "chan.select(chans, timeout_ms?): wait for first ready channel or timeout",
         });
+        reg(CapabilitySpec {
+            name: "task.cancel",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "task.cancel(handle): cancel a spawned green task and wake its awaiters",
+        });
         // Share-nothing OS worker threads & cross-thread channels (Track B).
         reg(CapabilitySpec {
             name: "xchan.new",

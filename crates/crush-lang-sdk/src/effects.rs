@@ -35,7 +35,7 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.stat" | "fs.list" | "fs.ls"
         | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
         "fs.write" | "fs.write_chunk" | "fs.append" | "fs.mkdir" | "fs.rm" | "fs.mv"
-        | "fs.touch" => FS_WRITE,
+        | "fs.touch" | "fs.temp_file" | "fs.symlink" | "fs.chmod" => FS_WRITE,
         "fs.cp" | "fs.open" => &["fs/read", "fs/write"],
         "text.head" | "text.tail" | "text.wc" | "text.cut" | "text.grep" => FS_READ,
         // --env
@@ -64,7 +64,7 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // --tcp / --tcp-listen: raw sockets (CRUSH-318). Deliberately not
         // `net/*`, so nothing that allows HTTP allows these.
         "tcp.connect" | "tcp.tls_wrap" => &["tcp/connect"],
-        "tcp.listen" | "tcp.accept" => &["tcp/listen"],
+        "tcp.listen" | "tcp.accept" | "tcp.tls_accept" => &["tcp/listen"],
         "tcp.send" | "tcp.recv" | "tcp.recv_bytes" | "tcp.local_addr" | "tcp.peer_addr"
         | "tcp.close" => &["tcp/io"],
         "tcp.ping" => &[],

@@ -854,3 +854,29 @@ fn chan_select_wakes_on_ready_channel_and_timeout() {
     let res = run(&prog, &Quotas::default()).expect("run");
     assert_eq!(res.output, "true\n1\ndelayed\n");
 }
+
+#[test]
+fn task_cancel_stops_spawned_task_and_wakes_awaiter_on_both_vms() {
+    let src = "\
+.func main
+    PUSH_STR \"forever\"
+    SPAWN 0
+    STORE 0
+    YIELD
+    LOAD 0
+    CAP_CALL \"task.cancel\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    AWAIT
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"task.cancel\" 1
+    CAP_CALL \"io.print\" 1
+    HALT
+.func forever
+loop:
+    YIELD
+    JMP loop";
+    let out = run_both_with_perms(src, &["task.cancel", "io.print"]);
+    assert_eq!(out, "true\nnull\nfalse\n");
+}

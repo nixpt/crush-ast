@@ -459,6 +459,8 @@ pub(crate) enum StepAction {
     XChanCall(String, Vec<Value>),
     /// OS worker thread call (`thread.spawn` / `thread.join`, Track B).
     ThreadCall(String, Vec<Value>),
+    /// Cancel a spawned green task (`task.cancel(handle)`).
+    TaskCancel(Vec<Value>),
     /// Non-blocking host capability returned `HostCapPoll::Pending`: park this
     /// green thread until the operation completes.
     ParkCap {
@@ -1199,6 +1201,58 @@ fn run_from_inner(
                         &mut t.captures,
                     )?;
                     t.ip = handler_ip;
+                }
+            }
+            StepAction::TaskCancel(args) => {
+                threads[current].ip = next_ip;
+                let cancel_res: Result<Value, VmError> = (|| {
+                    let [handle] = args.as_slice() else {
+                        return Err(VmError::CapArity {
+                            cap: "task.cancel".to_string(),
+                            expected: 1,
+                            got: args.len(),
+                        });
+                    };
+                    let Value::Handle(target_id) = handle else {
+                        return Err(VmError::TypeError {
+                            expected: "task handle",
+                            got: handle.type_name(),
+                        });
+                    };
+                    let tid = *target_id as usize;
+                    if tid == 0 {
+                        return Err(VmError::cap_failed(
+                            "task.cancel",
+                            "cannot cancel main task",
+                        ));
+                    }
+                    if tid >= threads.len() || threads[tid].done {
+                        return Ok(Value::Bool(false));
+                    }
+                    threads[tid].done = true;
+                    threads[tid].wait = WaitState::None;
+                    threads[tid].return_value = Some(Value::Null);
+                    for (i, t) in threads.iter_mut().enumerate() {
+                        if i != tid && matches!(t.wait, WaitState::Task(id) if id == *target_id) {
+                            t.wait = WaitState::None;
+                            t.stack.push(Value::Null);
+                        }
+                    }
+                    Ok(Value::Bool(true))
+                })();
+                match cancel_res {
+                    Ok(v) => threads[current].stack.push(v),
+                    Err(err) => {
+                        let t = &mut threads[current];
+                        let handler_ip = crate::vm::raise_fault_to_handler(
+                            err,
+                            &mut t.try_stack,
+                            &mut t.call_stack,
+                            &mut t.stack,
+                            &mut t.captures,
+                        )?;
+                        t.ip = handler_ip;
+                    }
                 }
             }
         }
@@ -2034,6 +2088,9 @@ fn execute_one(
             } else if crate::worker::is_thread_cap(&cap) {
                 check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)?;
                 return Ok(StepAction::ThreadCall(cap, args));
+            } else if cap == "task.cancel" {
+                check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)?;
+                return Ok(StepAction::TaskCancel(args));
             } else if !capabilities().contains_key(cap.as_str())
                 && let Some(handler) = host_caps.and_then(|h| h.get(&cap))
             {

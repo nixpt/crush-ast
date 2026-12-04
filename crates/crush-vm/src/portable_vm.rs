@@ -1298,6 +1298,13 @@ impl PortableVm {
                         &self.quotas,
                     )?;
                     self.dispatch_chan(&cap, &args)?;
+                } else if cap == "task.cancel" {
+                    crate::scheduler::check_cap_permitted(
+                        &cap,
+                        self.declared_caps.contains(cap.as_str()),
+                        &self.quotas,
+                    )?;
+                    self.dispatch_task_cancel(&args)?;
                 } else {
                     // CRUSH-165: `dispatch_cap` consumes the args; keep a copy to hash.
                     #[cfg(feature = "transcript")]
@@ -2779,6 +2786,47 @@ impl PortableVm {
     fn task_runnable(&self, i: usize) -> bool {
         let t = &self.tasks[i];
         !t.done && t.waiting_for.is_none() && !t.chan_blocked
+    }
+
+    fn dispatch_task_cancel(&mut self, args: &[Value]) -> Result<(), VmError> {
+        let [handle] = args else {
+            return Err(VmError::CapArity {
+                cap: "task.cancel".to_string(),
+                expected: 1,
+                got: args.len(),
+            });
+        };
+        let Value::Handle(target_id) = handle else {
+            return Err(VmError::TypeError {
+                expected: "task handle",
+                got: handle.type_name(),
+            });
+        };
+        let tid = *target_id as usize;
+        if tid == 0 {
+            return Err(VmError::cap_failed(
+                "task.cancel",
+                "cannot cancel main task",
+            ));
+        }
+        if tid >= self.tasks.len() || self.tasks[tid].done {
+            self.push(Value::Bool(false));
+            return Ok(());
+        }
+        self.tasks[tid].done = true;
+        self.tasks[tid].waiting_for = None;
+        self.tasks[tid].chan_blocked = false;
+        self.tasks[tid].result = Some(Value::Null);
+        for (i, t) in self.tasks.iter_mut().enumerate() {
+            if i != tid && t.waiting_for == Some(tid) {
+                t.waiting_for = None;
+                if let Some(ctx) = t.ctx.as_mut() {
+                    ctx.stack.push(Value::Null);
+                }
+            }
+        }
+        self.push(Value::Bool(true));
+        Ok(())
     }
 
     fn dispatch_chan(&mut self, cap: &str, args: &[Value]) -> Result<(), VmError> {

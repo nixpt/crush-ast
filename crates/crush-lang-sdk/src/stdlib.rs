@@ -138,6 +138,10 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
     caps.register(Box::new(MathIsNanCap));
     caps.register(Box::new(MathIsInfCap));
     caps.register(Box::new(IntParseCap));
+    caps.register(Box::new(ErrNewCap));
+    caps.register(Box::new(ErrKindCap));
+    caps.register(Box::new(ErrMessageCap));
+    caps.register(Box::new(ErrCodeCap));
 
     // Families ported from exosphere `core/base/stdlib` for W10 / CRUSH-122.
     collections_ext::register(caps);
@@ -1283,6 +1287,63 @@ std_cap!(IntParseCap, "int.parse", None, |args: &[Value]| {
     let n = i64::from_str_radix(s.trim(), radix)
         .map_err(|e| format!("int.parse '{s}' (radix {radix}): {e}"))?;
     Ok(Some(Value::Int(n)))
+});
+
+// Structured error helpers (`err.new`, `err.kind`, `err.message`, `err.code`)
+// for programmatic `try`/`catch` handling without substring matching.
+std_cap!(ErrNewCap, "err.new", None, |args: &[Value]| {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(format!(
+            "err.new: expected 2 or 3 arguments (kind, message, code?), got {}",
+            args.len()
+        ));
+    }
+    let kind = get_str(args, 0)?;
+    let message = get_str(args, 1)?;
+    let code = args.get(2).cloned().unwrap_or(Value::Null);
+    Ok(Some(Value::new_map([
+        ("kind".to_string(), Value::Str(kind)),
+        ("message".to_string(), Value::Str(message)),
+        ("code".to_string(), code),
+    ])))
+});
+
+fn parse_error_parts(v: &Value) -> (String, String, Value) {
+    match v {
+        Value::Map(m) => {
+            let g = m.borrow();
+            let kind = g
+                .get("kind")
+                .map(crate::caps::value_as_text)
+                .unwrap_or_else(|| "Error".to_string());
+            let msg = g
+                .get("message")
+                .map(crate::caps::value_as_text)
+                .unwrap_or_default();
+            let code = g.get("code").cloned().unwrap_or(Value::Null);
+            (kind, msg, code)
+        }
+        Value::Error(s) | Value::Str(s) => {
+            if let Some((prefix, rest)) = s.split_once(": ") {
+                (prefix.to_string(), rest.to_string(), Value::Null)
+            } else {
+                ("Error".to_string(), s.clone(), Value::Null)
+            }
+        }
+        other => ("Error".to_string(), crate::caps::value_as_text(other), Value::Null),
+    }
+}
+
+std_cap!(ErrKindCap, "err.kind", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Str(parse_error_parts(&args[0]).0)))
+});
+
+std_cap!(ErrMessageCap, "err.message", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Str(parse_error_parts(&args[0]).1)))
+});
+
+std_cap!(ErrCodeCap, "err.code", Some(1), |args: &[Value]| {
+    Ok(Some(parse_error_parts(&args[0]).2))
 });
 
 #[cfg(test)]

@@ -922,6 +922,9 @@ fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsReadCap { fs: fs.clone() }));
     caps.register(Box::new(FsReadBytesCap { fs: fs.clone() }));
     caps.register(Box::new(FsReadlinkCap { fs: fs.clone() }));
+    caps.register(Box::new(FsTempFileCap { fs: fs.clone() }));
+    caps.register(Box::new(FsSymlinkCap { fs: fs.clone() }));
+    caps.register(Box::new(FsChmodCap { fs: fs.clone() }));
     caps.register(Box::new(FsWriteCap { fs: fs.clone() }));
     caps.register(Box::new(FsAppendCap { fs: fs.clone() }));
     caps.register(Box::new(FsExistsCap { fs: fs.clone() }));
@@ -949,13 +952,131 @@ impl HostCap for FsReadlinkCap {
         }
     }
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
-        let path = self.fs.resolve(&args[0])?;
+        let path = self.fs.resolve_nofollow(&args[0])?;
         let target = self
             .fs
             .backend()
             .read_link(&path)
             .map_err(|e| format!("fs.readlink {}: {e}", self.fs.display(&path)))?;
         Ok(Some(Value::Str(target.to_string_lossy().into_owned())))
+    }
+}
+
+/// `fs.temp_file(prefix?) -> str`: create a unique empty file inside the
+/// sandbox and return its sandbox-relative name.
+pub struct FsTempFileCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsTempFileCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.temp_file".to_string(),
+            argc: None,
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let prefix = match args.as_slice() {
+            [] => "tmp",
+            [Value::Str(s)] => s.as_str(),
+            [other] => {
+                return Err(format!(
+                    "fs.temp_file: prefix must be string, got {}",
+                    other.type_name()
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "fs.temp_file: expected 0 or 1 argument, got {}",
+                    args.len()
+                ));
+            }
+        };
+        if prefix.contains('/') || prefix.contains('\\') || prefix.contains("..") {
+            return Err("fs.temp_file: prefix must not contain path separators".into());
+        }
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{prefix}-{}-{n}.tmp", std::process::id());
+        let path = self.fs.resolve(&Value::Str(name.clone()))?;
+        self.fs
+            .backend()
+            .write(&path, &[])
+            .map_err(|e| format!("fs.temp_file: {e}"))?;
+        Ok(Some(Value::Str(name)))
+    }
+}
+
+/// `fs.symlink(target, link_path) -> null`: create a symbolic link inside the
+/// sandbox (unix only).
+pub struct FsSymlinkCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsSymlinkCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.symlink".to_string(),
+            argc: Some(2),
+            returns: false,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let target = self.fs.resolve(&args[0])?;
+        let link = self.fs.resolve_nofollow(&args[1])?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &link)
+                .map_err(|e| format!("fs.symlink {}: {e}", self.fs.display(&link)))?;
+            Ok(None)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (target, link);
+            Err("fs.symlink: not supported on this platform".into())
+        }
+    }
+}
+
+/// `fs.chmod(path, mode) -> null`: set file permissions (unix mode bits, e.g.
+/// `0o644` / `420`) inside the sandbox.
+pub struct FsChmodCap {
+    fs: FsSandbox,
+}
+
+impl HostCap for FsChmodCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.chmod".to_string(),
+            argc: Some(2),
+            returns: false,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let path = self.fs.resolve(&args[0])?;
+        let mode = match &args[1] {
+            Value::Int(n) if *n >= 0 && *n <= 0o7777 => *n as u32,
+            other => {
+                return Err(format!(
+                    "fs.chmod: mode must be int in 0..=0o7777, got {other}"
+                ));
+            }
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&path, perms)
+                .map_err(|e| format!("fs.chmod {}: {e}", self.fs.display(&path)))?;
+            Ok(None)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+            Err("fs.chmod: not supported on this platform".into())
+        }
     }
 }
 
@@ -1574,18 +1695,27 @@ const EXEC_TIMEOUT_MARK: &str = "wall-clock limit expired";
 /// Run `cmd`, killing it if the VM run's remaining wall-clock budget
 /// (`crush_vm::wall`, CRUSH-186) runs out. Outside a VM run there is no
 /// budget and this is a plain blocking `output()`.
-fn exec_with_wall_limit(cmd: &str, args: &[String]) -> Result<std::process::Output, String> {
+fn exec_with_wall_limit(
+    cmd: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &[(String, String)],
+) -> Result<std::process::Output, String> {
     use std::io::Read;
     use std::process::Stdio;
     let err = |e: std::io::Error| format!("process.exec {cmd}: {e}");
+    let mut command = std::process::Command::new(cmd);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    for (k, v) in env {
+        command.env(k, v);
+    }
     let Some(budget) = crush_vm::wall::remaining() else {
-        return std::process::Command::new(cmd)
-            .args(args)
-            .output()
-            .map_err(err);
+        return command.output().map_err(err);
     };
-    let mut child = std::process::Command::new(cmd)
-        .args(args)
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1637,7 +1767,8 @@ impl HostCap for ProcessExecCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
             name: "process.exec".to_string(),
-            argc: Some(2),
+            // cmd, args, opts? ({ cwd?, env? })
+            argc: None,
             returns: true,
         }
     }
@@ -1659,22 +1790,61 @@ impl HostCap for ProcessExecCap {
     }
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        if args.len() < 2 || args.len() > 3 {
+            return Err(format!(
+                "process.exec: expected 2 or 3 arguments (cmd, args, opts?), got {}",
+                args.len()
+            ));
+        }
         let cmd = crate::caps::value_as_text(&args[0]);
         let exec_args: Vec<String> = match &args[1] {
             Value::Array(a) => a.borrow().iter().map(crate::caps::value_as_text).collect(),
             v => vec![crate::caps::value_as_text(v)],
         };
+        let mut cwd: Option<String> = None;
+        let mut env: Vec<(String, String)> = Vec::new();
+        if let Some(opt) = args.get(2)
+            && !matches!(opt, Value::Null)
+        {
+            let Value::Map(m) = opt else {
+                return Err(format!(
+                    "process.exec: opts must be a map or null, got {}",
+                    opt.type_name()
+                ));
+            };
+            for (k, v) in m.borrow().iter() {
+                match (k.as_str(), v) {
+                    ("cwd", Value::Str(s)) => cwd = Some(s.clone()),
+                    ("cwd", Value::Null) => {}
+                    ("cwd", other) => {
+                        return Err(format!(
+                            "process.exec: opts.cwd must be string, got {}",
+                            other.type_name()
+                        ));
+                    }
+                    ("env", Value::Map(em)) => {
+                        for (ek, ev) in em.borrow().iter() {
+                            env.push((ek.clone(), crate::caps::value_as_text(ev)));
+                        }
+                    }
+                    ("env", Value::Null) => {}
+                    ("env", other) => {
+                        return Err(format!(
+                            "process.exec: opts.env must be a map, got {}",
+                            other.type_name()
+                        ));
+                    }
+                    (unknown, _) => {
+                        return Err(format!(
+                            "process.exec: unknown opts key '{unknown}' (known: cwd, env)"
+                        ));
+                    }
+                }
+            }
+        }
 
-        // A command that can't start (missing, not executable, …) is part of
-        // the result, not a run-ending error: no process ran, so there is no
-        // exit status and `exit_code` carries the `-1` "no status" sentinel
-        // the signal-killed path below uses, with the reason on `stderr`
-        // (CRUSH-242). It stays a result: a cap failure is fatal even inside
-        // try/catch (ruling 5, #464), so an `Err` would end the run. The one
-        // error that stays an error is the run's wall-clock budget running
-        // out (CRUSH-186): `call_with_deadline` turns it into a timeout that
-        // names the limit.
-        let (exit_code, stdout, stderr) = match exec_with_wall_limit(&cmd, &exec_args) {
+        let (exit_code, stdout, stderr) =
+            match exec_with_wall_limit(&cmd, &exec_args, cwd.as_deref(), &env) {
             Ok(output) => (
                 i64::from(output.status.code().unwrap_or(-1)),
                 String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -2501,6 +2671,119 @@ io.print(st.exit_code)
             panic!("expected temp_dir string");
         };
         assert!(!tmp.is_empty());
+    }
+
+    #[test]
+    fn tier3_fs_extras_process_exec_opts_and_structured_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let caps = HostCapsBuilder::new()
+            .fs(true)
+            .fs_root(root)
+            .process(true)
+            .stdlib(true)
+            .build();
+
+        // 1. fs.temp_file + fs.symlink + fs.readlink + fs.chmod
+        let Some(Value::Str(tmp_name)) = caps
+            .get("fs.temp_file")
+            .unwrap()
+            .call(vec![Value::Str("test".into())])
+            .unwrap()
+        else {
+            panic!("expected temp file name");
+        };
+        assert!(tmp_name.starts_with("test-") && tmp_name.ends_with(".tmp"));
+        caps.get("fs.chmod")
+            .unwrap()
+            .call(vec![Value::Str(tmp_name.clone()), Value::Int(0o644)])
+            .unwrap();
+        #[cfg(unix)]
+        {
+            caps.get("fs.symlink")
+                .unwrap()
+                .call(vec![
+                    Value::Str(tmp_name.clone()),
+                    Value::Str("link.tmp".into()),
+                ])
+                .unwrap();
+            let Some(Value::Str(target)) = caps
+                .get("fs.readlink")
+                .unwrap()
+                .call(vec![Value::Str("link.tmp".into())])
+                .unwrap()
+            else {
+                panic!("expected readlink string");
+            };
+            assert!(target.ends_with(&tmp_name), "unexpected readlink {target}");
+        }
+
+        // 2. process.exec with scoped { cwd, env }
+        let opts = Value::new_map([
+            ("cwd".to_string(), Value::Str(root.to_string())),
+            (
+                "env".to_string(),
+                Value::new_map([("CRUSH_TEST_VAR".to_string(), Value::Str("hello-env".into()))]),
+            ),
+        ]);
+        let Value::Map(res) = caps
+            .get("process.exec")
+            .unwrap()
+            .call(vec![
+                Value::Str("sh".into()),
+                Value::new_array(vec![
+                    Value::Str("-c".into()),
+                    Value::Str("printf '%s|%s' \"$CRUSH_TEST_VAR\" \"$(pwd)\"".into()),
+                ]),
+                opts,
+            ])
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected process.exec map");
+        };
+        assert_eq!(res.borrow().get("exit_code"), Some(&Value::Int(0)));
+        let Some(Value::Str(stdout)) = res.borrow().get("stdout").cloned() else {
+            panic!("expected stdout");
+        };
+        assert!(stdout.starts_with("hello-env|"), "got {stdout}");
+
+        // 3. Structured errors: err.new / err.kind / err.message / err.code
+        let err = caps
+            .get("err.new")
+            .unwrap()
+            .call(vec![
+                Value::Str("NotFound".into()),
+                Value::Str("missing config".into()),
+                Value::Int(404),
+            ])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            caps.get("err.kind").unwrap().call(vec![err.clone()]).unwrap(),
+            Some(Value::Str("NotFound".into()))
+        );
+        assert_eq!(
+            caps.get("err.message")
+                .unwrap()
+                .call(vec![err.clone()])
+                .unwrap(),
+            Some(Value::Str("missing config".into()))
+        );
+        assert_eq!(
+            caps.get("err.code").unwrap().call(vec![err]).unwrap(),
+            Some(Value::Int(404))
+        );
+        // Also parses flat Value::Error("Timeout: exceeded 100ms")
+        let flat = Value::Error("Timeout: exceeded 100ms".into());
+        assert_eq!(
+            caps.get("err.kind").unwrap().call(vec![flat.clone()]).unwrap(),
+            Some(Value::Str("Timeout".into()))
+        );
+        assert_eq!(
+            caps.get("err.message").unwrap().call(vec![flat]).unwrap(),
+            Some(Value::Str("exceeded 100ms".into()))
+        );
     }
 
     #[test]
