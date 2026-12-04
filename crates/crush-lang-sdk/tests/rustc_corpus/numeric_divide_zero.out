@@ -1,0 +1,1 @@
+rustc refuses `10 / 0` at compile time (deny unconditional_panic).

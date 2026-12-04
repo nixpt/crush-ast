@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 
 use super::{CAST, Integer, Meta};
 
+/// Meta flag a shift carries once this pass masked its count, so a second
+/// pass does not mask (or wrap) the same node again.
+const MASKED: &str = "rust_shift_masked";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Int(Integer),
@@ -792,24 +796,31 @@ impl<'a> Check<'a> {
                     let narrow = narrow_width(&l.ty).or_else(|| narrow_width(&r.ty));
                     let proven_in_width = match (narrow, l.range, r.range) {
                         (Some(i), Some((a, b)), Some((c, d))) => {
-                            let (lo, hi) = match operator.as_str() {
-                                "+" => (a + c, b + d),
-                                "-" => (a - d, b - c),
+                            // Only the arithmetic with a derived range can be
+                            // proven here; division and shifts always wrap.
+                            let range = match operator.as_str() {
+                                "+" => Some((a + c, b + d)),
+                                "-" => Some((a - d, b - c)),
                                 "*" => {
                                     let products = [a * c, a * d, b * c, b * d];
-                                    (
+                                    Some((
                                         *products.iter().min().unwrap(),
                                         *products.iter().max().unwrap(),
-                                    )
+                                    ))
                                 }
-                                _ => (0, 0),
+                                _ => None,
                             };
-                            let (min, max) = i.bounds();
-                            l.exact && r.exact && lo >= min && hi <= max
+                            match range {
+                                Some((lo, hi)) => {
+                                    let (min, max) = i.bounds();
+                                    l.exact && r.exact && lo >= min && hi <= max
+                                }
+                                None => false,
+                            }
                         }
                         _ => false,
                     };
-                    let wrap = if matches!(operator.as_str(), "+" | "-" | "*")
+                    let wrap = if matches!(operator.as_str(), "+" | "-" | "*" | "/" | "%")
                         && l.ty != Ty::F64
                         && r.ty != Ty::F64
                         && let Some(i) = narrow
@@ -833,8 +844,107 @@ impl<'a> Check<'a> {
                             exact: l.exact && r.exact,
                         }
                     } else {
-                        binary(operator, l, r, ty)
+                        binary(operator, l.clone(), r.clone(), ty)
                     };
+                    // Shifts and division boundaries (CRUSH-xps-8, last
+                    // slice). rustc masks a shift count by the operand width
+                    // and wraps `<<` at that width — `1i32 << 33` is 2,
+                    // `200u8 << 33` is 144 — while an unsuffixed operand is
+                    // Rust's default i32. Counts and division the compiler
+                    // refuses outright are refused here at source instead of
+                    // silently computing something else.
+                    if matches!(operator.as_str(), "<<" | ">>") && meta.get(MASKED).is_none() {
+                        let width = narrow_width(&l.ty).or_else(|| match l.ty {
+                            Ty::Int(i) if i.bits == 64 => Some(i),
+                            // Rust's default integer type for an unsuffixed
+                            // operand.
+                            Ty::LiteralInt => Integer::parse("i32").ok(),
+                            _ => None,
+                        });
+                        if let Some(i) = width {
+                            if l.ty == Ty::LiteralInt
+                                && let Some((lo, hi)) = l.range
+                                && (lo < i32::MIN as i128 || hi > i32::MAX as i128)
+                            {
+                                return Err(error(
+                                    meta,
+                                    "unsuffixed shift operand does not fit i32 (Rust's default integer type); annotate the type",
+                                ));
+                            }
+                            if r.exact
+                                && let Some((lo, hi)) = r.range
+                                && lo == hi
+                                && !(0..i.bits as i128).contains(&lo)
+                            {
+                                return Err(error(
+                                    meta,
+                                    &format!(
+                                        "shift count {lo} is out of range for {}; rustc refuses this at compile time",
+                                        i.name
+                                    ),
+                                ));
+                            }
+                            // `b & (bits - 1)` is exactly the wrap-around
+                            // rustc -O emits for a runtime count.
+                            let mask = E::IntLiteral {
+                                value: (i.bits - 1) as i64,
+                                meta: Meta::new(),
+                            };
+                            let count: Box<E> = std::mem::replace(
+                                right,
+                                Box::new(E::IntLiteral {
+                                    value: 0,
+                                    meta: Meta::new(),
+                                }),
+                            );
+                            **right = E::BinaryOp {
+                                operator: "&".to_string(),
+                                left: count,
+                                right: Box::new(mask),
+                                meta: Meta::new(),
+                            };
+                            meta.insert(MASKED.into(), json!(true));
+                            if *operator == "<<" {
+                                self.pending_wrap = Some((i, meta.clone()));
+                                fact = Fact {
+                                    ty: Ty::Int(i),
+                                    range: Some(i.bounds()),
+                                    exact: true,
+                                };
+                            }
+                        }
+                    }
+                    if matches!(operator.as_str(), "/" | "%")
+                        && let Some(i) = narrow_width(&l.ty)
+                            .or_else(|| narrow_width(&r.ty))
+                            .or_else(|| {
+                                // Unresolved integer operands are Rust's
+                                // default i32.
+                                (l.ty == Ty::LiteralInt || r.ty == Ty::LiteralInt)
+                                    .then(|| Integer::parse("i32").ok())
+                                    .flatten()
+                            })
+                    {
+                        if r.exact && r.range == Some((0, 0)) {
+                            return Err(error(
+                                meta,
+                                "constant division by zero; rustc refuses this at compile time",
+                            ));
+                        }
+                        if l.exact
+                            && r.exact
+                            && l.range == Some((i.bounds().0, i.bounds().0))
+                            && r.range == Some((-1, -1))
+                        {
+                            return Err(error(
+                                meta,
+                                &format!(
+                                    "constant {}::MIN {} -1; rustc refuses this at compile time",
+                                    i.name, operator
+                                ),
+                            ));
+                        }
+                    }
                     if let Some((i, wrap_meta)) = wrap {
                         // The wrapped result is canonical for its width by
                         // construction, whatever the pre-wrap range was.
