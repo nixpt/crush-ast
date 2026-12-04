@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-456 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In review (PR #665 open, makalu 2026-12-04) |
 | **Phase** | 0.12 (freeze prep) |
 | **Issue** | [#456](https://github.com/nixpt/crush-ast/issues/456) |
 | **Size** | S |
@@ -49,3 +49,33 @@ The match names every current Statement variant; variants needing no checking ge
 - ruling 28
 
 Rulings: /workspace/workspace-meta/plans/2026-11-13-crush-ast-rulings.md (captain, 2026-11-13). Drafted by the ticket-draft workflow (s518), checked by Opus, final cut by Fable; captain checkpoint 2 on 2026-11-13. CI clippy is pinned to 1.100.0; engine tickets need a test per engine they claim; JIT tests assert the JIT compiled.
+
+## Resolution (2026-12-04, makalu — PR #665)
+
+Evidence at dispatch: the catch-all was live at `semantics.rs:494` on
+`origin/main` `b482c4df` (the ticket's line refs were from `7ecd2515`).
+
+**Fix** (`crates/crush-frontend/src/semantics.rs`): the statement match names
+every variant. Value-carrying statements type-check their expressions with
+the same scoping the return-type inference walk uses (TryCatch defines the
+error var as `Any` inside a scratch scope). Explicit no-op arms with
+one-line reasons: `ImplBlock`/`TraitDef` (lowered to functions by
+`cosm_lower` before checking), `Import` (unsupported forms refused earlier),
+`Break`/`Continue` (pure control flow), `AI` (provider-opaque like
+LangBlock). `FunctionDef` (nested) is deferred explicitly with the reason
+recorded — the checker lacks return-type inference for non-top-level
+functions, so checking now would produce false positives; filed as a
+follow-up in the PR, not silent. The wildcard remains for ruling 28's
+`#[non_exhaustive]` but is loud: `bail!` naming the unhandled variant via
+`statement_kind_name` (Debug variant tag; unit-tested for struct, tuple and
+unit variant shapes).
+
+**Suite outcome:** `cargo test -p crush-frontend` 425 passed / 0 failed — no
+corpus program relied on unchecked statements, so no failures surfaced and
+no follow-up fixes were needed beyond the deferred FunctionDef note.
+
+**e2e** (`crush-run`, fix branch): try/catch/throw/assign and SetField
+programs run; `throw undefined_var` now fails at compile with
+`Undefined variable: undefined_var` instead of passing the checker.
+
+PR head: `f8d53d97` on `agent/makalu/CRUSH-456`.

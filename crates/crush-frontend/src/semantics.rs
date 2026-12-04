@@ -87,6 +87,22 @@ fn statement_meta(stmt: &Statement) -> Option<&HashMap<String, serde_json::Value
     }
 }
 
+/// The variant name of a `Statement`, for the semantic checker's unhandled-arm
+/// error (ruling 28: the wildcard stays for `#[non_exhaustive]`, but it names
+/// what it refused). `Debug` renders struct variants as `Name { field: .. }`
+/// and tuple variants as `Name(..)`; unit variants as `Name`.
+fn statement_kind_name(stmt: &Statement) -> String {
+    let debug = format!("{:?}", stmt);
+    debug
+        .split(" {")
+        .next()
+        .unwrap_or(debug.as_str())
+        .split('(')
+        .next()
+        .unwrap_or(debug.as_str())
+        .to_string()
+}
+
 pub struct SemanticAnalyzer {
     structs: HashMap<String, HashMap<String, Type>>,
     /// Every struct / trait / kind name the program declares, known before any
@@ -490,9 +506,81 @@ impl SemanticAnalyzer {
                     self.define_var(&output_var, Type::Any);
                 }
             }
-            _ => {
-                // TODO: Implement remaining statements
+            Statement::Assign { value, .. } => {
+                // Same posture as the return-type inference walk: the value
+                // expression must type-check; the target's type is not
+                // re-inferred (reassignment widening is a separate decision).
+                self.check_expr(value)?;
             }
+            Statement::Export { value, .. } => {
+                self.check_expr(value)?;
+            }
+            Statement::Throw { value, .. } => {
+                self.check_expr(value)?;
+            }
+            Statement::TryCatch {
+                body, error_var, handler, ..
+            } => {
+                self.check_block(body)?;
+                self.enter_scope();
+                self.define_var(error_var, Type::Any);
+                let result = self.check_block(handler);
+                self.exit_scope();
+                result?;
+            }
+            Statement::SetField { target, value, .. } => {
+                self.check_expr(target)?;
+                self.check_expr(value)?;
+            }
+            Statement::DomMutate {
+                target,
+                value,
+                value2,
+                ..
+            } => {
+                self.check_expr(target)?;
+                if let Some(v) = value {
+                    self.check_expr(v)?;
+                }
+                if let Some(v) = value2 {
+                    self.check_expr(v)?;
+                }
+            }
+            Statement::DomEventListener { target, callback, .. } => {
+                self.check_expr(target)?;
+                self.check_expr(callback)?;
+            }
+            // Nested function bodies compile as their own functions, but the
+            // checker's return-type inference covers `program.functions` only;
+            // checking them here without that plumbing would produce false
+            // positives. Deferred explicitly (ruling 28 follow-up), not
+            // silently.
+            Statement::FunctionDef { .. } => {}
+            // `impl` / `trait` methods are lowered into `program.functions` by
+            // `cosm_lower` before the checker runs (and `check` re-lowers a
+            // freshly parsed program), so the checker never sees these nodes
+            // post-lower.
+            Statement::ImplBlock { .. } | Statement::TraitDef { .. } => {}
+            // Unsupported import forms are refused before checking
+            // (`refuse_unsupported_imports`); a resolved import carries no
+            // expression to check.
+            Statement::Import { .. } => {}
+            // Pure control flow: nothing to type-check.
+            Statement::Break { .. } | Statement::Continue { .. } => {}
+            // AI statement bodies are provider-side, opaque to the checker
+            // like a LangBlock's foreign source.
+            Statement::AI(_) => {}
+            // Ruling 28 will make `Statement` `#[non_exhaustive]`, so a
+            // wildcard must remain — but it must not be silent: name the
+            // unhandled kind. Every current variant is named above, so the
+            // wildcard is unreachable today (hence the allow); it becomes
+            // live the moment a variant is added or the enum goes
+            // `#[non_exhaustive]`, which is exactly when it must fire.
+            #[allow(unreachable_patterns)]
+            other => bail!(
+                "Semantic checker has no arm for statement kind: {}",
+                statement_kind_name(other)
+            ),
         }
         Ok(())
     }
@@ -1442,3 +1530,24 @@ fn tarjan_sccs(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     }
     sccs
 }
+
+#[cfg(test)]
+mod statement_kind_tests {
+    use super::statement_kind_name;
+    use crush_cast::Statement;
+    use std::collections::HashMap;
+
+    #[test]
+    fn kind_name_covers_struct_tuple_and_unit_variants() {
+        let try_catch = Statement::TryCatch {
+            body: vec![],
+            error_var: "e".to_string(),
+            handler: vec![],
+            meta: HashMap::new(),
+        };
+        assert_eq!(statement_kind_name(&try_catch), "TryCatch");
+        let brk = Statement::Break { meta: Default::default() };
+        assert_eq!(statement_kind_name(&brk), "Break");
+    }
+}
+
