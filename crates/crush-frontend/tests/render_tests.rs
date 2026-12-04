@@ -288,3 +288,19 @@ fn render_ai_native_statement() {
         rendered
     );
 }
+
+#[test]
+fn roundtrip_bitwise_operators() {
+    // CRUSH-378: bitwise ops render with the same precedence the parser
+    // uses, so the text re-parses to the same tree — no parens are needed
+    // where the tighter operator already binds first.
+    assert_roundtrip(
+        r#"
+print(1 + 2 << 1)
+print(1 << 2 + 1)
+print(12 | 10 == 14)
+print(~5 & 3)
+print(12 & 10 ^ 3)
+"#,
+    );
+}
