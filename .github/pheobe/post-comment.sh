@@ -28,7 +28,7 @@ body="$(mktemp)"; trap 'rm -f "$body"' EXIT
 } > "$body"
 
 id="$("$GH" api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
-    -q '.[] | select(.user.type=="Bot" and (.body | contains("<!-- pheobe-review -->"))) | .id' | tail -n 1)"
+    -q '.[] | select(.user.login=="github-actions[bot]" and (.body | startswith("<!-- pheobe-review -->"))) | .id' | tail -n 1)"
 if [ -n "${DRY_RUN:-}" ]; then
     if [ -n "$id" ]; then act="edit comment $id"; else act="create a new comment"; fi
     echo "DRY_RUN: would $act on #$PR_NUMBER; body:"

@@ -51,7 +51,7 @@ printf '%s\n' "$CANARY" | python3 "$T/key-proxy.py" "$W/proxy.port" "http://127.
 for _ in $(seq 50); do [ -s "$W/proxy.port" ] && break; sleep 0.1; done
 
 say "4. task file + pheobe run (strict) + done-when"
-bash "$T/make-task.sh" "$W/repo" "$T/check-review.sh" "$W/task.json"
+bash "$T/make-task.sh" "$W/repo" "$W/task.json"
 jq '{sandbox, ttl, paths_allow, budget, done_when}' "$W/task.json"
 set +e
 ( export PATH=/usr/bin:/bin PHEOBE_LEARNING_DIR=/nonexistent PHEOBE_MEMORY=none PHEOBE_PROVIDER=openai PHEOBE_MODEL=stub \

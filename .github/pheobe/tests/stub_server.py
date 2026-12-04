@@ -23,7 +23,6 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT_FILE, SCRIPT, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
-STEPS = json.load(open(SCRIPT, encoding="utf-8"))
 FAIL = int(os.environ.get("STUB_FAIL", "0"))
 SEEN = [0]
 
@@ -52,12 +51,13 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        STEPS = json.load(open(SCRIPT, encoding="utf-8"))  # re-read: a test may swap the script between runs
         tools = [m for m in req.get("messages", []) if m.get("role") == "tool"]
         n = len(tools)
         last = tools[-1].get("content", "") if tools else ""
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps({"auth": self.headers.get("Authorization"), "path": self.path, "n_tools": n, "last_tool_result": last,
-                                "stream": bool(req.get("stream")), "reasoning_effort": req.get("reasoning_effort"), "tool_choice": req.get("tool_choice")}) + "\n")
+                                "stream": bool(req.get("stream")), "reasoning_effort": req.get("reasoning_effort"), "tool_choice": req.get("tool_choice"), "model": req.get("model"), "max_tokens": req.get("max_tokens"), "n": req.get("n")}) + "\n")
         SEEN[0] += 1
         if SEEN[0] <= FAIL:
             self.send_response(502)

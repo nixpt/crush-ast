@@ -38,4 +38,19 @@ TBODY='{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type"
 check "text-only reply with tools -> asked again with tool_choice=required, tool call returned" \
     '[ "$(post e "$TBODY")" = 200 ] && jq -e ".choices[0].message.tool_calls[0].function.name==\"handoff\"" "$W/out" >/dev/null && jq -s -e "length==2 and .[1].tool_choice==\"required\"" "$W/e.log" >/dev/null'
 check "same text-only reply without tools is left alone" '[ "$(post e "$BODY")" = 200 ] && jq -e ".choices[0].message.content!=null" "$W/out" >/dev/null'
+# hardening for a hostile token holder
+echo '[{"tool":"read","args":{"path":"README.md"}}]' > "$W/s.json"
+start g STUB_FAIL=0; proxy g PROXY_MODEL=pinned-model PROXY_MAX_TOKENS=100 PROXY_MAX_REQUESTS=4
+check "suffix path /v1/anything/chat/completions -> 404" '[ "$(post g "$BODY" "$TOK" /v1/anything/chat/completions)" = 404 ]'
+check "GET-style other path /v1/chat/completions/x -> 404" '[ "$(post g "$BODY" "$TOK" /v1/chat/completions/x)" = 404 ]'
+check "client model name is overwritten by the pinned one" '[ "$(post g "$BODY")" = 200 ] && jq -s -e "last.model==\"pinned-model\"" "$W/g.log" >/dev/null'
+check "max_tokens absent -> capped value sent" 'jq -s -e "last.max_tokens==100" "$W/g.log" >/dev/null'
+check "max_tokens above the cap is clamped" '[ "$(post g "{\"model\":\"m\",\"max_tokens\":999999,\"messages\":[]}")" = 200 ] && jq -s -e "last.max_tokens==100" "$W/g.log" >/dev/null'
+check "n>1 is refused" '[ "$(post g "{\"model\":\"m\",\"n\":5,\"messages\":[]}")" = 400 ]'
+check "non-JSON body is refused" '[ "$(post g "not json")" = 400 ]'
+check "negative Content-Length is refused" '[ "$(curl -sS -m 5 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $TOK" -H "Content-Length: -1" -X POST --data-binary "" "http://127.0.0.1:$(cat "$W/g.pp")/v1/chat/completions")" = 411 ]'
+check "oversized Content-Length is refused" '[ "$(curl -sS -m 5 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $TOK" -H "Content-Length: 99999999" -X POST --data-binary "" "http://127.0.0.1:$(cat "$W/g.pp")/v1/chat/completions")" = 413 ]'
+# 4 budgeted requests: the model one, the clamp one, n>1 and non-JSON each took one
+check "request budget: further requests get 429" '[ "$(post g "$BODY")" = 429 ]'
+check "budget refusals reach the log, no key in it" 'grep -q "request budget" "$W/g.plog" && ! grep -q "$CANARY" "$W/g.plog"'
 exit $fail

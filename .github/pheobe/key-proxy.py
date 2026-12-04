@@ -11,12 +11,17 @@ Why it exists: pheobe 1.4.1 hands its own environment to every command the
 model runs and its `read` tool accepts `../` paths, so a key in pheobe's
 environment is readable by the model. Here the key lives only in this process,
 which marks itself non-dumpable (prctl PR_SET_DUMPABLE=0) so /proc/<pid>/environ,
-/proc/<pid>/mem and ptrace by the same user are refused.
+/proc/<pid>/mem and ptrace by the same user are refused. That alone does not stop root, and pheobe's
+`verify` tool runs commands on the host: the workflow runs pheobe as a different unprivileged user with
+egress limited to this proxy's port (see isolate.sh), and this proxy is hardened for a hostile token holder:
+exact path, pinned model (PROXY_MODEL), capped max_tokens (PROXY_MAX_TOKENS), n must be 1, a request
+budget (PROXY_MAX_REQUESTS, PROXY_MAX_UPSTREAM) and one request at a time.
 """
 import ctypes
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +42,24 @@ EXTRA = json.loads(os.environ.get("PROXY_EXTRA_JSON") or "{}")
 STREAM = os.environ.get("PROXY_STREAM") == "1"
 TRIES = 3
 FORCE_TOOLS = os.environ.get("PROXY_FORCE_TOOLS") == "1"
+# The token holder is assumed hostile (the model can run commands as pheobe's user), so the proxy is
+# not an open relay: one pinned model, capped output, a request budget, one request at a time.
+PIN_MODEL = os.environ.get("PROXY_MODEL", "")
+MAX_TOKENS = int(os.environ.get("PROXY_MAX_TOKENS") or "16384")
+MAX_REQUESTS = int(os.environ.get("PROXY_MAX_REQUESTS") or "200")  # client requests per run
+MAX_UPSTREAM = int(os.environ.get("PROXY_MAX_UPSTREAM") or "400")  # upstream calls incl. retries
+ONE_AT_A_TIME = threading.Semaphore(1)
+COUNT_LOCK = threading.Lock()
+COUNTS = {"requests": 0, "upstream": 0}
+PATH = "/v1/chat/completions"
+
+
+def budget(kind, limit):
+    with COUNT_LOCK:
+        if COUNTS[kind] >= limit:
+            return False
+        COUNTS[kind] += 1
+        return True
 
 
 def read_stream(r):
@@ -84,6 +107,9 @@ def ask(body, streamed, n):
     """POST body upstream with retries; returns (status, bytes)."""
     last = (502, b"{}")
     for attempt in range(1, TRIES + 1):
+        if not budget("upstream", MAX_UPSTREAM):
+            note("upstream call budget (%d) spent" % MAX_UPSTREAM)
+            return 429, b'{"error":{"message":"upstream call budget spent"}}'
         t0 = time.time()
         req = urllib.request.Request(
             UPSTREAM + "/chat/completions",
@@ -131,31 +157,51 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             return self._send(401, b'{"error":{"message":"bad local token"}}')
-        if not self.path.endswith("/chat/completions"):
-            return self._send(404, b'{"error":{"message":"only chat/completions"}}')
-        n = int(self.headers.get("Content-Length", "0"))
+        if self.path != PATH:
+            return self._send(404, b'{"error":{"message":"only POST /v1/chat/completions"}}')
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            n = -1
+        if n < 0:
+            return self._send(411, b'{"error":{"message":"a valid Content-Length is required"}}')
         if n > MAX_BODY:
             return self._send(413, b'{"error":{"message":"too large"}}')
+        if not budget("requests", MAX_REQUESTS):
+            note("request budget (%d) spent" % MAX_REQUESTS)
+            return self._send(429, b'{"error":{"message":"request budget spent"}}')
         body = self.rfile.read(n)
-        streamed = False
-        obj = {}
         try:
             obj = json.loads(body)
-            obj.update(EXTRA)
-            if STREAM:
-                obj["stream"] = True
-                obj["stream_options"] = {"include_usage": True}
-                streamed = True
-            body = json.dumps(obj).encode()
+            if not isinstance(obj, dict):
+                raise ValueError("not an object")
         except ValueError:
-            pass
-        status, data = ask(body, streamed, n)
-        if FORCE_TOOLS and status == 200 and obj.get("tools") and not has_tool_call(data):
-            forced = dict(obj, tool_choice="required")
-            note("reply had no tool call; asking again with tool_choice=required")
-            st2, d2 = ask(json.dumps(forced).encode(), streamed, n)
-            if st2 == 200 and has_tool_call(d2):
-                status, data = st2, d2
+            return self._send(400, b'{"error":{"message":"body must be a JSON object"}}')
+        if (obj.get("n") or 1) != 1:
+            return self._send(400, b'{"error":{"message":"n must be 1"}}')
+        obj.pop("n", None)
+        obj.update(EXTRA)
+        if PIN_MODEL:
+            obj["model"] = PIN_MODEL
+        for k in ("max_tokens", "max_completion_tokens"):
+            if isinstance(obj.get(k), int) and obj[k] > MAX_TOKENS:
+                obj[k] = MAX_TOKENS
+        if not isinstance(obj.get("max_tokens"), int) and not isinstance(obj.get("max_completion_tokens"), int):
+            obj["max_tokens"] = MAX_TOKENS
+        streamed = False
+        if STREAM:
+            obj["stream"] = True
+            obj["stream_options"] = {"include_usage": True}
+            streamed = True
+        body = json.dumps(obj).encode()
+        with ONE_AT_A_TIME:
+            status, data = ask(body, streamed, n)
+            if FORCE_TOOLS and status == 200 and obj.get("tools") and not has_tool_call(data):
+                forced = dict(obj, tool_choice="required")
+                note("reply had no tool call; asking again with tool_choice=required")
+                st2, d2 = ask(json.dumps(forced).encode(), streamed, n)
+                if st2 == 200 and has_tool_call(d2):
+                    status, data = st2, d2
         self._send(status, data)
 
 
