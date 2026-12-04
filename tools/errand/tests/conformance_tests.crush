@@ -1,0 +1,148 @@
+// conformance_tests.crush — the conformance task's suite: the annotation
+// parser against the xtask rules, then one end-to-end run per outcome over
+// fixtures/conformance/, with the harness crush-run as the runner under
+// test (so the suite needs no cargo build). The real corpus against a built
+// runner is exercised by CI's `conformance` job, not here.
+
+import conformance
+import diag
+
+fn expect_true(failures, label, cond) {
+  if cond == false {
+    failures.push(label)
+    io.eprint("FAIL: " + label)
+  }
+  return cond
+}
+
+fn expect_eq(failures, label, actual, expected) {
+  if actual != expected {
+    failures.push(label)
+    io.eprint("FAIL: " + label + " got=[" + conv.to_str(actual) + "] want=[" + conv.to_str(expected) + "]")
+    return false
+  }
+  return true
+}
+
+fn fx(name) {
+  return "tools/errand/tests/fixtures/conformance/" + name
+}
+
+// Run the task over `extra` task args; returns the process.exec result.
+fn run_task(extra) {
+  let argv = ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "--max-steps", "unlimited", "tools/errand/tasks/conformance.crush", "--", "--runner", "crush-run"]
+  for a in extra {
+    argv.push(a)
+  }
+  return process.exec("crush-run", argv)
+}
+
+// One fixture file through the task: exit code and a summary line check.
+fn check_one(failures, name, want_exit, want_line) {
+  let r = run_task([fx(name)])
+  expect_eq(failures, name + " exit", r["exit_code"], want_exit)
+  expect_true(failures, name + " summary [" + want_line + "]", str.contains(r["stdout"], want_line))
+  return r
+}
+
+fn main() {
+  let failures = []
+
+  // ---- the annotation parser (xtask parse_annotations rules) ----
+  let a = conformance.parse_annotations("// expect: one\n  // expect: two\nfn main() {}\n")
+  expect_eq(failures, "expect lines", json.stringify(a["expect"]), "[\"one\",\"two\"]")
+  expect_eq(failures, "expected output", conformance.expected_output(a["expect"]), "one\ntwo\n")
+  expect_eq(failures, "no expect output", conformance.expected_output([]), "")
+  let b = conformance.parse_annotations("// expect-error: first\n// expect-error: last\n// xfail: why\n// expect-exit: 9\n")
+  expect_eq(failures, "last expect-error wins", b["expect_error"], "last")
+  expect_true(failures, "expect-error seen", b["has_error"])
+  expect_true(failures, "xfail seen", b["has_xfail"])
+  expect_eq(failures, "xfail reason", b["xfail"], "why")
+  expect_true(failures, "expect-exit seen", b["has_exit"])
+  // the prefix is literal with its trailing space; `expect:` without one is not an annotation
+  let c = conformance.parse_annotations("// expect:nospace\n//expect: tight\n// expect: \n")
+  expect_eq(failures, "empty expect line kept", json.stringify(c["expect"]), "[\"\"]")
+  // CRLF sources
+  let d = conformance.parse_annotations("// expect: crlf\r\nfn main() {}\r\n")
+  expect_eq(failures, "crlf stripped", json.stringify(d["expect"]), "[\"crlf\"]")
+  // budget: first one wins, default 1000, junk keeps the default
+  expect_eq(failures, "budget default", conformance.parse_annotations("// expect: x\n")["budget"], 1000)
+  expect_eq(failures, "budget parsed", conformance.parse_annotations("// budget:  5000 \n")["budget"], 5000)
+  expect_eq(failures, "budget first wins", conformance.parse_annotations("// budget: 7\n// budget: 8\n")["budget"], 7)
+  expect_eq(failures, "budget junk", conformance.parse_annotations("// budget: lots\n// budget: 8\n")["budget"], 1000)
+  expect_eq(failures, "budget negative", conformance.parse_annotations("// budget: -5\n")["budget"], 1000)
+  expect_eq(failures, "budget over u32", conformance.parse_annotations("// budget: 4294967296\n")["budget"], 1000)
+  expect_eq(failures, "budget max u32", conformance.parse_annotations("// budget: 4294967295\n")["budget"], 4294967295)
+  // caps
+  let k = conformance.caps_flags("stdlib, fs ,time,", "R")
+  expect_eq(failures, "caps flags", json.stringify(k["flags"]), "[\"--fs\",\"--fs-root\",\"R\",\"--time\"]")
+  expect_eq(failures, "caps no error", k["error"], "")
+  expect_eq(failures, "caps unknown", conformance.caps_flags("fs, net", ".")["error"], "unknown `// caps:` entry 'net'")
+  expect_eq(failures, "caps none", json.stringify(conformance.caps_flags("", ".")["flags"]), "[]")
+  // known-failures file
+  let kn = conformance.parse_known("# c\n\nexamples/a.crush | #12 | reason | with bar\nb.crush\n")
+  expect_eq(failures, "known paths", json.stringify(kn["paths"]), "[\"examples/a.crush\",\"b.crush\"]")
+  expect_eq(failures, "known issue", kn["issues"]["examples/a.crush"], "#12")
+
+  // ---- end to end: one fixture per outcome ----
+  check_one(failures, "pass.crush", 0, "pass: 1")
+  check_one(failures, "expected_error.crush", 0, "pass (expected error): 1")
+  check_one(failures, "xfail_fails.crush", 0, "xpass (known failure): 1")
+  check_one(failures, "caps_fs.crush", 0, "pass: 1")
+  check_one(failures, "caps_time.crush", 0, "pass: 1")
+  check_one(failures, "caps_unknown.crush", 0, "pass (expected error): 1")
+  check_one(failures, "no_annotations.crush", 0, "skipped (no annotations): 1")
+  check_one(failures, "budget_ok.crush", 0, "pass: 1")
+  check_one(failures, "budget_exceeded.crush", 0, "pass (expected error): 1")
+  check_one(failures, "budget_default.crush", 0, "pass (expected error): 1")
+  check_one(failures, "expect_exit_unchecked.crush", 0, "pass: 1")
+  // failures
+  let mm = check_one(failures, "mismatch.crush", 1, "FAIL: 1")
+  expect_true(failures, "mismatch shows the diff", str.contains(mm["stdout"], "output mismatch"))
+  expect_true(failures, "mismatch NDJSON", str.contains(mm["stderr"], "\"code\":\"E-CONF\"") && str.contains(mm["stderr"], "\"file\":\"" + fx("mismatch.crush") + "\"") && str.contains(mm["stderr"], "\"line\":null"))
+  check_one(failures, "error_mismatch.crush", 1, "FAIL: 1")
+  check_one(failures, "expected_error_succeeds.crush", 1, "FAIL: 1")
+  check_one(failures, "unexpected_failure.crush", 1, "FAIL: 1")
+  check_one(failures, "caps_missing_fs.crush", 1, "FAIL: 1")
+  let xr = check_one(failures, "xfail_passes.crush", 1, "REGRESSION: 1")
+  expect_true(failures, "regression names the xfail", str.contains(xr["stdout"], "xfail program unexpectedly passed"))
+  expect_true(failures, "regression NDJSON", str.contains(xr["stderr"], "conformance REGRESSION"))
+
+  // ---- the corpus: sorted, non-recursive, .crush only ----
+  let ok = run_task(["--corpus", "tools/errand/tests/fixtures/conformance-ok"])
+  expect_eq(failures, "corpus exit", ok["exit_code"], 0)
+  expect_true(failures, "corpus counts", str.contains(ok["stdout"], "pass: 1") && str.contains(ok["stdout"], "pass (expected error): 1") && str.contains(ok["stdout"], "skipped (no annotations): 1"))
+  expect_true(failures, "corpus ignores nested and non-crush", str.contains(ok["stdout"], "FAIL") == false)
+  let none = run_task(["--corpus", "tools/errand/tests/fixtures/no-such-dir"])
+  expect_eq(failures, "empty corpus exit", none["exit_code"], 1)
+  expect_true(failures, "missing dir warns", str.contains(none["stderr"], "corpus directory not found"))
+  let found = conformance.discover(".", ["tools/errand/tests/fixtures/conformance-ok"])
+  expect_eq(failures, "discover", json.stringify(found), "[\"tools/errand/tests/fixtures/conformance-ok/expected_error.crush\",\"tools/errand/tests/fixtures/conformance-ok/pass.crush\",\"tools/errand/tests/fixtures/conformance-ok/skipped.crush\"]")
+
+  // ---- known failures ----
+  let kf = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-fail.txt", fx("mismatch.crush")])
+  expect_eq(failures, "listed failure exit", kf["exit_code"], 0)
+  expect_true(failures, "listed failure counted", str.contains(kf["stdout"], "known failure (listed): 1"))
+  let kp = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-pass.txt", fx("pass.crush")])
+  expect_eq(failures, "listed pass exit", kp["exit_code"], 1)
+  expect_true(failures, "listed pass is a REGRESSION", str.contains(kp["stdout"], "REGRESSION: 1") && str.contains(kp["stdout"], "now passes"))
+  let ks = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-stale.txt", "--corpus", "tools/errand/tests/fixtures/conformance-ok"])
+  expect_eq(failures, "stale entry exit", ks["exit_code"], 1)
+  expect_true(failures, "stale entry named", str.contains(ks["stdout"], "not in the corpus"))
+  let ku = run_task(["--known-failures", "tools/errand/tests/fixtures/conformance-known-fail.txt", fx("error_mismatch.crush")])
+  expect_eq(failures, "unlisted failure still fails", ku["exit_code"], 1)
+
+  // ---- usage and runner errors ----
+  let bad = run_task(["--bogus"])
+  expect_eq(failures, "unknown option exit", bad["exit_code"], 2)
+  let norun = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "tools/errand/no-such-runner", fx("pass.crush")])
+  expect_eq(failures, "missing runner exit", norun["exit_code"], 2)
+  expect_true(failures, "missing runner message", str.contains(norun["stderr"], "cannot start the runner under test"))
+
+  if collections.len(failures) > 0 {
+    io.eprint("conformance_tests: " + conv.to_str(collections.len(failures)) + " failing")
+    sys.exit(1)
+  }
+  print("conformance_tests: ok")
+  sys.exit(0)
+}

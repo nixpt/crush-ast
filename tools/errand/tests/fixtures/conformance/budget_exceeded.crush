@@ -1,0 +1,9 @@
+// expect-error: instruction quota exceeded (200)
+// budget: 200
+fn main() {
+  let i = 0
+  while i < 1000 {
+    i = i + 1
+  }
+  print(i)
+}

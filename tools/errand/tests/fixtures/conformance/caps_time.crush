@@ -1,0 +1,5 @@
+// caps: time
+// expect: true
+fn main() {
+  print(time.now_ms() > 0)
+}

@@ -1,0 +1,5 @@
+// no expectation here, so the file is skipped even though it would fail
+fn main() {
+  let z = 0
+  print(1 / z)
+}

@@ -1,0 +1,5 @@
+// expect-error: this text is not in the error
+fn main() {
+  let z = 0
+  print(1 / z)
+}

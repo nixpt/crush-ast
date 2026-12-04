@@ -1,0 +1,4 @@
+// expect: ok
+fn main() {
+  print("ok")
+}

@@ -22,6 +22,10 @@ pub fn code_io() {
   return "E-IO"
 }
 
+pub fn code_conformance() {
+  return "E-CONF"
+}
+
 pub fn code_errand() {
   return "E-ERRAND"
 }

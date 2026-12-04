@@ -29,8 +29,16 @@ grants: ["fs"]
 fs_root: "."
 optional_input: true
 
+[task.conformance]
+about: "conformance corpus (examples/crush, tree-sitter-crush) against a runner under test: errand run conformance -- --runner <crush-run>"
+entry: "tasks/conformance.crush"
+args: ["--corpus", "examples/crush", "--corpus", "crates/tree-sitter-crush", "--known-failures", "tools/errand/conformance-known-failures.txt"]
+grants: ["fs", "process"]
+fs_root: "."
+ci: false
+
 [task.selftest]
-about: "errand's own test suites (tickets, dejavue, launcher) against fixtures"
+about: "errand's own test suites (tickets, dejavue, conformance, launcher) against fixtures"
 entry: "tasks/selftest.crush"
 args: []
 grants: ["fs", "process"]

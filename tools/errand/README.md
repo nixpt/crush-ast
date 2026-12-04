@@ -48,6 +48,8 @@ fails. CI runs exactly that last line in the `hygiene` job.
   RESOLVED-named event needs a supersession marker within 1 h. A missing
   timeline is *skipped*, said out loud, exit 0 (the timeline is
   gitignored, CRUSH-431).
+- `tasks/conformance.crush` — the conformance corpus gate, a port of
+  `xtask/src/conformance.rs` (P2). See *Conformance* below.
 - `tasks/selftest.crush` — runs the suites in `tests/`.
 
 ## Tests
@@ -64,7 +66,78 @@ fails. CI runs exactly that last line in the `hygiene` job.
   and the grants contract: every task's argv carries exactly its declared
   grants.
 
+- `conformance_tests.crush` — the annotation parser against the xtask rules
+  and one end-to-end run per outcome over `fixtures/conformance/` (pass,
+  expected error, output mismatch, xfail that fails, xfail that unexpectedly
+  passes, caps fs/time, unknown caps entry, no annotations, budget), with
+  the harness `crush-run` as the runner under test.
+
 Run them with `errand run selftest` (or via `errand ci`).
+
+## Conformance
+
+`errand run conformance -- --runner <crush-run>` runs the conformance corpus
+(`examples/crush` and `crates/tree-sitter-crush`, non-recursive, `.crush`
+files, sorted) through a **runner under test** and asserts the annotations in
+each file. It replaces `cargo run -p xtask --bin conformance`, which stays
+until P3.
+
+```sh
+cargo build -p crush-lang-sdk --bin crush-run        # the runner under test
+crush-run run --fs --process tools/errand/src/errand.crush -- \
+  run conformance -- --runner target/debug/crush-run
+# one file, with the per-file lines on stderr:
+... run conformance -- --runner target/debug/crush-run --verbose examples/crush/fibonacci.crush
+```
+
+Anything after `run <task> --` is appended to the task's manifest args.
+Options: `--runner <bin>` (default `crush-run` from `PATH`), `--root <dir>`,
+`--corpus <dir>` (repeatable; the manifest supplies the two corpus dirs),
+`--known-failures <file>`, `--verbose`; positional files replace the corpus.
+
+**Harness vs runner under test.** The crush-run that executes the task is the
+pinned release (`[errand] crush` in `errands.caison`); the runner is a
+different binary, normally built from the tree under review. That is why the
+task is `ci: false`: `errand ci` (the Rust-free `hygiene` job) has no runner
+to test. The CI `conformance` job builds `crush-run` from the PR, installs
+the harness with setup-crush and runs the line above.
+
+**Per file** (same rules as the Rust runner): the annotations
+`// expect: `, `// expect-error: `, `// expect-exit: `, `// xfail: `,
+`// caps: ` and `// budget: ` are matched after trimming leading
+whitespace, as literal prefixes with the trailing space. A file with no
+`expect`, `expect-error` or `expect-exit` is skipped. The runner is invoked as
+`<runner> run --max-steps <budget, default 1000> --max-output 1048576
+[--fs --fs-root <root>] [--time] <file>`, with only the caps the annotation
+names (`stdlib` is a no-op, any other value is an error). Output is the
+runner's stdout, error text its stderr, failure a non-zero exit. `expect-error`
+needs a failure whose text contains the substring; `expect` needs a success
+and exactly the expect lines joined with newlines plus a trailing newline;
+`xfail` inverts, and an unexpected pass is a REGRESSION.
+
+**`expect-exit` parity.** The Rust runner parses `// expect-exit: N` but never
+asserts it: the annotation only makes a file non-skipped (and, with no
+`expect` lines, demands empty output). This port keeps that on purpose;
+asserting it would turn a parity gate into a behaviour change.
+
+**Step and engine parity.** `crush-run run` and the Rust runner both execute
+on PortableVm with the same step counter: the minimal passing `--max-steps`
+for a loop program (312) and for `examples/crush/fibonacci.crush` (1948) is
+identical in both, and the same budget-less file fails with
+`instruction quota exceeded (1000)` in both.
+
+**Known failures.** `conformance-known-failures.txt` lists files that fail on
+main (`path | #issue | reason`), like `ticket-id-allowlist.txt` does for
+ticket IDs; the examples themselves are not edited to add `xfail` lines. A
+listed file must still fail: if it passes (or has vanished from the corpus)
+that is a REGRESSION until its line is removed, and a failure that is not
+listed fails the task. Do not add a file to silence a new failure.
+
+**Output.** Counts (`pass`, `pass (expected error)`, `xpass (known failure)`,
+`FAIL`, `REGRESSION`, `skipped (no annotations)`, plus `known failure
+(listed)`), failures on stdout, one NDJSON diagnostic per failure on stderr
+(`E-CONF`, the 7-field shape of `diag.crush`). Exit 1 on any FAIL or
+REGRESSION, 2 when the runner cannot start or an option is unknown.
 
 ## Known Crush limits worked around
 
@@ -79,3 +152,13 @@ Run them with `errand run selftest` (or via `errand ci`).
 - The import loader reads through the fs sandbox: a task's `-L` directory
   must live inside its `--fs-root` (the launcher roots tasks at the repo,
   and the test suites root their sub-exec at `tools/errand`).
+- `regex.test` answers `1`/`0`, not a bool: comparing it with `== false`
+  never matches, so `conformance.crush` branches on its truthiness.
+- Returning `[true, <string>]` from one branch and `[false, ""]` from another
+  is a compile error (`Conflicting return types`): helpers return maps.
+- A spawn failure from `process.exec` is not an error: it returns
+  `exit_code: -1` with the OS message in `stderr`, so the conformance task
+  probes the runner with `--version` first.
+- Errand tasks and suites run with the default step budget unless the
+  launcher raises it; `selftest` runs the suites at the default 1M steps, and
+  the conformance suite fits (about 36 sub-runs of a few hundred steps).

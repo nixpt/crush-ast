@@ -1,0 +1,6 @@
+// expect-exit: 3
+// The program exits 0 and prints nothing; `expect-exit` is parsed but never
+// asserted (xtask parity), so this passes.
+fn main() {
+  let quiet = 1
+}

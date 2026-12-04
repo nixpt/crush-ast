@@ -15,6 +15,15 @@ fn expect_true(failures, label, cond) {
   return cond
 }
 
+fn expect_eq(failures, label, actual, expected) {
+  if actual != expected {
+    failures.push(label)
+    io.eprint("FAIL: " + label + " got=[" + conv.to_str(actual) + "] want=[" + conv.to_str(expected) + "]")
+    return false
+  }
+  return true
+}
+
 fn argv_text(argv) {
   return str.join(argv, " ")
 }
@@ -26,7 +35,7 @@ fn main() {
   // list: every task, with its grants
   let listing = process.exec("crush-run", base + ["list"])
   expect_true(failures, "list exit", listing["exit_code"] == 0)
-  for name in ["tickets-check", "tickets-next", "dejavue", "selftest"] {
+  for name in ["tickets-check", "tickets-next", "dejavue", "conformance", "selftest"] {
     expect_true(failures, "list names " + name, str.contains(listing["stdout"], name))
   }
   expect_true(failures, "list check grants", str.contains(listing["stdout"], "tickets-check  ticket IDs in .jagent/planning are unique (modulo the allowlist)  [grants: fs]"))
@@ -48,21 +57,41 @@ fn main() {
   expect_true(failures, "check exit", check["exit_code"] == 0)
   expect_true(failures, "check ok line", str.contains(check["stdout"], "tickets check: ok"))
 
+  // `run <task> -- <args>` forwards the extra args to the task (conformance
+  // takes --runner this way); positional files select instead of the corpus
+  let fwd = process.exec("crush-run", base + ["run", "conformance", "--", "--runner", "crush-run", "tools/errand/tests/fixtures/conformance/pass.crush"])
+  expect_eq(failures, "forwarded exit", fwd["exit_code"], 0)
+  expect_true(failures, "forwarded args reached the task", str.contains(fwd["stdout"], "pass: 1") && str.contains(fwd["stdout"], "conformance: ok"))
+  let fwd_bad = process.exec("crush-run", base + ["run", "conformance", "--", "--runner", "crush-run", "tools/errand/tests/fixtures/conformance/mismatch.crush"])
+  expect_eq(failures, "forwarded failure exit", fwd_bad["exit_code"], 1)
+  expect_eq(failures, "extra args after separator", json.stringify(errand.extra_args(["run", "conformance", "--", "--runner", "x"])), "[\"--runner\",\"x\"]")
+  expect_eq(failures, "extra args without separator", json.stringify(errand.extra_args(["run", "conformance", "a.crush"])), "[\"a.crush\"]")
+  expect_eq(failures, "no extra args", json.stringify(errand.extra_args(["run", "conformance"])), "[]")
+
   // manifest/grants contract: each task's argv carries exactly its declared
   // grants — the launcher is the only place grants are translated.
   let doc = errand.load_manifest()
-  let check_argv = argv_text(errand.task_argv(doc["task.tickets-check"]))
+  let check_argv = argv_text(errand.task_argv(doc["task.tickets-check"], []))
   expect_true(failures, "check argv fs", str.contains(check_argv, "--fs"))
   expect_true(failures, "check argv no process", str.contains(check_argv, "--process") == false)
-  let next_argv = argv_text(errand.task_argv(doc["task.tickets-next"]))
+  let next_argv = argv_text(errand.task_argv(doc["task.tickets-next"], []))
   expect_true(failures, "next argv fs", str.contains(next_argv, "--fs"))
   expect_true(failures, "next argv process", str.contains(next_argv, "--process"))
   expect_true(failures, "next argv entry", str.contains(next_argv, "tools/errand/tasks/tickets_next.crush"))
-  let dejavue_argv = argv_text(errand.task_argv(doc["task.dejavue"]))
+  let dejavue_argv = argv_text(errand.task_argv(doc["task.dejavue"], []))
   expect_true(failures, "dejavue argv fs", str.contains(dejavue_argv, "--fs"))
   expect_true(failures, "dejavue argv no process", str.contains(dejavue_argv, "--process") == false)
   expect_true(failures, "dejavue argv root", str.contains(dejavue_argv, "--fs-root ."))
-  let self_argv = argv_text(errand.task_argv(doc["task.selftest"]))
+  let conf = doc["task.conformance"]
+  let conf_argv = argv_text(errand.task_argv(conf, ["--runner", "r"]))
+  expect_true(failures, "conformance argv fs", str.contains(conf_argv, "--fs"))
+  expect_true(failures, "conformance argv process", str.contains(conf_argv, "--process"))
+  expect_true(failures, "conformance argv entry", str.contains(conf_argv, "tools/errand/tasks/conformance.crush"))
+  expect_true(failures, "conformance extra args last", str.ends_with(conf_argv, "--runner r"))
+  expect_true(failures, "conformance corpus from the manifest", str.contains(conf_argv, "--corpus examples/crush --corpus crates/tree-sitter-crush"))
+  // it needs a runner under test, so it is not part of `errand ci`
+  expect_true(failures, "conformance is not ci", conf["ci"] == false)
+  let self_argv = argv_text(errand.task_argv(doc["task.selftest"], []))
   expect_true(failures, "selftest argv process", str.contains(self_argv, "--process"))
   expect_true(failures, "argv import path", str.contains(check_argv, "-L tools/errand/src"))
   expect_true(failures, "argv separator", str.contains(check_argv, " --"))
