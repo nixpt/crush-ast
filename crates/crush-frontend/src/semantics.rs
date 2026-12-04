@@ -95,6 +95,11 @@ pub struct SemanticAnalyzer {
     declared_kinds: HashSet<String>,
     functions: HashMap<String, (Vec<Type>, Type)>,
     scopes: Vec<HashMap<String, Type>>,
+    /// Capabilities the program declares in its manifest (`@capabilities
+    /// [fs.cat, …]`). A name declared there is the author's own extension of
+    /// the stdlib or a plugin's export, so the stdlib table says nothing about
+    /// it (crush-ast#630).
+    declared_capabilities: HashSet<String>,
 }
 
 impl Default for SemanticAnalyzer {
@@ -113,6 +118,7 @@ impl SemanticAnalyzer {
             declared_kinds: HashSet::new(),
             functions: HashMap::new(),
             scopes: vec![global],
+            declared_capabilities: HashSet::new(),
         }
     }
 
@@ -138,7 +144,20 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// The capabilities the program's own manifest declares: the author's
+    /// extension of the stdlib or a plugin's export, so the stdlib table has
+    /// nothing to say about them (crush-ast#630).
+    fn load_declared_capabilities(&mut self, program: &Program) {
+        self.declared_capabilities = program
+            .manifest
+            .as_ref()
+            .and_then(|manifest| manifest.capabilities.as_ref())
+            .map(|names| names.iter().cloned().collect())
+            .unwrap_or_default();
+    }
+
     pub fn check(&mut self, program: &Program) -> Result<()> {
+        self.load_declared_capabilities(program);
         // Before lowering, which removes the `trait` nodes.
         self.collect_declared_kinds(program);
         // A program that still has `impl` / `trait` nodes is checked as it
@@ -177,6 +196,7 @@ impl SemanticAnalyzer {
         self.declared_kinds.clear();
         self.functions.clear();
         self.scopes.clear();
+        self.load_declared_capabilities(program);
         self.scopes.push(HashMap::new());
 
         self.collect_definitions(program)?;
@@ -906,7 +926,23 @@ impl SemanticAnalyzer {
                     )
                 }
             }
-            Expression::CapabilityCall { name, args, .. } => {
+            Expression::CapabilityCall { name, args, meta } => {
+                // crush-ast#630: a name in a pure stdlib module that the
+                // stdlib does not provide is a typo, not a capability. The
+                // capability message it used to get ("not available in this
+                // host", "add it to [capabilities]") sent authors after a
+                // grant that does not exist. Names the walkers resolved
+                // themselves and names the program declares stay host calls.
+                let walker_resolved = meta
+                    .get("resolved_capability")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                if !walker_resolved
+                    && !self.declared_capabilities.contains(name)
+                    && let Some(message) = crate::stdlib_names::unknown_function(name)
+                {
+                    bail!("{message}");
+                }
                 // Type-check argument expressions
                 for arg in args {
                     self.check_expr(arg)?;

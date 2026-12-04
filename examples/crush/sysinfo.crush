@@ -1,4 +1,4 @@
-// expect-error: Undefined function: str
+// expect-error: unknown function `sys.hostname`
 capability system readonly
 
 fn main() {
