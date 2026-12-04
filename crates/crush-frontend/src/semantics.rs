@@ -457,10 +457,35 @@ impl SemanticAnalyzer {
             } => {
                 let cond_type = self.check_expr(condition)?;
                 check_condition("If", &cond_type)?;
-                self.check_block(then_body)?;
-                if let Some(eb) = else_body {
-                    self.check_block(eb)?;
+                // Null-narrowing (CRUSH-346): inside `if x != null { … }` a
+                // variable of an inferred-optional type is the unwrapped value;
+                // `x == null` mirrors the narrowing into the else branch. Each
+                // branch gets its OWN scratch scope, so the then-branch's
+                // narrowing can never be visible while the else body is
+                // checked (and vice versa), and neither outlives the branch.
+                let then_narrow = self.null_narrowing(condition, true);
+                let else_narrow = self.null_narrowing(condition, false);
+                self.enter_scope();
+                if let Some((name, ty)) = &then_narrow {
+                    self.define_var(name, ty.clone());
                 }
+                let then_result = self.check_block(then_body);
+                self.exit_scope();
+
+                let else_result = match else_body {
+                    Some(eb) => {
+                        self.enter_scope();
+                        if let Some((name, ty)) = &else_narrow {
+                            self.define_var(name, ty.clone());
+                        }
+                        let result = self.check_block(eb);
+                        self.exit_scope();
+                        result
+                    }
+                    None => Ok(()),
+                };
+                then_result?;
+                else_result?;
             }
             Statement::While {
                 condition, body, ..
@@ -686,10 +711,17 @@ impl SemanticAnalyzer {
                         }
                     }
                     "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                        // `null` compares against an optional: an inferred-nullable
+                        // value's natural presence test is `x != null` (CRUSH-346).
+                        // Ordering against `null` stays refused.
+                        let optional_vs_null = matches!(operator.as_str(), "==" | "!=")
+                            && ((l_type == Type::Null && matches!(r_type, Type::Optional(_)))
+                                || (r_type == Type::Null && matches!(l_type, Type::Optional(_))));
                         if l_type == r_type
                             || (self.is_numeric(&l_type) && self.is_numeric(&r_type))
                             || l_type == Type::Any
                             || r_type == Type::Any
+                            || optional_vs_null
                         {
                             Ok(Type::Bool)
                         } else {
@@ -1096,6 +1128,39 @@ impl SemanticAnalyzer {
         None
     }
 
+    /// Null-narrowing for `if` conditions (CRUSH-346): for `x == null` /
+    /// `x != null` (either operand order) where `x` resolves to `Optional(T)`,
+    /// return `(x, T)` for the branch in which `x` is known to be non-null —
+    /// the `then` branch of `!=`, the `else` branch of `==`.
+    fn null_narrowing(&self, condition: &Expression, then_branch: bool) -> Option<(String, Type)> {
+        let Expression::BinaryOp {
+            operator,
+            left,
+            right,
+            ..
+        } = condition
+        else {
+            return None;
+        };
+        if operator != "==" && operator != "!=" {
+            return None;
+        }
+        let var_name = match (left.as_ref(), right.as_ref()) {
+            (Expression::Var { name, .. }, Expression::NullLiteral { .. })
+            | (Expression::NullLiteral { .. }, Expression::Var { name, .. }) => name,
+            _ => return None,
+        };
+        let Type::Optional(inner) = self.resolve_var(var_name)? else {
+            return None;
+        };
+        let non_null_branch = operator == "!=";
+        if non_null_branch == then_branch {
+            Some((var_name.clone(), (*inner).clone()))
+        } else {
+            None
+        }
+    }
+
     fn is_numeric(&self, ty: &Type) -> bool {
         matches!(ty, Type::Int | Type::Float)
     }
@@ -1218,11 +1283,22 @@ impl SemanticAnalyzer {
                 } => {
                     let cond_type = self.check_expr(condition)?;
                     check_condition("If", &cond_type)?;
+                    // Same null-narrowing as the `check_stmt` arm (CRUSH-346):
+                    // this inference walk also type-checks expressions, so an
+                    // `x != null` branch must see `x` unwrapped here too.
+                    let then_narrow = self.null_narrowing(condition, true);
+                    let else_narrow = self.null_narrowing(condition, false);
                     self.enter_scope();
+                    if let Some((name, ty)) = &then_narrow {
+                        self.define_var(name, ty.clone());
+                    }
                     self.collect_return_types_in_order(then_body, out)?;
                     self.exit_scope();
                     if let Some(else_body) = else_body {
                         self.enter_scope();
+                        if let Some((name, ty)) = &else_narrow {
+                            self.define_var(name, ty.clone());
+                        }
                         self.collect_return_types_in_order(else_body, out)?;
                         self.exit_scope();
                     }
