@@ -241,9 +241,17 @@ scheduler + non-blocking I/O loop, and `thread.join` / `xchan.*` integrate seaml
 - **Green `chan.*` (PR #2):** Ships cooperative green-thread channels with `chan.select`,
   `recv` with timeout, catchable send-on-closed, deadlock reported as a `VmError`,
   closed-channel reclamation, and `Record` method preservation.
-- **Cancellation & structured concurrency:** Cooperative task cancellation (`task.cancel` /
-  structured task scopes) builds on `WaitState` by marking parked tasks cancelled and waking
-  awaiters cleanly; OS worker cancellation extends the same signal via an `AtomicBool` flag.
+- **Cancellation & structured concurrency:**
+  - **Lexical `scope { ... }` (part of #176, PR #656):** Joins every `spawn` written
+    directly inside the `scope { ... }` block before scope exit (normal exit, `throw`,
+    `return`, `break`, `continue`) and evaluates to their results in spawn order.
+    *Known limits (lexical v1):* only `spawn` calls written directly inside the scope
+    block are joined — tasks spawned by a helper function or lambda called from inside
+    the scope are not joined, and a child's `throw` is not caught by a `try` around the
+    scope (same as plain `await`).
+  - **Remaining (#176 follow-up):** Dynamic (runtime) per-task scope membership,
+    child-error propagation, and cooperative task cancellation (`task.cancel`) building
+    on `WaitState` (and `AtomicBool` for OS workers).
 
 ### 4.4 Release Note — `spawn` + `time.sleep` Output Order
 - With non-blocking `time.sleep` / `async.sleep`, spawned green threads now overlap while

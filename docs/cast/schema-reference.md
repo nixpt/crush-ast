@@ -701,6 +701,21 @@ Spawn a concurrent task:
 }
 ```
 
+### Scope
+
+Lexical structured-concurrency block (`scope { ... }`, part of #176). Every `spawn` written directly inside `body` is joined before the scope exits (normal exit, `throw`, `return`, `break`, or `continue`), and the expression evaluates to the array of those children's results in spawn order.
+
+```json
+{
+  "type": "Scope",
+  "body": []
+}
+```
+
+Known limits (lexical v1):
+- Only `spawn` calls written directly inside the `scope { ... }` block are joined. Tasks spawned by a helper function or lambda that the scope calls are **not** joined.
+- A child task's `throw` is not caught by a `try` around the scope (same as plain `await`).
+
 ### Lambda
 
 Anonymous function:

@@ -2347,6 +2347,12 @@ impl Parser {
                 // Stamp the identifier's own position, before advancing past it.
                 let ident_meta = self.make_meta();
                 self.advance();
+                // Contextual `scope { ... }` structured-concurrency block (#176).
+                // Only triggers when `scope` is followed immediately by `{`, so
+                // `let scope = ...`, `fn f(scope)`, and `obj.scope` stay valid.
+                if n == "scope" && matches!(self.peek(), Token::LBrace(_)) {
+                    return self.parse_scope_expression(ident_meta);
+                }
                 if self.structs.contains_key(&n) && matches!(self.peek(), Token::LBrace(_)) {
                     return self.parse_struct_literal(n);
                 }
@@ -2463,6 +2469,18 @@ impl Parser {
                 Err(())
             }
         }
+    }
+
+    /// Parse a structured concurrency scope expression: `scope { ... }` (#176).
+    fn parse_scope_expression(
+        &mut self,
+        meta: HashMap<String, serde_json::Value>,
+    ) -> Result<Expression, ()> {
+        self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
+        self.skip_newlines();
+        let body = self.parse_block()?;
+        self.expect(Token::RBrace(SourceLocation { line: 0, col: 0 }))?;
+        Ok(Expression::Scope { body, meta })
     }
 
     /// Parse array literal: [1, 2, 3]

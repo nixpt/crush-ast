@@ -832,6 +832,16 @@ impl Renderer {
                 self.push_str("await ");
                 self.render_expression(expression, prec);
             }
+            Expression::Scope { body, .. } => {
+                self.push_str("scope {\n");
+                self.indent += 1;
+                for s in body {
+                    self.render_statement(s);
+                }
+                self.indent -= 1;
+                self.write_indent();
+                self.push_str("}");
+            }
             Expression::ArrayLiteral { elements, .. } => {
                 self.push_str("[");
                 for (i, elem) in elements.iter().enumerate() {
@@ -1431,7 +1441,8 @@ fn expr_precedence(expr: &Expression) -> u8 {
         | Expression::SetLiteral { .. }
         | Expression::ObjectLiteral { .. }
         | Expression::NewStruct { .. }
-        | Expression::Yield { .. } => 100,
+        | Expression::Yield { .. }
+        | Expression::Scope { .. } => 100,
 
         Expression::GetField { .. }
         | Expression::Index { .. }
