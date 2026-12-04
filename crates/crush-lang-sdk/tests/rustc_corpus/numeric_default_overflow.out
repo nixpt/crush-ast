@@ -1,0 +1,1 @@
+rustc refuses `2147483647 + 1` on unsuffixed literals at compile time (deny arithmetic_overflow).

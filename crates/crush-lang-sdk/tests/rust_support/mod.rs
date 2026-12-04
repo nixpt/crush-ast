@@ -52,6 +52,27 @@ const ALL_ENGINES: &[(&str, Expected)] = &[
         },
     ),
     (
+        "numeric_wrapping_i64",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "needs a narrow integer receiver",
+        },
+    ),
+    (
+        "numeric_default_overflow",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "constant arithmetic overflows i32",
+        },
+    ),
+    (
+        "numeric_wrapping_ambiguous",
+        Expected::Loud {
+            ticket: "CRUSH-xps-8",
+            diagnostic: "ambiguous numeric type",
+        },
+    ),
+    (
         "methods_async",
         Expected::Loud {
             ticket: "CRUSH-xps-13",

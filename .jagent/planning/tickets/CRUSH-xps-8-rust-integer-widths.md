@@ -362,6 +362,38 @@ fixture whose program rustc itself refuses — the refusal is the reference).
 SDK `rust_source::shifts_mask_their_count_and_division_edges_are_refused` pins
 the runtime numbers, the refusals and the `MIN / -1` wrap.
 
-Still open on this ticket: `wrapping_*` methods, i64 overflow, u64/usize target
-dependence, erased non-integer casts, and unsuffixed-literal default typing
-outside shift operands.
+### Wrapping methods and the unsuffixed boundary (2026-12-04)
+
+`wrapping_*` is total arithmetic, so the guest now performs it exactly where
+rustc defines it: `wrapping_add/sub/mul` wrap at the operand width through the
+shared cast normalization, `wrapping_div`/`wrapping_rem` are exempt from the
+constant `MIN / -1` refusal (rustc defines that result as `MIN`) and still
+refuse constant division by zero, `wrapping_neg(MIN)` is `MIN`, and
+`wrapping_shl/shr` mask the count like every other shift.
+
+An unsuffixed receiver is refused with rustc's own reason: inherent methods
+need a concrete type, so `2147483647.wrapping_add(1)` is E0689 even through a
+fallback-bound variable (`let x = 5; x.wrapping_add(3)` is E0689 in rustc
+too; crush currently accepts the variable form with the value-correct result
+because the binding mints the default `Int(i32)` fact — the accepted-
+divergence listed below). An `i64`/`u64`/`usize` receiver is refused: the
+guest has no width below its own i64 to wrap in, and it already refuses i64
+overflow loudly there.
+
+Unsuffixed plain-literal arithmetic (`2147483647 + 1`) is refused at lowering
+whenever the constant leaves i32 — rustc's `deny(arithmetic_overflow)` —
+instead of silently computing in the guest i64.
+
+Proof: corpus `numeric_wrapping_methods` (exact, `.out` from `rustc -O`,
+including the `MIN` results, the masked shifts and the u8 case) plus LOUD
+entries `numeric_wrapping_i64`, `numeric_wrapping_ambiguous` and
+`numeric_default_overflow` (the rustc refusal is the reference). SDK
+`rust_numeric::wrapping_methods_wrap_at_their_width_like_rustc_release` pins
+five exact values and the refusals. AOT `rust_parity` runs the exact fixture
+through both backends.
+
+Still open on this ticket: i64/u64/usize overflow semantics (the guest
+refuses loudly today), erased non-integer casts, and unsuffixed-literal
+default typing — whose one known accepted-divergence is a fallback-bound
+variable used as a method receiver, where rustc refuses (E0689) and crush
+accepts with the value-correct result.

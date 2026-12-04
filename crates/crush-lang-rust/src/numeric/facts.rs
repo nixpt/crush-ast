@@ -272,6 +272,17 @@ fn inspect(
             {
                 *narrow = true;
             }
+            // `wrapping_*` must know the width it wraps at even when no
+            // narrow hint appears, so it brings the proof domain up: the
+            // operation refuses an i64 or unsuffixed operand rather than
+            // wrapping somewhere else (CRUSH-xps-8).
+            if o.get("meta")
+                .and_then(|m| m.get("rust_wrapping_op"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                *narrow = true;
+            }
             if matches!(
                 o.get("name").and_then(Value::as_str),
                 Some("array.push" | "array.pop")
@@ -762,6 +773,26 @@ impl<'a> Check<'a> {
                         exact: l.exact && r.exact,
                     }
                 } else {
+                    // `wrapping_*` must wrap where rustc wraps, or be refused.
+                    // Narrow receivers are exact (the wrap below is the same
+                    // modular result rustc gives) and unsuffixed integer
+                    // operands resolve to Rust's default i32, which the wrap
+                    // below uses as the fallback width; an i64-width operand
+                    // has no width below the guest's own i64 (where the guest
+                    // refuses overflow loudly), so it is refused rather than
+                    // wrapped somewhere else. Shifts are exempt: masking is
+                    // already width-correct.
+                    let wide =
+                        |ty: &Ty| matches!(ty, Ty::Int(i) if i.bits == 64) || matches!(ty, Ty::F64);
+                    if meta.get("rust_wrapping_op").is_some()
+                        && !matches!(operator.as_str(), "<<" | ">>")
+                        && (wide(&l.ty) || wide(&r.ty))
+                    {
+                        return Err(error(
+                            meta,
+                            "wrapping arithmetic needs a narrow integer receiver (i8..u32) or unsuffixed literals (Rust's default i32); an i64-width operand would wrap somewhere other than where rustc wraps it",
+                        ));
+                    }
                     let numeric = |f: &Fact| matches!(f.ty, Ty::Int(_) | Ty::LiteralInt | Ty::F64);
                     if self.method_domain
                         && self.final_pass
@@ -823,10 +854,22 @@ impl<'a> Check<'a> {
                     let wrap = if matches!(operator.as_str(), "+" | "-" | "*" | "/" | "%")
                         && l.ty != Ty::F64
                         && r.ty != Ty::F64
-                        && let Some(i) = narrow
                         && !proven_in_width
                     {
-                        Some((i, meta.clone()))
+                        // `wrapping_*` on unsuffixed integer operands wraps at
+                        // Rust's default i32 — that is where the method
+                        // resolves — so the fallback width applies to the
+                        // wrapping operations only; plain unsuffixed
+                        // arithmetic keeps the lowering-time constant check
+                        // as its boundary.
+                        narrow
+                            .or_else(|| {
+                                (meta.get("rust_wrapping_op").is_some()
+                                    && (l.ty == Ty::LiteralInt || r.ty == Ty::LiteralInt))
+                                    .then(|| Integer::parse("i32").ok())
+                                    .flatten()
+                            })
+                            .map(|i| (i, meta.clone()))
                     } else {
                         None
                     };
@@ -871,7 +914,8 @@ impl<'a> Check<'a> {
                                     "unsuffixed shift operand does not fit i32 (Rust's default integer type); annotate the type",
                                 ));
                             }
-                            if r.exact
+                            if meta.get("rust_wrapping_op").is_none()
+                                && r.exact
                                 && let Some((lo, hi)) = r.range
                                 && lo == hi
                                 && !(0..i.bits as i128).contains(&lo)
@@ -915,6 +959,7 @@ impl<'a> Check<'a> {
                         }
                     }
                     if matches!(operator.as_str(), "/" | "%")
+                        && meta.get("rust_wrapping_op").is_none()
                         && let Some(i) = narrow_width(&l.ty)
                             .or_else(|| narrow_width(&r.ty))
                             .or_else(|| {
