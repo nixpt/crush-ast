@@ -118,7 +118,7 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
     caps.register(Box::new(PathNormalizeCap));
     caps.register(Box::new(PathStemCap));
 
-    // Regex capabilities (gated by `stdlib` feature — types live behind it)
+    // Regex & compression capabilities (gated by `stdlib` feature)
     #[cfg(feature = "stdlib")]
     {
         caps.register(Box::new(RegexTestCap));
@@ -126,7 +126,22 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
         caps.register(Box::new(RegexFindAllCap));
         caps.register(Box::new(RegexReplaceCap));
         caps.register(Box::new(RegexSplitCap));
+        caps.register(Box::new(CompressGzipCap));
+        caps.register(Box::new(CompressGunzipCap));
     }
+
+    // Tier 2 math & numeric parsing
+    caps.register(Box::new(MathLogCap));
+    caps.register(Box::new(MathLog10Cap));
+    caps.register(Box::new(MathExpCap));
+    caps.register(Box::new(MathAtan2Cap));
+    caps.register(Box::new(MathIsNanCap));
+    caps.register(Box::new(MathIsInfCap));
+    caps.register(Box::new(IntParseCap));
+    caps.register(Box::new(ErrNewCap));
+    caps.register(Box::new(ErrKindCap));
+    caps.register(Box::new(ErrMessageCap));
+    caps.register(Box::new(ErrCodeCap));
 
     // Families ported from exosphere `core/base/stdlib` for W10 / CRUSH-122.
     collections_ext::register(caps);
@@ -1183,6 +1198,174 @@ regex_cap!(RegexSplitCap, "split", 2, |args: &[Value]| {
     Ok(Some(Value::new_array(parts)))
 });
 
+#[cfg(feature = "stdlib")]
+std_cap!(
+    CompressGzipCap,
+    "compress.gzip",
+    Some(1),
+    |args: &[Value]| {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        let input: Vec<u8> = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            Value::Str(s) => s.as_bytes().to_vec(),
+            other => {
+                return Err(format!(
+                    "compress.gzip: expected str or bytes, got {}",
+                    other.type_name()
+                ));
+            }
+        };
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&input)
+            .map_err(|e| format!("compress.gzip: {e}"))?;
+        let out = enc.finish().map_err(|e| format!("compress.gzip: {e}"))?;
+        Ok(Some(Value::Bytes(out)))
+    }
+);
+
+#[cfg(feature = "stdlib")]
+std_cap!(
+    CompressGunzipCap,
+    "compress.gunzip",
+    Some(1),
+    |args: &[Value]| {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let Value::Bytes(input) = &args[0] else {
+            return Err(format!(
+                "compress.gunzip: expected bytes, got {}",
+                args[0].type_name()
+            ));
+        };
+        let dec = GzDecoder::new(input.as_slice());
+        let mut out = Vec::new();
+        dec.take((MAX_STDLIB_ALLOC_BYTES as u64) + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("compress.gunzip: {e}"))?;
+        if out.len() > MAX_STDLIB_ALLOC_BYTES {
+            return Err(format!(
+                "compress.gunzip: decompressed output exceeds the {MAX_STDLIB_ALLOC_BYTES}-byte limit"
+            ));
+        }
+        Ok(Some(Value::Bytes(out)))
+    }
+);
+
+math_unary_cap!(MathLogCap, "log", f64::ln);
+math_unary_cap!(MathLog10Cap, "log10", f64::log10);
+math_unary_cap!(MathExpCap, "exp", f64::exp);
+math_binary_cap!(MathAtan2Cap, "atan2", f64::atan2);
+
+std_cap!(MathIsNanCap, "math.is_nan", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Bool(match &args[0] {
+        Value::Float(f) => f.is_nan(),
+        Value::Int(_) => false,
+        other => {
+            return Err(format!(
+                "math.is_nan: expected number, got {}",
+                other.type_name()
+            ));
+        }
+    })))
+});
+
+std_cap!(MathIsInfCap, "math.is_inf", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Bool(match &args[0] {
+        Value::Float(f) => f.is_infinite(),
+        Value::Int(_) => false,
+        other => {
+            return Err(format!(
+                "math.is_inf: expected number, got {}",
+                other.type_name()
+            ));
+        }
+    })))
+});
+
+std_cap!(IntParseCap, "int.parse", None, |args: &[Value]| {
+    if args.is_empty() || args.len() > 2 {
+        return Err(format!(
+            "int.parse: expected 1 or 2 arguments (str, radix?), got {}",
+            args.len()
+        ));
+    }
+    let s = get_str(args, 0)?;
+    let radix = match args.get(1) {
+        None | Some(Value::Null) => 10u32,
+        Some(Value::Int(r)) if (2..=36).contains(r) => *r as u32,
+        Some(other) => {
+            return Err(format!(
+                "int.parse: radix must be an int in 2..=36, got {other}"
+            ));
+        }
+    };
+    let n = i64::from_str_radix(s.trim(), radix)
+        .map_err(|e| format!("int.parse '{s}' (radix {radix}): {e}"))?;
+    Ok(Some(Value::Int(n)))
+});
+
+// Structured error helpers (`err.new`, `err.kind`, `err.message`, `err.code`)
+// for programmatic `try`/`catch` handling without substring matching.
+std_cap!(ErrNewCap, "err.new", None, |args: &[Value]| {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(format!(
+            "err.new: expected 2 or 3 arguments (kind, message, code?), got {}",
+            args.len()
+        ));
+    }
+    let kind = get_str(args, 0)?;
+    let message = get_str(args, 1)?;
+    let code = args.get(2).cloned().unwrap_or(Value::Null);
+    Ok(Some(Value::new_map([
+        ("kind".to_string(), Value::Str(kind)),
+        ("message".to_string(), Value::Str(message)),
+        ("code".to_string(), code),
+    ])))
+});
+
+fn parse_error_parts(v: &Value) -> (String, String, Value) {
+    match v {
+        Value::Map(m) => {
+            let g = m.borrow();
+            let kind = g
+                .get("kind")
+                .map(crate::caps::value_as_text)
+                .unwrap_or_else(|| "Error".to_string());
+            let msg = g
+                .get("message")
+                .map(crate::caps::value_as_text)
+                .unwrap_or_default();
+            let code = g.get("code").cloned().unwrap_or(Value::Null);
+            (kind, msg, code)
+        }
+        Value::Error(s) | Value::Str(s) => {
+            if let Some((prefix, rest)) = s.split_once(": ") {
+                (prefix.to_string(), rest.to_string(), Value::Null)
+            } else {
+                ("Error".to_string(), s.clone(), Value::Null)
+            }
+        }
+        other => (
+            "Error".to_string(),
+            crate::caps::value_as_text(other),
+            Value::Null,
+        ),
+    }
+}
+
+std_cap!(ErrKindCap, "err.kind", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Str(parse_error_parts(&args[0]).0)))
+});
+
+std_cap!(ErrMessageCap, "err.message", Some(1), |args: &[Value]| {
+    Ok(Some(Value::Str(parse_error_parts(&args[0]).1)))
+});
+
+std_cap!(ErrCodeCap, "err.code", Some(1), |args: &[Value]| {
+    Ok(Some(parse_error_parts(&args[0]).2))
+});
+
 #[cfg(test)]
 #[cfg(test)]
 mod tests {
@@ -1193,6 +1376,122 @@ mod tests {
         let mut caps = HostCaps::new();
         register(&mut caps);
         caps
+    }
+
+    #[test]
+    fn pure_stdlib_essentials_bytes_math_int_gzip_and_err() {
+        let caps = setup_caps();
+
+        // bytes hex/base64/get/concat
+        let b = Value::Bytes(vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        let hex = caps
+            .get("bytes.to_hex")
+            .unwrap()
+            .call(vec![b.clone()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(hex, Value::Str("deadbeef".into()));
+        assert_eq!(
+            caps.get("bytes.from_hex").unwrap().call(vec![hex]).unwrap(),
+            Some(b.clone())
+        );
+        let b64 = caps
+            .get("bytes.to_base64")
+            .unwrap()
+            .call(vec![b.clone()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(b64, Value::Str("3q2+7w==".into()));
+        assert_eq!(
+            caps.get("bytes.from_base64")
+                .unwrap()
+                .call(vec![b64])
+                .unwrap(),
+            Some(b.clone())
+        );
+        assert_eq!(
+            caps.get("bytes.get")
+                .unwrap()
+                .call(vec![b, Value::Int(2)])
+                .unwrap(),
+            Some(Value::Int(0xBE))
+        );
+        assert_eq!(
+            caps.get("bytes.concat")
+                .unwrap()
+                .call(vec![Value::Bytes(vec![1, 2]), Value::Bytes(vec![3, 4])])
+                .unwrap(),
+            Some(Value::Bytes(vec![1, 2, 3, 4]))
+        );
+
+        // math + int.parse
+        assert_eq!(
+            caps.get("math.log10")
+                .unwrap()
+                .call(vec![Value::Int(1000)])
+                .unwrap(),
+            Some(Value::Float(3.0))
+        );
+        assert_eq!(
+            caps.get("math.is_nan")
+                .unwrap()
+                .call(vec![Value::Float(f64::NAN)])
+                .unwrap(),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            caps.get("math.is_inf")
+                .unwrap()
+                .call(vec![Value::Float(f64::INFINITY)])
+                .unwrap(),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            caps.get("int.parse")
+                .unwrap()
+                .call(vec![Value::Str("ff".into()), Value::Int(16)])
+                .unwrap(),
+            Some(Value::Int(255))
+        );
+
+        // compress.gzip / gunzip
+        let gz = caps
+            .get("compress.gzip")
+            .unwrap()
+            .call(vec![Value::Str("hello gzip".into())])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            caps.get("compress.gunzip").unwrap().call(vec![gz]).unwrap(),
+            Some(Value::Bytes(b"hello gzip".to_vec()))
+        );
+
+        // structured errors
+        let e = caps
+            .get("err.new")
+            .unwrap()
+            .call(vec![
+                Value::Str("NotFound".into()),
+                Value::Str("missing".into()),
+                Value::Int(404),
+            ])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            caps.get("err.kind").unwrap().call(vec![e.clone()]).unwrap(),
+            Some(Value::Str("NotFound".into()))
+        );
+        assert_eq!(
+            caps.get("err.message")
+                .unwrap()
+                .call(vec![e.clone()])
+                .unwrap(),
+            Some(Value::Str("missing".into()))
+        );
+        assert_eq!(
+            caps.get("err.code").unwrap().call(vec![e]).unwrap(),
+            Some(Value::Int(404))
+        );
     }
 
     // CRUSH-181: boundary arguments must give a runtime error, never panic or
@@ -2872,7 +3171,10 @@ mod tests {
             Value::Int(1),
             Value::Int(2),
         ]);
-        assert!(err.is_err(), "mid-UTF-8-char slice must return Err, not panic");
+        assert!(
+            err.is_err(),
+            "mid-UTF-8-char slice must return Err, not panic"
+        );
 
         // Negative end index must clamp to 0 (empty), not wrap to usize::MAX
         let res = cap
@@ -2904,6 +3206,73 @@ mod tests {
             cap.call(vec![Value::Str("hello".to_string()), Value::Int(-1)])
                 .unwrap(),
             Some(Value::Str(String::new()))
+        );
+    }
+
+    #[cfg(feature = "stdlib")]
+    #[test]
+    fn test_compress_gunzip_rejects_decompression_bomb() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        // Compress (MAX_STDLIB_ALLOC_BYTES + 1 MiB) of zeros — tiny gzip payload (~66 KiB).
+        let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..65 {
+            enc.write_all(&chunk).unwrap();
+        }
+        let bomb = enc.finish().unwrap();
+        assert!(bomb.len() < 256 * 1024, "bomb should compress small");
+
+        let caps = setup_caps();
+        let cap = caps.get("compress.gunzip").unwrap();
+        let err = cap.call(vec![Value::Bytes(bomb)]).unwrap_err();
+        assert!(
+            err.contains("compress.gunzip: decompressed output exceeds")
+                && err.contains(&MAX_STDLIB_ALLOC_BYTES.to_string()),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_bytes_concat_to_hex_and_to_base64_reject_over_limit() {
+        let caps = setup_caps();
+
+        // bytes.concat: two 33 MiB chunks exceed the 64 MiB limit before allocating.
+        let half = Value::Bytes(vec![0u8; 33 * 1024 * 1024]);
+        let err = caps
+            .get("bytes.concat")
+            .unwrap()
+            .call(vec![half.clone(), half.clone()])
+            .unwrap_err();
+        assert!(
+            err.contains("bytes.concat: result would be")
+                && err.contains(&MAX_STDLIB_ALLOC_BYTES.to_string()),
+            "unexpected concat error: {err}"
+        );
+
+        // bytes.to_hex: 33 MiB input -> 66 MiB hex exceeds 64 MiB.
+        let err = caps
+            .get("bytes.to_hex")
+            .unwrap()
+            .call(vec![half])
+            .unwrap_err();
+        assert!(
+            err.contains("bytes.to_hex: result would be")
+                && err.contains(&MAX_STDLIB_ALLOC_BYTES.to_string()),
+            "unexpected to_hex error: {err}"
+        );
+
+        // bytes.to_base64: 49 MiB input -> ~65.3 MiB base64 exceeds 64 MiB.
+        let big = Value::Bytes(vec![0u8; 49 * 1024 * 1024]);
+        let err = caps
+            .get("bytes.to_base64")
+            .unwrap()
+            .call(vec![big])
+            .unwrap_err();
+        assert!(
+            err.contains("bytes.to_base64: result would be")
+                && err.contains(&MAX_STDLIB_ALLOC_BYTES.to_string()),
+            "unexpected to_base64 error: {err}"
         );
     }
 }
