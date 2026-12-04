@@ -669,6 +669,257 @@ impl HostCap for TcpRecvCap {
     }
 }
 
+/// `tcp.recv_bytes(conn, opts?) -> Bytes`: read raw bytes without UTF-8
+/// decoding (Tier 1 binary I/O). Returns empty `Bytes` on EOF.
+pub struct TcpRecvBytesCap(pub Arc<Mutex<NetState>>);
+
+impl TcpRecvBytesCap {
+    fn recv_bytes(
+        &self,
+        args: &[Value],
+        wall_ms: Option<u64>,
+    ) -> Result<Option<Value>, HostCapError> {
+        let timeout_ms = timeout_opt("tcp.recv_bytes", args, 1)?;
+        let id = id_arg(args, 0)?;
+        let bound = Bound::new(timeout_ms, wall_ms);
+        let mut buf = vec![0u8; 16 * 1024];
+        let left = bound.remaining();
+        if left.is_some_and(|d| d.is_zero()) {
+            return Err(bound.expired("tcp.recv_bytes"));
+        }
+        let n = {
+            #[cfg(feature = "tls")]
+            let tls = self.0.lock().unwrap().tls_client_conns.get(&id).cloned();
+            #[cfg(feature = "tls")]
+            if let Some(tls) = tls {
+                use std::io::Read;
+                let mut g = tls.lock().unwrap();
+                g.sock
+                    .set_read_timeout(left.map(|t| t.max(Duration::from_millis(1))))
+                    .map_err(|e| format!("tcp.recv_bytes: {e}"))?;
+                let res = g.read(&mut buf);
+                let _ = g.sock.set_read_timeout(None);
+                match res {
+                    Ok(n) => n,
+                    Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
+                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                }
+            } else {
+                let conn = {
+                    let s = self.0.lock().unwrap();
+                    s.conns
+                        .get(&id)
+                        .ok_or_else(|| format!("tcp.recv_bytes: unknown conn {id}"))?
+                        .clone()
+                };
+                match conn.lock().unwrap().read_timeout(&mut buf, left) {
+                    Ok(n) => n,
+                    Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
+                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                }
+            }
+            #[cfg(not(feature = "tls"))]
+            {
+                let conn = {
+                    let s = self.0.lock().unwrap();
+                    s.conns
+                        .get(&id)
+                        .ok_or_else(|| format!("tcp.recv_bytes: unknown conn {id}"))?
+                        .clone()
+                };
+                match conn.lock().unwrap().read_timeout(&mut buf, left) {
+                    Ok(n) => n,
+                    Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
+                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                }
+            }
+        };
+        buf.truncate(n);
+        Ok(Some(Value::Bytes(buf)))
+    }
+}
+
+struct PendingRecvBytesOp {
+    conn: SharedConn,
+    bound: Bound,
+}
+
+impl PendingCapOp for PendingRecvBytesOp {
+    fn poll(&mut self) -> PendingPoll {
+        if self.bound.remaining().is_some_and(|d| d.is_zero()) {
+            return PendingPoll::Ready(Err(self.bound.expired("tcp.recv_bytes")));
+        }
+        let mut buf = vec![0u8; 16 * 1024];
+        let res = self.conn.lock().unwrap().try_read_nonblocking(&mut buf);
+        match res {
+            Ok(n) => {
+                buf.truncate(n);
+                PendingPoll::Ready(Ok(Some(Value::Bytes(buf))))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let next_poll = Instant::now() + Duration::from_millis(2);
+                let wake_at = match self.bound.deadline {
+                    Some(d) => Some(d.min(next_poll)),
+                    None => Some(next_poll),
+                };
+                PendingPoll::Pending { wake_at }
+            }
+            Err(e) => PendingPoll::Ready(Err(format!("tcp.recv_bytes: {e}").into())),
+        }
+    }
+}
+
+impl HostCap for TcpRecvBytesCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "tcp.recv_bytes".into(),
+            argc: None,
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        to_call_result(self.recv_bytes(&args, None), "tcp.recv_bytes")
+    }
+    fn call_with_deadline(
+        &self,
+        args: Vec<Value>,
+        deadline_ms: u64,
+    ) -> Result<Option<Value>, HostCapError> {
+        self.recv_bytes(&args, Some(deadline_ms))
+    }
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> HostCapPoll {
+        let timeout_ms = match timeout_opt("tcp.recv_bytes", &args, 1) {
+            Ok(t) => t,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        let id = match id_arg(&args, 0) {
+            Ok(id) => id,
+            Err(e) => return HostCapPoll::Ready(Err(e.into())),
+        };
+        #[cfg(feature = "tls")]
+        {
+            if self.0.lock().unwrap().tls_client_conns.contains_key(&id) {
+                return HostCapPoll::Ready(self.recv_bytes(&args, Some(deadline_ms)));
+            }
+        }
+        let conn = {
+            let s = self.0.lock().unwrap();
+            match s.conns.get(&id).cloned() {
+                Some(c) => c,
+                None => {
+                    return HostCapPoll::Ready(Err(
+                        format!("tcp.recv_bytes: unknown conn {id}").into(),
+                    ));
+                }
+            }
+        };
+        let bound = Bound::new(timeout_ms, Some(deadline_ms));
+        let mut op = PendingRecvBytesOp { conn, bound };
+        match op.poll() {
+            PendingPoll::Ready(res) => HostCapPoll::Ready(res),
+            PendingPoll::Pending { wake_at } => HostCapPoll::Pending {
+                op: Box::new(op),
+                wake_at,
+            },
+        }
+    }
+}
+
+/// `tcp.local_addr(id) -> "ip:port"` for either a listener or a connection
+/// (essential when binding ephemeral port `:0`).
+pub struct TcpLocalAddrCap(pub Arc<Mutex<NetState>>);
+impl HostCap for TcpLocalAddrCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "tcp.local_addr".into(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let id = id_arg(&args, 0)?;
+        let s = self.0.lock().unwrap();
+        if let Some(l) = s.listeners.get(&id) {
+            let addr = l
+                .lock()
+                .unwrap()
+                .local_addr()
+                .map_err(|e| format!("tcp.local_addr: {e}"))?;
+            return Ok(Some(Value::Str(addr.to_string())));
+        }
+        if let Some(c) = s.conns.get(&id) {
+            let addr = c
+                .lock()
+                .unwrap()
+                .local_addr()
+                .map_err(|e| format!("tcp.local_addr: {e}"))?;
+            return Ok(Some(Value::Str(addr.to_string())));
+        }
+        Err(format!("tcp.local_addr: unknown handle {id}"))
+    }
+}
+
+/// `tcp.peer_addr(conn) -> "ip:port"` for an active TCP connection.
+pub struct TcpPeerAddrCap(pub Arc<Mutex<NetState>>);
+impl HostCap for TcpPeerAddrCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "tcp.peer_addr".into(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let id = id_arg(&args, 0)?;
+        let s = self.0.lock().unwrap();
+        let conn = s
+            .conns
+            .get(&id)
+            .ok_or_else(|| format!("tcp.peer_addr: unknown conn {id}"))?;
+        let addr = conn
+            .lock()
+            .unwrap()
+            .peer_addr()
+            .map_err(|e| format!("tcp.peer_addr: {e}"))?;
+        Ok(Some(Value::Str(addr.to_string())))
+    }
+}
+
+/// `net.resolve(host) -> [ip_str, ...]`: DNS hostname resolution via
+/// `std::net::ToSocketAddrs` (returns deduplicated IP strings).
+pub struct NetResolveCap;
+impl HostCap for NetResolveCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "net.resolve".into(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use std::net::ToSocketAddrs;
+        let host = str_arg(&args, 0)?;
+        let lookup = if host.contains(':') {
+            host.clone()
+        } else {
+            format!("{host}:0")
+        };
+        let addrs = lookup
+            .to_socket_addrs()
+            .map_err(|e| format!("net.resolve '{host}': {e}"))?;
+        let mut seen = Vec::new();
+        for addr in addrs {
+            let ip = addr.ip().to_string();
+            if !seen.contains(&ip) {
+                seen.push(ip);
+            }
+        }
+        Ok(Some(Value::new_array(
+            seen.into_iter().map(Value::Str).collect(),
+        )))
+    }
+}
+
 pub struct TcpCloseCap(pub Arc<Mutex<NetState>>);
 impl HostCap for TcpCloseCap {
     fn spec(&self) -> HostCapSpec {
@@ -707,6 +958,7 @@ impl HostCap for TcpPingCap {
 /// Granted by `crush-run --tcp`.
 pub fn register_client(caps: &mut HostCaps, state: Arc<Mutex<NetState>>) {
     caps.register(Box::new(TcpConnectCap(Arc::clone(&state))));
+    caps.register(Box::new(NetResolveCap));
     #[cfg(feature = "tls")]
     caps.register(Box::new(TcpTlsWrapCap::new(state)));
     #[cfg(not(feature = "tls"))]
@@ -727,6 +979,9 @@ pub fn register_io(caps: &mut HostCaps, state: Arc<Mutex<NetState>>) {
     caps.register(Box::new(TcpPingCap));
     caps.register(Box::new(TcpSendCap(Arc::clone(&state))));
     caps.register(Box::new(TcpRecvCap(Arc::clone(&state))));
+    caps.register(Box::new(TcpRecvBytesCap(Arc::clone(&state))));
+    caps.register(Box::new(TcpLocalAddrCap(Arc::clone(&state))));
+    caps.register(Box::new(TcpPeerAddrCap(Arc::clone(&state))));
     caps.register(Box::new(TcpCloseCap(state)));
 }
 
@@ -955,5 +1210,56 @@ mod async_tcp_tests {
         };
         let res = crush_vm::run_with_caps(&prog, &quotas, Some(&caps)).expect("run");
         assert_eq!(res.output, "ping\n");
+    }
+
+    #[test]
+    fn tcp_ephemeral_port_local_addr_recv_bytes_and_dns_resolve() {
+        let mut caps = HostCaps::new();
+        crate::register(&mut caps);
+        let listen = caps.get("tcp.listen").unwrap();
+        let local_addr = caps.get("tcp.local_addr").unwrap();
+        let connect = caps.get("tcp.connect").unwrap();
+        let accept = caps.get("tcp.accept").unwrap();
+        let send = caps.get("tcp.send").unwrap();
+        let recv_bytes = caps.get("tcp.recv_bytes").unwrap();
+        let peer_addr = caps.get("tcp.peer_addr").unwrap();
+        let resolve = caps.get("net.resolve").unwrap();
+
+        // Bind ephemeral port :0 and query assigned address via tcp.local_addr.
+        let listener_id = listen
+            .call(vec![Value::Str("tcp://127.0.0.1:0".into())])
+            .unwrap()
+            .unwrap();
+        let Some(Value::Str(bound)) = local_addr.call(vec![listener_id.clone()]).unwrap() else {
+            panic!("expected bound addr string");
+        };
+        assert!(!bound.ends_with(":0"), "expected real port, got {bound}");
+
+        let client_id = connect
+            .call(vec![Value::Str(format!("tcp://{bound}"))])
+            .unwrap()
+            .unwrap();
+        let server_id = accept.call(vec![listener_id]).unwrap().unwrap();
+        let Some(Value::Str(peer)) = peer_addr.call(vec![server_id.clone()]).unwrap() else {
+            panic!("expected peer addr");
+        };
+        assert!(peer.starts_with("127.0.0.1:"), "unexpected peer {peer}");
+
+        // Send non-UTF-8 raw binary bytes and receive via tcp.recv_bytes.
+        let payload = vec![0xFFu8, 0x00, 0xDE, 0xAD, 0xBE, 0xEF];
+        send.call(vec![client_id, Value::Bytes(payload.clone())])
+            .unwrap();
+        let got = recv_bytes.call(vec![server_id]).unwrap().unwrap();
+        assert_eq!(got, Value::Bytes(payload));
+
+        // DNS resolve loopback.
+        let Value::Array(ips) = resolve
+            .call(vec![Value::Str("127.0.0.1".into())])
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected array");
+        };
+        assert_eq!(ips.borrow().as_slice(), &[Value::Str("127.0.0.1".into())]);
     }
 }

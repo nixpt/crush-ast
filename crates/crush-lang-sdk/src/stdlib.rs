@@ -118,7 +118,7 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
     caps.register(Box::new(PathNormalizeCap));
     caps.register(Box::new(PathStemCap));
 
-    // Regex capabilities (gated by `stdlib` feature — types live behind it)
+    // Regex & compression capabilities (gated by `stdlib` feature)
     #[cfg(feature = "stdlib")]
     {
         caps.register(Box::new(RegexTestCap));
@@ -126,6 +126,8 @@ fn register_pure_with_rng(caps: &mut HostCaps, rng: SharedRng) {
         caps.register(Box::new(RegexFindAllCap));
         caps.register(Box::new(RegexReplaceCap));
         caps.register(Box::new(RegexSplitCap));
+        caps.register(Box::new(CompressGzipCap));
+        caps.register(Box::new(CompressGunzipCap));
     }
 
     // Families ported from exosphere `core/base/stdlib` for W10 / CRUSH-122.
@@ -1181,6 +1183,44 @@ regex_cap!(RegexSplitCap, "split", 2, |args: &[Value]| {
         regex::Regex::new(&pattern).map_err(|e| format!("regex.split: invalid pattern: {}", e))?;
     let parts: Vec<Value> = re.split(&text).map(|s| Value::Str(s.to_string())).collect();
     Ok(Some(Value::new_array(parts)))
+});
+
+#[cfg(feature = "stdlib")]
+std_cap!(CompressGzipCap, "compress.gzip", Some(1), |args: &[Value]| {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let input: Vec<u8> = match &args[0] {
+        Value::Bytes(b) => b.clone(),
+        Value::Str(s) => s.as_bytes().to_vec(),
+        other => {
+            return Err(format!(
+                "compress.gzip: expected str or bytes, got {}",
+                other.type_name()
+            ));
+        }
+    };
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&input)
+        .map_err(|e| format!("compress.gzip: {e}"))?;
+    let out = enc.finish().map_err(|e| format!("compress.gzip: {e}"))?;
+    Ok(Some(Value::Bytes(out)))
+});
+
+#[cfg(feature = "stdlib")]
+std_cap!(CompressGunzipCap, "compress.gunzip", Some(1), |args: &[Value]| {
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    let Value::Bytes(input) = &args[0] else {
+        return Err(format!(
+            "compress.gunzip: expected bytes, got {}",
+            args[0].type_name()
+        ));
+    };
+    let mut dec = GzDecoder::new(input.as_slice());
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out)
+        .map_err(|e| format!("compress.gunzip: {e}"))?;
+    Ok(Some(Value::Bytes(out)))
 });
 
 #[cfg(test)]

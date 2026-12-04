@@ -729,6 +729,29 @@ fn run_from_inner(
                         }
                     }
                 }
+                WaitState::ChanSelect { chans, deadline } => {
+                    if let Some((res_map, wake_sender)) = channels.try_select(chans) {
+                        threads[current].wait = WaitState::None;
+                        threads[current].stack.push(res_map);
+                        if let Some(stid) = wake_sender
+                            && let Some(sender) = threads.get_mut(stid)
+                        {
+                            sender.wait = WaitState::None;
+                            sender.stack.push(Value::Bool(true));
+                        }
+                    } else if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                        threads[current].wait = WaitState::None;
+                        threads[current]
+                            .stack
+                            .push(crate::channel::select_timeout_map());
+                    } else if let Some(d) = *deadline {
+                        any_pending_cap = true;
+                        earliest_wake = Some(match earliest_wake {
+                            Some(prev) => prev.min(d),
+                            None => d,
+                        });
+                    }
+                }
                 WaitState::None | WaitState::ChanRecv(_) | WaitState::ChanSend(_) => {}
             }
             let t = &threads[current];
@@ -993,6 +1016,32 @@ fn run_from_inner(
                             {
                                 sender.wait = WaitState::None;
                                 sender.stack.push(Value::Bool(true));
+                            }
+                        }
+                        "chan.select" => {
+                            let (ch_ids, timeout_ms) = channels.parse_select(&args)?;
+                            if let Some((res_map, wake_sender)) = channels.try_select(&ch_ids) {
+                                threads[current].stack.push(res_map);
+                                if let Some(stid) = wake_sender
+                                    && let Some(sender) = threads.get_mut(stid)
+                                {
+                                    sender.wait = WaitState::None;
+                                    sender.stack.push(Value::Bool(true));
+                                }
+                            } else if timeout_ms == Some(0) {
+                                threads[current]
+                                    .stack
+                                    .push(crate::channel::select_timeout_map());
+                            } else {
+                                let deadline = timeout_ms.and_then(|ms| {
+                                    std::time::Instant::now()
+                                        .checked_add(std::time::Duration::from_millis(ms))
+                                });
+                                threads[current].wait = WaitState::ChanSelect {
+                                    chans: ch_ids,
+                                    deadline,
+                                };
+                                threads[current].yielded = true;
                             }
                         }
                         "chan.close" => {

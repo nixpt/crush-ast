@@ -117,6 +117,87 @@ impl HostCap for NetHttpCap {
     ) -> Result<Option<Value>, HostCapError> {
         request(self.verb, &args, self.max_response_bytes, Some(deadline_ms))
     }
+
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> crush_vm::HostCapPoll {
+        let moved_args: Vec<crush_vm::parallel::Moved> = match args
+            .iter()
+            .map(crush_vm::parallel::move_out)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(v) => v,
+            Err(e) => {
+                return crush_vm::HostCapPoll::Ready(Err(HostCapError::Message(e.to_string())));
+            }
+        };
+        let verb = self.verb;
+        let max_bytes = self.max_response_bytes;
+        let slot: HttpResultSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let tx = std::sync::Arc::clone(&slot);
+        let handle = std::thread::Builder::new()
+            .name("crush-http".into())
+            .spawn(move || {
+                let args: Vec<Value> = moved_args
+                    .into_iter()
+                    .map(crush_vm::parallel::move_in)
+                    .collect();
+                let res = request(verb, &args, max_bytes, Some(deadline_ms)).and_then(|opt| {
+                    match opt {
+                        Some(v) => crush_vm::parallel::move_out(&v)
+                            .map(Some)
+                            .map_err(|e| HostCapError::Message(e.to_string())),
+                        None => Ok(None),
+                    }
+                });
+                *tx.lock().unwrap() = Some(res);
+            })
+            .ok();
+        let Some(handle) = handle else {
+            return crush_vm::HostCapPoll::Ready(request(
+                self.verb,
+                &args,
+                self.max_response_bytes,
+                Some(deadline_ms),
+            ));
+        };
+        crush_vm::HostCapPoll::Pending {
+            op: Box::new(PendingHttpOp {
+                slot,
+                handle: Some(handle),
+            }),
+            wake_at: Some(std::time::Instant::now() + std::time::Duration::from_millis(2)),
+        }
+    }
+}
+
+type HttpOutcome = Result<Option<crush_vm::parallel::Moved>, HostCapError>;
+type HttpResultSlot = std::sync::Arc<std::sync::Mutex<Option<HttpOutcome>>>;
+
+struct PendingHttpOp {
+    slot: HttpResultSlot,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl crush_vm::PendingCapOp for PendingHttpOp {
+    fn poll(&mut self) -> crush_vm::PendingPoll {
+        if let Some(res) = self.slot.lock().unwrap().take() {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+            let mapped = res.map(|opt| opt.map(crush_vm::parallel::move_in));
+            return crush_vm::PendingPoll::Ready(mapped);
+        }
+        if self.handle.as_ref().is_some_and(|h| h.is_finished()) {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+            return crush_vm::PendingPoll::Ready(Err(HostCapError::Message(
+                "http worker thread panicked".into(),
+            )));
+        }
+        crush_vm::PendingPoll::Pending {
+            wake_at: Some(std::time::Instant::now() + std::time::Duration::from_millis(2)),
+        }
+    }
 }
 
 /// The one HTTP implementation behind every `net.*` verb.
@@ -349,6 +430,9 @@ macro_rules! delegate_http_cap {
                 deadline_ms: u64,
             ) -> Result<Option<Value>, HostCapError> {
                 self.0.call_with_deadline(args, deadline_ms)
+            }
+            fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> crush_vm::HostCapPoll {
+                self.0.start_async(args, deadline_ms)
             }
         }
     };

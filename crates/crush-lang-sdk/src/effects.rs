@@ -28,11 +28,11 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // Always registered: parses its argument, nothing else. `cson.parse`
         // is the deprecated alias (CRUSH-149).
         "caison.parse" | "cson.parse" => &[],
-        // Always registered: the program's own arguments, and ending the program.
-        "sys.args" | "sys.exit" => &[],
+        // Always registered: the program's own arguments, pid, tty check, and ending the program.
+        "sys.args" | "sys.exit" | "sys.pid" | "io.is_tty" => &[],
         // --fs
-        "fs.read" | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.stat" | "fs.list"
-        | "fs.ls" | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
+        "fs.read" | "fs.read_bytes" | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file"
+        | "fs.stat" | "fs.list" | "fs.ls" | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
         "fs.write" | "fs.append" | "fs.mkdir" | "fs.rm" | "fs.mv" | "fs.touch" => FS_WRITE,
         "fs.cp" => &["fs/read", "fs/write"],
         "text.head" | "text.tail" | "text.wc" | "text.cut" | "text.grep" => FS_READ,
@@ -46,14 +46,14 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         "message_bus.subscribe" => &["bus/subscribe"],
         "message_bus.recv" => &["bus/recv"],
         // --task / --process
-        "task.start" | "process.exec" => &["process/spawn"],
-        "task.stop" => &["process/kill"],
-        "task.list" => &["process/read"],
+        "task.start" | "process.exec" | "process.spawn" => &["process/spawn"],
+        "task.stop" | "process.kill" => &["process/kill"],
+        "task.list" | "process.read" | "process.write" | "process.wait" => &["process/read"],
         // --akg (in-process store)
         "akg.write" => &["akg/write"],
         "akg.read" | "akg.search" => &["akg/read"],
         // --crypto
-        "crypto.sha256" => &[],
+        "crypto.sha256" | "crypto.sha512" | "crypto.hmac_sha256" | "crypto.constant_time_eq" => &[],
         "crypto.random" => &["crypto/random"],
         // --gpu: runs code on the GPU
         "gpu.launch" => &["gpu/launch"],
@@ -63,9 +63,11 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // `net/*`, so nothing that allows HTTP allows these.
         "tcp.connect" | "tcp.tls_wrap" => &["tcp/connect"],
         "tcp.listen" | "tcp.accept" => &["tcp/listen"],
-        "tcp.send" | "tcp.recv" | "tcp.close" => &["tcp/io"],
+        "tcp.send" | "tcp.recv" | "tcp.recv_bytes" | "tcp.local_addr" | "tcp.peer_addr"
+        | "tcp.close" => &["tcp/io"],
         "tcp.ping" => &[],
-        // --net
+        // --net / DNS
+        "net.resolve" => &["net/dns"],
         n if n.starts_with("net.") => &["net/http"],
         // --db
         "db.query" => &["db/read"],

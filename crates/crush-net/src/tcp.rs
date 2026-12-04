@@ -231,6 +231,10 @@ impl TcpListener {
         self.id
     }
 
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.lock().unwrap().local_addr()
+    }
+
     /// Non-blocking accept. `Ok(Some(TcpStream))` on a fresh accept, `Ok(None)`
     /// on `WouldBlock`, or `Err` on real I/O errors.
     pub fn try_accept(&self) -> io::Result<Option<TcpStream>> {

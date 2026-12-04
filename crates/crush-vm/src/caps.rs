@@ -358,6 +358,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             privileged: false,
             summary: "chan.close(ch): close a channel and wake all waiting tasks",
         });
+        reg(CapabilitySpec {
+            name: "chan.select",
+            argc: None,
+            returns: true,
+            privileged: false,
+            summary: "chan.select(chans, timeout_ms?): wait for first ready channel or timeout",
+        });
         // Share-nothing OS worker threads & cross-thread channels (Track B).
         reg(CapabilitySpec {
             name: "xchan.new",

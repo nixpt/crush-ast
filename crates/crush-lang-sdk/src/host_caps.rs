@@ -308,6 +308,8 @@ impl HostCapsBuilder {
             args: self.script_args.clone(),
         }));
         caps.register(Box::new(SysExitCap));
+        caps.register(Box::new(SysPidCap));
+        caps.register(Box::new(IoIsTtyCap));
         caps.grant_polyglot(&self.polyglot);
         if let Some(executor) = self.polyglot_executor.clone() {
             caps.set_polyglot_executor(executor);
@@ -350,9 +352,13 @@ impl HostCapsBuilder {
         }
         if self.process {
             caps.register(Box::new(ProcessExecCap));
+            crate::process_pipes::register(&mut caps);
         }
         if self.crypto {
             caps.register(Box::new(CryptoSha256Cap));
+            caps.register(Box::new(CryptoSha512Cap));
+            caps.register(Box::new(CryptoHmacSha256Cap));
+            caps.register(Box::new(CryptoConstantTimeEqCap));
             caps.register(Box::new(CryptoRandomCap));
         }
         #[cfg(feature = "gpu")]
@@ -742,6 +748,40 @@ impl HostCap for FsReadCap {
     }
 }
 
+/// `fs.read_bytes(path)`: read raw bytes from a file inside the sandbox
+/// without UTF-8 decoding (Tier 1 binary I/O).
+pub struct FsReadBytesCap {
+    fs: FsSandbox,
+}
+
+impl FsReadBytesCap {
+    pub fn new(root: &str) -> Self {
+        Self {
+            fs: FsSandbox::new(root),
+        }
+    }
+}
+
+impl HostCap for FsReadBytesCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "fs.read_bytes".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let path = self.fs.resolve(&args[0])?;
+        let data = self
+            .fs
+            .backend()
+            .read_bytes(&path)
+            .map_err(|e| format!("fs.read_bytes {}: {e}", self.fs.display(&path)))?;
+        Ok(Some(Value::Bytes(data)))
+    }
+}
+
 pub struct FsWriteCap {
     fs: FsSandbox,
 }
@@ -878,6 +918,7 @@ pub fn register_fs(caps: &mut HostCaps, root: &str) {
 
 fn register_fs_caps(caps: &mut HostCaps, fs: &FsSandbox) {
     caps.register(Box::new(FsReadCap { fs: fs.clone() }));
+    caps.register(Box::new(FsReadBytesCap { fs: fs.clone() }));
     caps.register(Box::new(FsWriteCap { fs: fs.clone() }));
     caps.register(Box::new(FsAppendCap { fs: fs.clone() }));
     caps.register(Box::new(FsExistsCap { fs: fs.clone() }));
@@ -1091,6 +1132,64 @@ impl HostCap for SysArgsCap {
         Ok(Some(Value::new_array(
             self.args.iter().cloned().map(Value::Str).collect(),
         )))
+    }
+}
+
+/// `sys.pid()`: current OS process ID.
+pub struct SysPidCap;
+impl HostCap for SysPidCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "sys.pid".to_string(),
+            argc: Some(0),
+            returns: true,
+        }
+    }
+    fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+        Ok(Some(Value::Int(i64::from(std::process::id()))))
+    }
+}
+
+/// `io.is_tty(stream?)`: whether `"stdout"` (default), `"stderr"`, or
+/// `"stdin"` is attached to an interactive terminal.
+pub struct IoIsTtyCap;
+impl HostCap for IoIsTtyCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "io.is_tty".to_string(),
+            argc: None,
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use std::io::IsTerminal;
+        let which = match args.as_slice() {
+            [] => "stdout",
+            [Value::Str(s)] => s.as_str(),
+            [other] => {
+                return Err(format!(
+                    "io.is_tty: expected stream name ('stdout'|'stderr'|'stdin'), got {}",
+                    other.type_name()
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "io.is_tty: expected 0 or 1 argument, got {}",
+                    args.len()
+                ));
+            }
+        };
+        let is_tty = match which {
+            "stdout" => std::io::stdout().is_terminal(),
+            "stderr" => std::io::stderr().is_terminal(),
+            "stdin" => std::io::stdin().is_terminal(),
+            other => {
+                return Err(format!(
+                    "io.is_tty: unknown stream '{other}' (expected 'stdout', 'stderr', or 'stdin')"
+                ));
+            }
+        };
+        Ok(Some(Value::Bool(is_tty)))
     }
 }
 
@@ -1554,6 +1653,101 @@ impl HostCap for ProcessExecCap {
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub struct CryptoSha256Cap;
+
+fn crypto_bytes(val: &Value) -> Vec<u8> {
+    match val {
+        Value::Bytes(b) => b.clone(),
+        other => crate::caps::value_as_text(other).into_bytes(),
+    }
+}
+
+/// `crypto.sha512(data) -> hex str`: SHA-512 digest of `Str` or `Bytes`.
+pub struct CryptoSha512Cap;
+impl HostCap for CryptoSha512Cap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "crypto.sha512".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use sha2::{Digest, Sha512};
+        let mut h = Sha512::new();
+        h.update(crypto_bytes(&args[0]));
+        let digest = h.finalize();
+        Ok(Some(Value::Str(
+            digest.iter().map(|b| format!("{b:02x}")).collect(),
+        )))
+    }
+}
+
+/// `crypto.hmac_sha256(key, data) -> hex str`: RFC 2104 HMAC-SHA256.
+pub struct CryptoHmacSha256Cap;
+impl HostCap for CryptoHmacSha256Cap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "crypto.hmac_sha256".to_string(),
+            argc: Some(2),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        use sha2::{Digest, Sha256};
+        const BLOCK: usize = 64;
+        let raw_key = crypto_bytes(&args[0]);
+        let msg = crypto_bytes(&args[1]);
+        let mut key_block = [0u8; BLOCK];
+        if raw_key.len() > BLOCK {
+            let hashed = Sha256::digest(&raw_key);
+            key_block[..32].copy_from_slice(&hashed);
+        } else {
+            key_block[..raw_key.len()].copy_from_slice(&raw_key);
+        }
+        let mut ipad = [0x36u8; BLOCK];
+        let mut opad = [0x5cu8; BLOCK];
+        for i in 0..BLOCK {
+            ipad[i] ^= key_block[i];
+            opad[i] ^= key_block[i];
+        }
+        let mut inner = Sha256::new();
+        inner.update(ipad);
+        inner.update(&msg);
+        let inner_hash = inner.finalize();
+
+        let mut outer = Sha256::new();
+        outer.update(opad);
+        outer.update(inner_hash);
+        let mac = outer.finalize();
+        Ok(Some(Value::Str(
+            mac.iter().map(|b| format!("{b:02x}")).collect(),
+        )))
+    }
+}
+
+/// `crypto.constant_time_eq(a, b) -> bool`: constant-time byte equality.
+pub struct CryptoConstantTimeEqCap;
+impl HostCap for CryptoConstantTimeEqCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "crypto.constant_time_eq".to_string(),
+            argc: Some(2),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let a = crypto_bytes(&args[0]);
+        let b = crypto_bytes(&args[1]);
+        if a.len() != b.len() {
+            return Ok(Some(Value::Bool(false)));
+        }
+        let mut diff = 0u8;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        Ok(Some(Value::Bool(diff == 0)))
+    }
+}
 
 impl HostCap for CryptoSha256Cap {
     fn spec(&self) -> HostCapSpec {
@@ -2030,6 +2224,117 @@ io.print(via_join.y)
         let prog = crate::compile::compile_crush_source(src).expect("compile");
         let result = crush_vm::run(&prog, &crush_vm::Quotas::default()).expect("run");
         assert_eq!(result.output, "11\n22\n11\n22\n");
+    }
+
+    #[test]
+    fn tier1_binary_fs_crypto_gzip_tty_and_process_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let caps = HostCapsBuilder::new()
+            .fs(true)
+            .fs_root(root)
+            .crypto(true)
+            .process(true)
+            .stdlib(true)
+            .build();
+
+        // 1. fs.write + fs.read_bytes with non-UTF-8 binary payload
+        let raw = vec![0xFFu8, 0x00, 0xCA, 0xFE, 0xBA, 0xBE];
+        caps.get("fs.write")
+            .unwrap()
+            .call(vec![Value::Str("bin.dat".into()), Value::Bytes(raw.clone())])
+            .unwrap();
+        let read_back = caps
+            .get("fs.read_bytes")
+            .unwrap()
+            .call(vec![Value::Str("bin.dat".into())])
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_back, Value::Bytes(raw));
+
+        // 2. crypto.hmac_sha256 (RFC 4231 test case 2: key="Jefe", data="what do ya want for nothing?")
+        let mac = caps
+            .get("crypto.hmac_sha256")
+            .unwrap()
+            .call(vec![
+                Value::Str("Jefe".into()),
+                Value::Str("what do ya want for nothing?".into()),
+            ])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            mac,
+            Value::Str("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843".into())
+        );
+
+        // 3. crypto.sha512 + crypto.constant_time_eq
+        let h512 = caps
+            .get("crypto.sha512")
+            .unwrap()
+            .call(vec![Value::Str("abc".into())])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            h512,
+            Value::Str(
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+                    .into()
+            )
+        );
+        assert_eq!(
+            caps.get("crypto.constant_time_eq")
+                .unwrap()
+                .call(vec![Value::Str("abc".into()), Value::Str("abc".into())])
+                .unwrap(),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            caps.get("crypto.constant_time_eq")
+                .unwrap()
+                .call(vec![Value::Str("abc".into()), Value::Str("abd".into())])
+                .unwrap(),
+            Some(Value::Bool(false))
+        );
+
+        // 4. compress.gzip + compress.gunzip round-trip
+        let gz = caps
+            .get("compress.gzip")
+            .unwrap()
+            .call(vec![Value::Str("hello crush gzip!".into())])
+            .unwrap()
+            .unwrap();
+        let plain = caps
+            .get("compress.gunzip")
+            .unwrap()
+            .call(vec![gz])
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain, Value::Bytes(b"hello crush gzip!".to_vec()));
+
+        // 5. sys.pid & io.is_tty
+        let Some(Value::Int(pid)) = caps.get("sys.pid").unwrap().call(vec![]).unwrap() else {
+            panic!("expected int pid");
+        };
+        assert!(pid > 0);
+        assert!(matches!(
+            caps.get("io.is_tty").unwrap().call(vec![]).unwrap(),
+            Some(Value::Bool(_))
+        ));
+
+        // 6. Interactive process.spawn -> process.write -> close stdin -> process.read -> process.wait
+        let src = r#"
+let p = process.spawn("cat", [])
+process.write(p, "hello pipe\n")
+process.write(p, null)
+let out = process.read(p)
+let st = process.wait(p)
+io.print(out)
+io.print(st.exit_code)
+"#;
+        let prog = crate::compile::compile_crush_source(src).expect("compile");
+        let res = crush_vm::run_with_caps(&prog, &crush_vm::Quotas::default(), Some(&caps))
+            .expect("run");
+        assert_eq!(res.output, "hello pipe\n\n0\n");
     }
 
     #[test]

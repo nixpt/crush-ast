@@ -812,3 +812,45 @@ fn thread_spawn_attenuates_host_caps_strictly() {
     let res = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).expect("run");
     assert_eq!(res.output, "ok-secret\n");
 }
+
+#[test]
+fn chan_select_wakes_on_ready_channel_and_timeout() {
+    let src = "\
+.func main
+    PUSH 1
+    CAP_CALL \"chan.new\" 1
+    STORE 0
+    PUSH 1
+    CAP_CALL \"chan.new\" 1
+    STORE 1
+    LOAD 0
+    LOAD 1
+    NEW_ARRAY 2
+    PUSH 15
+    CAP_CALL \"chan.select\" 2
+    GET_FIELD \"timeout\"
+    CAP_CALL \"io.print\" 1
+    LOAD 1
+    PUSH_STR \"delayed\"
+    CAP_CALL \"chan.send\" 2
+    POP
+    LOAD 0
+    LOAD 1
+    NEW_ARRAY 2
+    PUSH 100
+    CAP_CALL \"chan.select\" 2
+    DUP
+    GET_FIELD \"index\"
+    CAP_CALL \"io.print\" 1
+    GET_FIELD \"value\"
+    CAP_CALL \"io.print\" 1
+    HALT";
+    let prog = assemble(
+        src,
+        Some(&["chan.new", "chan.send", "chan.select", "io.print"]),
+        None,
+    )
+    .expect("assemble");
+    let res = run(&prog, &Quotas::default()).expect("run");
+    assert_eq!(res.output, "true\n1\ndelayed\n");
+}

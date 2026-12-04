@@ -58,6 +58,10 @@ pub trait FsBackend: Send + Sync {
     fn metadata(&self, path: &Path) -> io::Result<Metadata>;
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     fn read_to_string(&self, path: &Path) -> io::Result<String>;
+    /// Read raw bytes from `path` without UTF-8 decoding (binary I/O).
+    fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.read_to_string(path).map(String::into_bytes)
+    }
     /// Create or truncate `path` and write `data` (`open_for_write(path, true)`).
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()>;
     /// Create `path` if it is missing, append `data` if not
@@ -118,6 +122,9 @@ impl FsBackend for DiskFs {
     }
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+    fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
     }
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
         crate::host_caps::open_for_write(path, true)
@@ -419,12 +426,15 @@ impl FsBackend for MemFs {
         self.kind(path)?;
         Err(einval())
     }
-    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+    fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
         let names = names(path)?;
-        let bytes = self.with(|root, _| match lookup(root, &names)? {
+        self.with(|root, _| match lookup(root, &names)? {
             Node::File { bytes, .. } => Ok(bytes.clone()),
             Node::Dir { .. } => Err(eisdir()),
-        })?;
+        })
+    }
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        let bytes = self.read_bytes(path)?;
         String::from_utf8(bytes).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,

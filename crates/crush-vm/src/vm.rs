@@ -945,6 +945,11 @@ pub enum WaitState {
     ChanRecv(u64),
     /// Parked in `chan.send(ch, val)` waiting for space, a receiver, or close.
     ChanSend(u64),
+    /// Parked in `chan.select(chans, timeout_ms?)` waiting for any channel or deadline.
+    ChanSelect {
+        chans: Vec<u64>,
+        deadline: Option<std::time::Instant>,
+    },
 }
 
 impl WaitState {

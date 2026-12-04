@@ -51,6 +51,7 @@ pub mod gpu;
 #[cfg(feature = "graphics")]
 pub mod graphics;
 pub mod host_caps;
+pub mod process_pipes;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod repl;

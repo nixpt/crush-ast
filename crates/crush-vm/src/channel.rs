@@ -223,12 +223,95 @@ impl ChannelTable {
             fail_senders,
         })
     }
+
+    /// Parse `chan.select(chans, timeout_ms?)` arguments.
+    pub fn parse_select(
+        &self,
+        args: &[Value],
+    ) -> Result<(Vec<u64>, Option<u64>), VmError> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(VmError::CapArity {
+                cap: "chan.select".to_string(),
+                expected: 1,
+                got: args.len(),
+            });
+        }
+        let raw_chans: Vec<Value> = match &args[0] {
+            Value::Array(a) | Value::Vector(a) => a.borrow().clone(),
+            Value::Tuple(t) => t.clone(),
+            other => {
+                return Err(VmError::TypeError {
+                    expected: "array of channel ids",
+                    got: other.type_name(),
+                });
+            }
+        };
+        let mut ch_ids = Vec::with_capacity(raw_chans.len());
+        for v in &raw_chans {
+            let id = need_chan_id(v)?;
+            if !self.channels.contains_key(&id) {
+                return Err(VmError::cap_failed(
+                    "chan.select",
+                    format!("unknown channel {id}"),
+                ));
+            }
+            ch_ids.push(id);
+        }
+        let timeout_ms = match args.get(1) {
+            None | Some(Value::Null) => None,
+            Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
+            Some(other) => {
+                return Err(VmError::TypeError {
+                    expected: "non-negative int timeout_ms or null",
+                    got: other.type_name(),
+                });
+            }
+        };
+        Ok((ch_ids, timeout_ms))
+    }
+
+    /// Non-blocking poll of `chans` in order: returns `Some((result_map, wake_sender))`
+    /// for the first channel that has a value, a waiting sender, or is closed.
+    pub fn try_select(&mut self, chans: &[u64]) -> Option<(Value, Option<usize>)> {
+        for (idx, &ch_id) in chans.iter().enumerate() {
+            let Some(ch) = self.channels.get_mut(&ch_id) else {
+                continue;
+            };
+            if let Some(value) = ch.buf.pop_front() {
+                let wake_sender = ch.send_waiters.pop_front().map(|(tid, sval)| {
+                    ch.buf.push_back(sval);
+                    tid
+                });
+                return Some((select_map(idx as i64, value, false, false), wake_sender));
+            }
+            if let Some((tid, value)) = ch.send_waiters.pop_front() {
+                return Some((select_map(idx as i64, value, false, false), Some(tid)));
+            }
+            if ch.closed {
+                return Some((select_map(idx as i64, Value::Null, true, false), None));
+            }
+        }
+        None
+    }
+}
+
+pub fn select_timeout_map() -> Value {
+    select_map(-1, Value::Null, false, true)
+}
+
+fn select_map(index: i64, value: Value, closed: bool, timeout: bool) -> Value {
+    Value::new_map([
+        ("index".to_string(), Value::Int(index)),
+        ("value".to_string(), value),
+        ("closed".to_string(), Value::Bool(closed)),
+        ("timeout".to_string(), Value::Bool(timeout)),
+    ])
 }
 
 pub fn is_chan_cap(cap: &str) -> bool {
     matches!(
         cap,
-        "chan.new" | "chan.send" | "chan.recv" | "chan.try_recv" | "chan.close"
+        "chan.new" | "chan.send" | "chan.recv" | "chan.try_recv" | "chan.close" | "chan.select"
     )
 }
 
