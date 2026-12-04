@@ -559,11 +559,16 @@ fn raw_on() -> Result<(), String> {
         if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
             let err = std::io::Error::last_os_error();
             // Only reclaim `new_ptr` if `restore_on_signal` did not consume it.
+            // If the CAS fails, the signal handler already consumed `new_ptr`
+            // and restored the terminal, so `previous` (if non-null) is now
+            // orphaned and must be freed instead of restored.
             if SAVED_TERMIOS
                 .compare_exchange(new_ptr, previous, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
                 drop(Box::from_raw(new_ptr));
+            } else if !previous.is_null() {
+                drop(Box::from_raw(previous));
             }
             return Err(format!("term.raw: {err}"));
         }
