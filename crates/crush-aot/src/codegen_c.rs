@@ -370,16 +370,16 @@ static Value _obj_index(Value o, Value k) {
     _crush_arith_error("key not found in map");
     return mk_null();
 }
+static char* _str_new(size_t len);
 static void _obj_index_set(Value o, Value k, Value v) {
     if (k.tag != TAG_STRING) _crush_arith_error("type error: map keys must be strings");
     CrushObject* obj = &_objects[o.obj_idx];
     for (int i = 0; i < obj->field_count; i++)
         if (strcmp(obj->fields[i].key, k.s) == 0) { obj->fields[i].val = v; return; }
-    /* a runtime key string may live in the resettable string arena: keep a copy */
-    size_t n = strlen(k.s) + 1;
-    char* key = (char*)malloc(n);   /* ISO C has no strdup */
-    if (!key) _crush_arith_error("out of memory");
-    memcpy(key, k.s, n);
+    /* keep a GC-managed copy so swept objects never leak map keys */
+    size_t len = strlen(k.s);
+    char* key = _str_new(len);
+    memcpy(key, k.s, len);
     _obj_set(obj, key, v);
 }
 
@@ -664,7 +664,10 @@ static void _gc_collect(void) {
             CrushObject* o = &_objects[v.obj_idx];
             if (o->mark) continue;
             o->mark = true;
-            for (int i = 0; i < o->field_count; i++) _gc_push(o->fields[i].val);
+            for (int i = 0; i < o->field_count; i++) {
+                _gc_mark_string(o->fields[i].key);
+                _gc_push(o->fields[i].val);
+            }
         }
     }
 
@@ -676,6 +679,7 @@ static void _gc_collect(void) {
     _str_block_count = kept;
 
     _array_free = (int*)realloc(_array_free, (_array_count ? _array_count : 1) * sizeof(int));
+    if (!_array_free) { fprintf(stderr, "crush(aotc): out of memory\n"); exit(1); }
     _array_free_count = 0;
     for (int i = 0; i < _array_count; i++) {
         CrushArray* a = &_arrays[i];
@@ -693,10 +697,11 @@ static void _gc_collect(void) {
         else _array_free[_array_free_count++] = i;
     }
     _object_free = (int*)realloc(_object_free, (_object_count ? _object_count : 1) * sizeof(int));
+    if (!_object_free) { fprintf(stderr, "crush(aotc): out of memory\n"); exit(1); }
     _object_free_count = 0;
     for (int i = 0; i < _object_count; i++) {
         CrushObject* o = &_objects[i];
-        if (o->alive && !o->mark) o->alive = false;
+        if (o->alive && !o->mark) { o->alive = false; o->field_count = 0; }
         if (o->alive) live += sizeof(CrushObject);
         else _object_free[_object_free_count++] = i;
     }

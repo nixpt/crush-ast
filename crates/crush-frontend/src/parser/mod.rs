@@ -22,11 +22,25 @@ fn slice_colon(t: &Token) -> bool {
     matches!(t, Token::Colon(_) | Token::DoubleColon(_))
 }
 
+/// Default maximum recursive nesting depth for blocks and expressions.
+///
+/// Set to 2048 so legitimate deep generated code and `jit_source_stack` tests
+/// (~1024 nested expressions) parse cleanly while adversarial nesting still
+/// stops with a parse error instead of unbounded recursion. In release builds
+/// (~1–2 KiB/frame) 2048 levels fit within the default 8 MiB main-thread stack;
+/// in unoptimized debug builds (~16–24 KiB/frame) reaching the full 2048 limit
+/// requires a larger thread stack (e.g. 64 MiB) or a lower [`Parser::with_max_depth`].
+pub const DEFAULT_MAX_PARSE_DEPTH: usize = 2048;
+
 /// Parser for Crush language with error recovery
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     errors: Vec<ParseError>,
+    /// Current recursive nesting depth (expressions + blocks).
+    depth: usize,
+    /// Maximum allowed recursive nesting depth.
+    max_depth: usize,
     /// Declared structs (name → field names), pre-scanned so `Name { ... }` is
     /// a struct literal only for a declared struct — never for `if x { ... }`.
     structs: HashMap<String, Vec<String>>,
@@ -51,10 +65,32 @@ impl Parser {
             tokens,
             pos: 0,
             errors: Vec::new(),
+            depth: 0,
+            max_depth: DEFAULT_MAX_PARSE_DEPTH,
             structs: known_structs,
             module_mode: false,
             toplevel: Vec::new(),
         }
+    }
+
+    /// Override the maximum recursive nesting depth for this parser instance.
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    fn enter_depth(&mut self) -> Result<(), ()> {
+        if self.depth >= self.max_depth {
+            let (line, col) = self.get_location(self.peek());
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: format!("maximum nesting depth ({}) exceeded", self.max_depth),
+            });
+            return Err(());
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     /// `struct Name { a: T, b: U }` anywhere in the token stream → `Name → [a, b]`.
@@ -1119,6 +1155,7 @@ impl Parser {
 
     /// Parse a block of statements with error recovery
     fn parse_block(&mut self) -> Result<Vec<Statement>, ()> {
+        self.enter_depth()?;
         let mut statements = Vec::new();
 
         while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
@@ -1139,6 +1176,7 @@ impl Parser {
             self.skip_newlines();
         }
 
+        self.depth -= 1;
         Ok(statements)
     }
 
@@ -1944,7 +1982,10 @@ impl Parser {
 
     /// Parse expression (Pratt parser)
     fn parse_expression(&mut self) -> Result<Expression, ()> {
-        self.parse_expression_with_precedence(0)
+        self.enter_depth()?;
+        let res = self.parse_expression_with_precedence(0);
+        self.depth -= 1;
+        res
     }
 
     /// Parse expression with given minimum precedence
@@ -4646,5 +4687,33 @@ fn heavy() {
         assert!(Parser::parse("print(1 >= 2)").is_ok());
         assert!(Parser::parse("print(1 << 2)").is_ok());
         assert!(Parser::parse("print(1 >> 2)").is_ok());
+    }
+
+    #[test]
+    fn test_deeply_nested_expressions_return_parse_error_instead_of_stack_overflow() {
+        let handle = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                // Near the limit (and well above JIT_STACK_SIZE = 1024): still parses cleanly.
+                let near = 1200;
+                let ok_source = format!("let x = {}1{}", "(".repeat(near), ")".repeat(near));
+                assert!(
+                    Parser::parse(&ok_source).is_ok(),
+                    "nesting of {near} levels must parse cleanly"
+                );
+
+                // Past DEFAULT_MAX_PARSE_DEPTH: returns a clean parse error.
+                let over = DEFAULT_MAX_PARSE_DEPTH + 16;
+                let err_source = format!("let x = {}1{}", "(".repeat(over), ")".repeat(over));
+                let errs =
+                    Parser::parse(&err_source).expect_err("deeply nested expression must fail");
+                assert!(
+                    errs.iter()
+                        .any(|e| format!("{e:?}").contains("maximum nesting depth")),
+                    "expected depth error, got: {errs:?}"
+                );
+            })
+            .expect("spawn parser depth test thread");
+        handle.join().expect("parser depth test thread panicked");
     }
 }
