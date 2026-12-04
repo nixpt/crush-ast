@@ -53,6 +53,13 @@ pub enum Moved {
     Cell(usize, Box<Moved>),
     /// A cell already moved (by id).
     CellRef(usize),
+    /// A COSM `Kind` handle (by kind name; rebuilt against the target VM's `KindTable`).
+    Kind(String),
+    /// A COSM `Record` (struct/class instance): kind name + fields in print order.
+    Record {
+        kind: String,
+        fields: Vec<(String, Moved)>,
+    },
 }
 
 /// Deep nesting beyond this (a cyclic array, say) is refused, not a crash.
@@ -123,10 +130,21 @@ impl Mover {
                 self.cells.insert(key, id);
                 Moved::Cell(id, Box::new(self.out_at(&c.borrow(), d)?))
             }
-            // COSM K1.4: a worker would need the Kinds rebuilt on its thread.
-            Value::Handle(_) | Value::Foreign(_) | Value::Record(_) | Value::Kind(_) => {
+            Value::Kind(k) => Moved::Kind(k.name().to_string()),
+            Value::Record(r) => {
+                let fields = r
+                    .fields()
+                    .into_iter()
+                    .map(|(k, v)| Ok((k, self.out_at(&v, d)?)))
+                    .collect::<Result<Vec<_>, VmError>>()?;
+                Moved::Record {
+                    kind: r.kind.name().to_string(),
+                    fields,
+                }
+            }
+            Value::Handle(_) | Value::Foreign(_) => {
                 return Err(VmError::Parallel(format!(
-                    "a {} can't be moved into a parallel_map worker",
+                    "a {} can't be moved across threads",
                     v.type_name()
                 )));
             }
@@ -142,30 +160,51 @@ pub struct Unmover {
 
 impl Unmover {
     pub fn into_value(&mut self, m: Moved) -> Value {
-        let shared = |u: &mut Self, xs: Vec<Moved>| {
-            std::rc::Rc::new(std::cell::RefCell::new(
-                xs.into_iter().map(|x| u.into_value(x)).collect(),
-            ))
+        self.into_value_with_kinds(m, None)
+            .expect("into_value without KindTable cannot fail on non-COSM values")
+    }
+
+    pub fn into_value_with_kinds(
+        &mut self,
+        m: Moved,
+        kinds: Option<&crate::cosm_rt::KindTable>,
+    ) -> Result<Value, VmError> {
+        let shared = |u: &mut Self, xs: Vec<Moved>| -> Result<_, VmError> {
+            let mut out = Vec::with_capacity(xs.len());
+            for x in xs {
+                out.push(u.into_value_with_kinds(x, kinds)?);
+            }
+            Ok(std::rc::Rc::new(std::cell::RefCell::new(out)))
         };
-        match m {
+        Ok(match m {
             Moved::Null => Value::Null,
             Moved::Bool(b) => Value::Bool(b),
             Moved::Int(i) => Value::Int(i),
             Moved::Float(f) => Value::Float(f),
             Moved::Str(s) => Value::Str(s),
-            Moved::Array(xs) => Value::Array(shared(self, xs)),
-            Moved::Tuple(xs) => Value::Tuple(xs.into_iter().map(|x| self.into_value(x)).collect()),
-            Moved::List(xs) => Value::List(std::rc::Rc::new(std::cell::RefCell::new(
-                xs.into_iter().map(|x| self.into_value(x)).collect(),
-            ))),
-            Moved::Vector(xs) => Value::Vector(shared(self, xs)),
-            Moved::Set(xs) => Value::Set(shared(self, xs)),
+            Moved::Array(xs) => Value::Array(shared(self, xs)?),
+            Moved::Tuple(xs) => {
+                let mut out = Vec::with_capacity(xs.len());
+                for x in xs {
+                    out.push(self.into_value_with_kinds(x, kinds)?);
+                }
+                Value::Tuple(out)
+            }
+            Moved::List(xs) => {
+                let mut out = std::collections::LinkedList::new();
+                for x in xs {
+                    out.push_back(self.into_value_with_kinds(x, kinds)?);
+                }
+                Value::List(std::rc::Rc::new(std::cell::RefCell::new(out)))
+            }
+            Moved::Vector(xs) => Value::Vector(shared(self, xs)?),
+            Moved::Set(xs) => Value::Set(shared(self, xs)?),
             Moved::Map(entries) => {
-                let entries: Vec<(String, Value)> = entries
-                    .into_iter()
-                    .map(|(k, v)| (k, self.into_value(v)))
-                    .collect();
-                Value::new_map(entries)
+                let mut out = Vec::with_capacity(entries.len());
+                for (k, v) in entries {
+                    out.push((k, self.into_value_with_kinds(v, kinds)?));
+                }
+                Value::new_map(out)
             }
             Moved::Error(e) => Value::Error(e),
             Moved::Bytes(b) => Value::Bytes(b),
@@ -173,17 +212,23 @@ impl Unmover {
                 name,
                 arity,
                 captured,
-            } => Value::Func(std::rc::Rc::new(FuncValue {
-                name,
-                arity,
-                captured: captured.into_iter().map(|x| self.into_value(x)).collect(),
-            })),
+            } => {
+                let mut caps = Vec::with_capacity(captured.len());
+                for x in captured {
+                    caps.push(self.into_value_with_kinds(x, kinds)?);
+                }
+                Value::Func(std::rc::Rc::new(FuncValue {
+                    name,
+                    arity,
+                    captured: caps,
+                }))
+            }
             Moved::Cell(id, value) => {
                 // Registered before its value is rebuilt, so a reference back to
                 // it (a closure capturing its own variable) finds it.
                 let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Null));
                 self.cells.insert(id, cell.clone());
-                *cell.borrow_mut() = self.into_value(*value);
+                *cell.borrow_mut() = self.into_value_with_kinds(*value, kinds)?;
                 Value::Cell(cell)
             }
             Moved::CellRef(id) => Value::Cell(
@@ -192,7 +237,31 @@ impl Unmover {
                     .cloned()
                     .unwrap_or_else(|| std::rc::Rc::new(std::cell::RefCell::new(Value::Null))),
             ),
-        }
+            Moved::Kind(name) => {
+                let Some(table) = kinds else {
+                    return Err(VmError::Parallel(format!(
+                        "kind `{name}` cannot be rebuilt without a KindTable"
+                    )));
+                };
+                Value::Kind(table.get(&name)?.clone())
+            }
+            Moved::Record { kind, fields } => {
+                let Some(table) = kinds else {
+                    let mut out = Vec::with_capacity(fields.len());
+                    for (k, v) in fields {
+                        out.push((k, self.into_value_with_kinds(v, None)?));
+                    }
+                    return Ok(Value::new_map(out));
+                };
+                let k = table.get(&kind)?;
+                let rec = crate::cosm_rt::RecordValue::new(k);
+                for (name, val) in fields {
+                    let v = self.into_value_with_kinds(val, kinds)?;
+                    rec.set_field(&name, v)?;
+                }
+                Value::Record(std::rc::Rc::new(rec))
+            }
+        })
     }
 }
 
@@ -204,6 +273,14 @@ pub fn move_out(v: &Value) -> Result<Moved, VmError> {
 /// One-off rebuild.
 pub fn move_in(m: Moved) -> Value {
     Unmover::default().into_value(m)
+}
+
+/// One-off rebuild with COSM [`KindTable`] support (preserves `Record` & `Kind`).
+pub fn move_in_with_kinds(
+    m: Moved,
+    kinds: &crate::cosm_rt::KindTable,
+) -> Result<Value, VmError> {
+    Unmover::default().into_value_with_kinds(m, Some(kinds))
 }
 
 /// The work of one `parallel_map` call. The function's captured values are
@@ -378,6 +455,18 @@ fn same(
             }
         },
         (Value::Cell(c), Moved::CellRef(id)) => cells.get(&std::rc::Rc::as_ptr(c)) == Some(id),
+        (Value::Kind(a), Moved::Kind(b)) => a.name() == b,
+        (Value::Record(a), Moved::Record { kind, fields }) => {
+            if a.kind.name() != kind {
+                return false;
+            }
+            let cur = a.fields();
+            cur.len() == fields.len()
+                && cur
+                    .iter()
+                    .zip(fields)
+                    .all(|((ka, va), (kb, vb))| ka == kb && same(va, vb, cells, d))
+        }
         _ => false,
     }
 }

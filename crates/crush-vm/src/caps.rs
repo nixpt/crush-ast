@@ -358,6 +358,56 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             privileged: false,
             summary: "chan.close(ch): close a channel and wake all waiting tasks",
         });
+        // Share-nothing OS worker threads & cross-thread channels (Track B).
+        reg(CapabilitySpec {
+            name: "xchan.new",
+            argc: None,
+            returns: true,
+            privileged: false,
+            summary: "xchan.new(cap?): create a bounded cross-thread channel (default cap 16)",
+        });
+        reg(CapabilitySpec {
+            name: "xchan.send",
+            argc: Some(2),
+            returns: true,
+            privileged: false,
+            summary: "xchan.send(ch, val): send a deep-copied value across OS threads",
+        });
+        reg(CapabilitySpec {
+            name: "xchan.recv",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "xchan.recv(ch): receive from a cross-thread channel (null when closed)",
+        });
+        reg(CapabilitySpec {
+            name: "xchan.try_recv",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "xchan.try_recv(ch): non-blocking cross-thread receive -> { ok, value, closed }",
+        });
+        reg(CapabilitySpec {
+            name: "xchan.close",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "xchan.close(ch): close a cross-thread channel",
+        });
+        reg(CapabilitySpec {
+            name: "thread.spawn",
+            argc: None,
+            returns: true,
+            privileged: false,
+            summary: "thread.spawn(fn, args?, opts?): spawn a share-nothing OS worker thread",
+        });
+        reg(CapabilitySpec {
+            name: "thread.join",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "thread.join(handle): wait for an OS worker thread and return its result",
+        });
         m
     })
 }

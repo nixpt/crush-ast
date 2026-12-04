@@ -455,6 +455,10 @@ pub(crate) enum StepAction {
     /// Cooperative green-thread channel call (`chan.*`), handled in `run_from`
     /// where the scheduler owns both `threads` and `channels`.
     ChanCall(String, Vec<Value>),
+    /// Cross-thread share-nothing channel call (`xchan.*`, Track B).
+    XChanCall(String, Vec<Value>),
+    /// OS worker thread call (`thread.spawn` / `thread.join`, Track B).
+    ThreadCall(String, Vec<Value>),
     /// Non-blocking host capability returned `HostCapPoll::Pending`: park this
     /// green thread until the operation completes.
     ParkCap {
@@ -530,6 +534,27 @@ pub fn run_scheduled_with_transcript(
     (result, transcript.digest())
 }
 
+/// Entry point for a spawned OS worker thread (`thread.spawn`, Track B),
+/// sharing the parent's [`crate::xchan::XChanRegistry`].
+pub(crate) fn run_worker(
+    program: &crate::bytecode::Program,
+    quotas: &Quotas,
+    host_caps: Option<&HostCaps>,
+    xchans: &std::sync::Arc<crate::xchan::XChanRegistry>,
+    function: &str,
+    stack: Vec<Value>,
+) -> Result<VmResult, VmError> {
+    run_from_inner(
+        program,
+        quotas,
+        host_caps,
+        None,
+        None,
+        Some((function, stack)),
+        Some(std::sync::Arc::clone(xchans)),
+    )
+}
+
 /// The scheduler loop. `start`: run that function with that stack (bottom →
 /// top) as the main thread instead of the program's entry — a parallel_map
 /// worker (#175).
@@ -537,13 +562,26 @@ fn run_from(
     program: &crate::bytecode::Program,
     quotas: &Quotas,
     host_caps: Option<&HostCaps>,
+    sink: Option<&mut dyn FnMut(&str)>,
+    err_sink: Option<&mut dyn FnMut(&str)>,
+    start: Option<(&str, Vec<Value>)>,
+) -> Result<VmResult, VmError> {
+    run_from_inner(program, quotas, host_caps, sink, err_sink, start, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_from_inner(
+    program: &crate::bytecode::Program,
+    quotas: &Quotas,
+    host_caps: Option<&HostCaps>,
     mut sink: Option<&mut dyn FnMut(&str)>,
     mut err_sink: Option<&mut dyn FnMut(&str)>,
     start: Option<(&str, Vec<Value>)>,
+    shared_xchans: Option<std::sync::Arc<crate::xchan::XChanRegistry>>,
 ) -> Result<VmResult, VmError> {
     // COSM K1.4: the program's Kinds, built (or refused, see `cosm_gate`)
     // before anything runs.
-    let kinds = crate::cosm_rt::KindTable::load(program)?;
+    let kinds = std::rc::Rc::new(crate::cosm_rt::KindTable::load(program)?);
     // CRUSH-186: one wall-clock deadline for the whole run.
     let wall_deadline = crate::wall::deadline_in(quotas.max_wall_time_ms);
     let _wall_guard = wall_deadline.map(|d| crate::wall::enter(d, quotas.max_wall_time_ms));
@@ -617,6 +655,9 @@ fn run_from(
     let mut shared_err_parts: Vec<String> = Vec::new();
     // Per-VM cooperative green-thread channels (Track A).
     let mut channels = crate::channel::ChannelTable::new();
+    // Shared cross-thread channel registry & per-VM OS worker table (Track B).
+    let xchans = shared_xchans.unwrap_or_else(|| std::sync::Arc::new(crate::xchan::XChanRegistry::new()));
+    let mut workers = crate::worker::WorkerTable::new();
 
     loop {
         // --- round-robin: find a runnable thread ---
@@ -984,6 +1025,122 @@ fn run_from(
                     Ok(())
                 })();
                 if let Err(err) = chan_res {
+                    let t = &mut threads[current];
+                    let handler_ip = crate::vm::raise_fault_to_handler(
+                        err,
+                        &mut t.try_stack,
+                        &mut t.call_stack,
+                        &mut t.stack,
+                        &mut t.captures,
+                    )?;
+                    t.ip = handler_ip;
+                }
+            }
+            StepAction::XChanCall(cap, args) => {
+                threads[current].ip = next_ip;
+                #[cfg(feature = "transcript")]
+                let recorded_args = args.clone();
+                let xchan_res: Result<(), VmError> = (|| {
+                    match cap.as_str() {
+                        "xchan.new" => {
+                            let id = xchans.create(&args)?;
+                            threads[current].stack.push(id);
+                        }
+                        "xchan.send" => match xchans.start_send(&args)? {
+                            crate::xchan::XChanOutcome::Ready(v) => {
+                                threads[current].stack.push(v);
+                            }
+                            crate::xchan::XChanOutcome::Pending { op, wake_at } => {
+                                threads[current].wait = WaitState::Cap {
+                                    cap_name: cap.clone(),
+                                    #[cfg(feature = "transcript")]
+                                    recorded_args,
+                                    op,
+                                    wake_at,
+                                };
+                                threads[current].yielded = true;
+                            }
+                        },
+                        "xchan.recv" => match xchans.start_recv(&args, &kinds)? {
+                            crate::xchan::XChanOutcome::Ready(v) => {
+                                threads[current].stack.push(v);
+                            }
+                            crate::xchan::XChanOutcome::Pending { op, wake_at } => {
+                                threads[current].wait = WaitState::Cap {
+                                    cap_name: cap.clone(),
+                                    #[cfg(feature = "transcript")]
+                                    recorded_args,
+                                    op,
+                                    wake_at,
+                                };
+                                threads[current].yielded = true;
+                            }
+                        },
+                        "xchan.try_recv" => {
+                            let map = xchans.try_recv(&args, &kinds)?;
+                            threads[current].stack.push(map);
+                        }
+                        "xchan.close" => {
+                            let v = xchans.close(&args)?;
+                            threads[current].stack.push(v);
+                        }
+                        _ => return Err(VmError::UnknownCap(cap)),
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = xchan_res {
+                    let t = &mut threads[current];
+                    let handler_ip = crate::vm::raise_fault_to_handler(
+                        err,
+                        &mut t.try_stack,
+                        &mut t.call_stack,
+                        &mut t.stack,
+                        &mut t.captures,
+                    )?;
+                    t.ip = handler_ip;
+                }
+            }
+            StepAction::ThreadCall(cap, args) => {
+                threads[current].ip = next_ip;
+                #[cfg(feature = "transcript")]
+                let recorded_args = args.clone();
+                let thread_res: Result<(), VmError> = (|| {
+                    match cap.as_str() {
+                        "thread.spawn" => {
+                            let id = workers.spawn(&args, program, quotas, host_caps, &xchans)?;
+                            threads[current].stack.push(id);
+                        }
+                        "thread.join" => match workers.start_join(&args, &kinds)? {
+                            crate::worker::JoinOutcome::Ready { output, value } => {
+                                if !output.is_empty() {
+                                    shared_out_len += output.len();
+                                    if shared_out_len > quotas.max_output {
+                                        return Err(VmError::OutputQuota(quotas.max_output));
+                                    }
+                                    crate::block_capture::emit(
+                                        &mut threads[current].captures,
+                                        &mut shared_out_parts,
+                                        output,
+                                    );
+                                }
+                                threads[current].stack.push(value);
+                            }
+                            crate::worker::JoinOutcome::Pending { op, wake_at } => {
+                                threads[current].wait = WaitState::Cap {
+                                    cap_name: cap.clone(),
+                                    #[cfg(feature = "transcript")]
+                                    recorded_args,
+                                    op,
+                                    wake_at,
+                                };
+                                threads[current].yielded = true;
+                            }
+                        },
+                        _ => return Err(VmError::UnknownCap(cap)),
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = thread_res {
                     let t = &mut threads[current];
                     let handler_ip = crate::vm::raise_fault_to_handler(
                         err,
@@ -1822,6 +1979,12 @@ fn execute_one(
             } else if crate::channel::is_chan_cap(&cap) {
                 check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)?;
                 return Ok(StepAction::ChanCall(cap, args));
+            } else if crate::xchan::is_xchan_cap(&cap) {
+                check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)?;
+                return Ok(StepAction::XChanCall(cap, args));
+            } else if crate::worker::is_thread_cap(&cap) {
+                check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)?;
+                return Ok(StepAction::ThreadCall(cap, args));
             } else if !capabilities().contains_key(cap.as_str())
                 && let Some(handler) = host_caps.and_then(|h| h.get(&cap))
             {

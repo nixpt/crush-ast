@@ -52,6 +52,8 @@ pub mod seq;
 pub mod str_len;
 pub mod value;
 pub mod wall;
+pub mod worker;
+pub mod xchan;
 // CRUSH-165: hash-chained execution transcript (scheduler VM + PortableVm).
 #[cfg(feature = "transcript")]
 pub mod transcript;

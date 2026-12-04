@@ -1970,6 +1970,68 @@ io.print(await b)
         );
     }
 
+    // Track B + C end-to-end from Crush source: two OS workers sleep in
+    // parallel with attenuated `time.sleep`, exchange values via `xchan.*`,
+    // and `thread.join` parks only the calling green thread.
+    #[test]
+    fn os_workers_and_xchan_run_in_parallel_from_crush_source() {
+        let src = r#"
+fn worker(ch, tag) {
+    time.sleep(70)
+    xchan.send(ch, tag)
+    return tag
+}
+let ch = xchan.new(4)
+let w1 = thread.spawn(worker, [ch, "w1"], { caps: ["time.sleep"] })
+let w2 = thread.spawn(worker, [ch, "w2"], { caps: ["time.sleep"] })
+let r1 = thread.join(w1)
+let r2 = thread.join(w2)
+let m1 = xchan.recv(ch)
+let m2 = xchan.recv(ch)
+io.print(r1)
+io.print(r2)
+"#;
+        let prog = crate::compile::compile_crush_source(src).expect("compile");
+        let caps = HostCapsBuilder::new().time(true).build();
+        let quotas = crush_vm::Quotas {
+            max_wall_time_ms: 5_000,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let result = crush_vm::run_with_caps(&prog, &quotas, Some(&caps)).expect("run");
+        let elapsed = start.elapsed();
+        assert_eq!(result.output, "w1\nw2\n");
+        assert!(
+            elapsed < std::time::Duration::from_millis(130),
+            "two 70ms OS workers should run in parallel (<130ms), took {elapsed:?}"
+        );
+    }
+
+    // Track B: COSM structs (`Record`) round-trip across OS threads via
+    // `thread.spawn`, `xchan.send`/`xchan.recv`, and `thread.join`.
+    #[test]
+    fn cosm_struct_crosses_os_worker_and_xchan() {
+        let src = r#"
+struct Point { x: int, y: int }
+fn shift(ch, p) {
+    let moved = Point { x: p.x + 1, y: p.y + 2 }
+    xchan.send(ch, moved)
+    return moved
+}
+let ch = xchan.new(2)
+let w = thread.spawn(shift, [ch, Point { x: 10, y: 20 }])
+let via_chan = xchan.recv(ch)
+let via_join = thread.join(w)
+io.print(via_chan.x)
+io.print(via_chan.y)
+io.print(via_join.x)
+io.print(via_join.y)
+"#;
+        let prog = crate::compile::compile_crush_source(src).expect("compile");
+        let result = crush_vm::run(&prog, &crush_vm::Quotas::default()).expect("run");
+        assert_eq!(result.output, "11\n22\n11\n22\n");
+    }
+
     #[test]
     fn time_elapsed_counts_from_now_ms() {
         let now = TimeNowMsCap.call(vec![]).unwrap().unwrap();

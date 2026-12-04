@@ -238,6 +238,19 @@ impl HostCaps {
         self.handlers.get(name).map(|b| b.as_ref())
     }
 
+    /// Return a new `HostCaps` containing only the capabilities named in
+    /// `allowed` that are already granted in `self` (strict attenuation —
+    /// cannot escalate privilege).
+    pub fn attenuate(&self, allowed: &[String]) -> Self {
+        let mut out = HostCaps::new();
+        for name in allowed {
+            if let Some(h) = self.handlers.get(name) {
+                out.handlers.insert(name.clone(), Arc::clone(h));
+            }
+        }
+        out
+    }
+
     /// Return the names of all registered capabilities.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.handlers.keys().map(|s| s.as_str())

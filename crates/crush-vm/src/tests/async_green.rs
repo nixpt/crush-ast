@@ -632,3 +632,183 @@ fn nonblocking_host_cap_overlaps_two_green_threads() {
         "two 70ms non-blocking sleeps should overlap (<130ms), took {elapsed:?}"
     );
 }
+
+// ── Track B & C: OS worker threads, attenuated HostCaps, and xchan.* ─────────
+
+#[test]
+fn thread_spawn_and_join_runs_on_os_threads_with_captures_and_args() {
+    let src = "\
+.func main
+    PUSH 10
+    MAKE_CLOSURE add_captured 1 1
+    STORE 0
+    LOAD 0
+    PUSH 5
+    NEW_ARRAY 1
+    CAP_CALL \"thread.spawn\" 2
+    STORE 1
+    LOAD 0
+    PUSH 32
+    NEW_ARRAY 1
+    CAP_CALL \"thread.spawn\" 2
+    STORE 2
+    LOAD 1
+    CAP_CALL \"thread.join\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 2
+    CAP_CALL \"thread.join\" 1
+    CAP_CALL \"io.print\" 1
+    HALT
+.func add_captured
+    STORE 0
+    STORE 1
+    LOAD 0
+    LOAD 1
+    ADD
+    RET";
+    let prog = assemble(
+        src,
+        Some(&["thread.spawn", "thread.join", "io.print"]),
+        None,
+    )
+    .expect("assemble");
+    let res = run(&prog, &Quotas::default()).expect("run");
+    assert_eq!(res.output, "15\n42\n");
+}
+
+#[test]
+fn xchan_bounded_backpressure_across_os_worker_and_main() {
+    let src = "\
+.func main
+    PUSH 2
+    CAP_CALL \"xchan.new\" 1
+    STORE 0
+    MAKE_CLOSURE producer 1 0
+    LOAD 0
+    NEW_ARRAY 1
+    CAP_CALL \"thread.spawn\" 2
+    STORE 1
+    LOAD 0
+    CAP_CALL \"xchan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"xchan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"xchan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"xchan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"xchan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 1
+    CAP_CALL \"thread.join\" 1
+    POP
+    HALT
+.func producer
+    STORE 0
+    LOAD 0
+    PUSH 1
+    CAP_CALL \"xchan.send\" 2
+    POP
+    LOAD 0
+    PUSH 2
+    CAP_CALL \"xchan.send\" 2
+    POP
+    LOAD 0
+    PUSH 3
+    CAP_CALL \"xchan.send\" 2
+    POP
+    LOAD 0
+    PUSH 4
+    CAP_CALL \"xchan.send\" 2
+    POP
+    LOAD 0
+    CAP_CALL \"xchan.close\" 1
+    POP
+    RET";
+    let prog = assemble(
+        src,
+        Some(&[
+            "xchan.new",
+            "xchan.send",
+            "xchan.recv",
+            "xchan.close",
+            "thread.spawn",
+            "thread.join",
+            "io.print",
+        ]),
+        None,
+    )
+    .expect("assemble");
+    let res = run(&prog, &Quotas::default()).expect("run");
+    assert_eq!(res.output, "1\n2\n3\n4\nnull\n");
+}
+
+#[test]
+fn thread_spawn_attenuates_host_caps_strictly() {
+    struct SecretCap;
+    impl crate::HostCap for SecretCap {
+        fn spec(&self) -> crate::HostCapSpec {
+            crate::HostCapSpec {
+                name: "test.secret".into(),
+                argc: Some(0),
+                returns: true,
+            }
+        }
+        fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+            Ok(Some(Value::Str("ok-secret".into())))
+        }
+    }
+
+    // Without opts.caps: worker cannot access host cap `test.secret`.
+    let denied_src = "\
+.func main
+    MAKE_CLOSURE worker 0 0
+    CAP_CALL \"thread.spawn\" 1
+    CAP_CALL \"thread.join\" 1
+    HALT
+.func worker
+    CAP_CALL \"test.secret\" 0
+    RET";
+    let prog = assemble(
+        denied_src,
+        Some(&["thread.spawn", "thread.join", "test.secret"]),
+        None,
+    )
+    .expect("assemble");
+    let mut caps = crate::HostCaps::new();
+    caps.register(Box::new(SecretCap));
+    let err = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown capability: test.secret"),
+        "expected denied/unknown host cap in unprivileged worker, got: {err}"
+    );
+
+    // With opts.caps: ["test.secret"]: worker receives only that attenuated cap.
+    let allowed_src = "\
+.func main
+    MAKE_CLOSURE worker 0 0
+    NEW_ARRAY 0
+    NEW_OBJ
+    PUSH_STR \"test.secret\"
+    NEW_ARRAY 1
+    SET_FIELD \"caps\"
+    CAP_CALL \"thread.spawn\" 3
+    CAP_CALL \"thread.join\" 1
+    CAP_CALL \"io.print\" 1
+    HALT
+.func worker
+    CAP_CALL \"test.secret\" 0
+    RET";
+    let prog = assemble(
+        allowed_src,
+        Some(&["thread.spawn", "thread.join", "test.secret", "io.print"]),
+        None,
+    )
+    .expect("assemble");
+    let res = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).expect("run");
+    assert_eq!(res.output, "ok-secret\n");
+}
