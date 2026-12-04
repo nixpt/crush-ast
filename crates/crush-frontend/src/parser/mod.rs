@@ -2504,11 +2504,20 @@ impl Parser {
     fn parse_array_literal(&mut self) -> Result<Expression, ()> {
         self.expect(Token::LBracket(SourceLocation { line: 0, col: 0 }))?;
 
+        // Array literals may span lines (CRUSH-345): newlines are skipped
+        // where an element is expected and before the `,`/`]` decision after
+        // an element, mirroring the map literal. A trailing comma before `]`
+        // is accepted, as before.
         let mut elements = Vec::new();
-        while !matches!(self.peek(), Token::RBracket(_)) && !matches!(self.peek(), Token::EOF(_)) {
+        loop {
+            self.skip_newlines();
+            if matches!(self.peek(), Token::RBracket(_)) || matches!(self.peek(), Token::EOF(_)) {
+                break;
+            }
             let elem = self.parse_expression()?;
             elements.push(elem);
 
+            self.skip_newlines();
             if matches!(self.peek(), Token::Comma(_)) {
                 self.advance();
             } else {
@@ -2525,11 +2534,20 @@ impl Parser {
     }
 
     /// Parse object literal: {name: "value", age: 30}
+    ///
+    /// Map literals may span lines (CRUSH-345): newlines are skipped where a
+    /// property name is expected and before the `,`/`}` decision after a
+    /// value, mirroring how arrays and call arguments cross line breaks. A
+    /// trailing comma before `}` is accepted, as in arrays.
     fn parse_object_literal(&mut self) -> Result<Expression, ()> {
         self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
 
         let mut properties = Vec::new();
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
+        loop {
+            self.skip_newlines();
+            if matches!(self.peek(), Token::RBrace(_)) || matches!(self.peek(), Token::EOF(_)) {
+                break;
+            }
             let key = match self.peek() {
                 Token::Ident(n, _) => {
                     let name = n.clone();
@@ -2558,6 +2576,7 @@ impl Parser {
             let value = self.parse_expression()?;
             properties.push((key, value));
 
+            self.skip_newlines();
             if matches!(self.peek(), Token::Comma(_)) {
                 self.advance();
             } else {
