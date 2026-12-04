@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-8 |
 | **Priority** | P1 |
-| **Status** | In Progress; dynamic casts, bounded unsigned, narrow+i32/u32 overflow wrap — silent policies removed |
+| **Status** | In Progress; dynamic casts, bounded unsigned, narrow+i32/u32 overflow wrap, shifts and the division edges — silent policies removed (shifts/division: PR #650) |
 | **Phase** | M2 / Rust parity |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-3, CRUSH-xps-5, CRUSH-xps-6, CRUSH-xps-7 |
@@ -333,3 +333,35 @@ public SDK with explicit stdlib registration and compare with a rustc binary.
 
 A Rust type checker, arbitrary precision, a new generic integer ABI, debug
 panic equivalence, Rust object/COSM production, or CLI/Cargo dispatch.
+
+## Shift and division boundary (2026-12-04, PR #650)
+
+The matrix row *"Division/remainder zero and `MIN / -1`; large shifts"* now has
+a dedicated contract, measured against real `rustc --edition=2021 -O` first:
+
+| Form | `rustc -O` | crush |
+|---|---|---|
+| runtime `1i32 << 33` / `1i32 << 32` / `3i32 << 30` | `2` / `1` / `-1073741824` | identical — count masked by the operand width, `<<` wrapped at it |
+| runtime `-8i32 >> 33`, `200u8 << 33` | `-4`, `144` | identical |
+| constant `let a: i32 = 1; a << 33` | compile error (`deny(arithmetic_overflow)`) | source refusal: `shift count 33 is out of range for i32; rustc refuses this at compile time` |
+| constant `10 / z` with `z: i32 = 0` | compile error (`deny(unconditional_panic)`) | source refusal: `constant division by zero; rustc refuses this at compile time` |
+| constant `i32::MIN / -1` | compile error (`deny(unconditional_panic)`) | source refusal naming `i32::MIN / -1` |
+| runtime `MIN / -1` (divisor from a parameter) | panic, exit 101 | wraps to `MIN` at the operand width — the documented narrow-arithmetic contract, unlike rustc's panic |
+| runtime division by zero | panic, exit 101 | the VM's existing loud `division by zero` error |
+
+An unsuffixed shift operand takes Rust's default `i32`, and an unsuffixed
+literal that does not fit `i32` is refused rather than silently widened. `i64`
+shifts mask by 63 for the same reason. Division and remainder results now join
+`+ - *` in wrapping at the operand width, so no accepted narrow operation
+silently widens.
+
+Proof: corpus `numeric_shift_mask` (exact, `.out` from `rustc -O`) and the LOUD
+entries `numeric_shift_constant`, `numeric_divide_zero`, `numeric_divide_min`
+(rustc refuses all three, so the rustc-freshness gate now accepts a LOUD
+fixture whose program rustc itself refuses — the refusal is the reference).
+SDK `rust_source::shifts_mask_their_count_and_division_edges_are_refused` pins
+the runtime numbers, the refusals and the `MIN / -1` wrap.
+
+Still open on this ticket: `wrapping_*` methods, i64 overflow, u64/usize target
+dependence, erased non-integer casts, and unsuffixed-literal default typing
+outside shift operands.

@@ -59,7 +59,8 @@ routing is available.
 | Implicit owned transfers, nested clones, borrowed views, `pop`/`unwrap`, indexed writes, owned captures | Rejected with location (CRUSH-xps-7) |
 | Other mutable string operations and struct value semantics | Rejected; CRUSH-xps-7 and COSM K3 |
 | Proven integer casts, lengths and bounded unsigned values | Exact within the numeric proof profile; unproven cases refused (CRUSH-xps-8) |
-| Typed arithmetic and release overflow | Known silent divergence; CRUSH-xps-8 remains open |
+| Typed arithmetic and release overflow | Narrow `+ - * / %` wrap at their width at every step, matching rustc -O (#623/#624/#625) |
+| Shifts and division edges | Counts mask by the operand width and `<<` wraps (`1i32 << 33` is `2`); constant out-of-range counts, division by zero and `MIN / -1` are refused at source where rustc denies them; runtime `MIN / -1` wraps at the width (CRUSH-xps-8, PR #650) |
 | Proven typed `{:?}` / `{name:?}` | Shared kernel on SDK VM/Rust AOT; C refuses dynamic calls pending its bridge (CRUSH-xps-9) |
 | Walker assignments / loops | Exact baseline; CRUSH-xps-10 |
 | Supported closures | Exact on VM; AOT rejects closure opcodes (CRUSH-251) |
