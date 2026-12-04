@@ -103,26 +103,6 @@ fn statement_kind_name(stmt: &Statement) -> String {
         .to_string()
 }
 
-#[cfg(test)]
-mod statement_kind_tests {
-    use super::statement_kind_name;
-    use crush_cast::Statement;
-    use std::collections::HashMap;
-
-    #[test]
-    fn kind_name_covers_struct_tuple_and_unit_variants() {
-        let try_catch = Statement::TryCatch {
-            body: vec![],
-            error_var: "e".to_string(),
-            handler: vec![],
-            meta: HashMap::new(),
-        };
-        assert_eq!(statement_kind_name(&try_catch), "TryCatch");
-        let brk = Statement::Break { meta: Default::default() };
-        assert_eq!(statement_kind_name(&brk), "Break");
-    }
-}
-
 pub struct SemanticAnalyzer {
     structs: HashMap<String, HashMap<String, Type>>,
     /// Every struct / trait / kind name the program declares, known before any
@@ -592,7 +572,11 @@ impl SemanticAnalyzer {
             Statement::AI(_) => {}
             // Ruling 28 will make `Statement` `#[non_exhaustive]`, so a
             // wildcard must remain — but it must not be silent: name the
-            // unhandled kind.
+            // unhandled kind. Every current variant is named above, so the
+            // wildcard is unreachable today (hence the allow); it becomes
+            // live the moment a variant is added or the enum goes
+            // `#[non_exhaustive]`, which is exactly when it must fire.
+            #[allow(unreachable_patterns)]
             other => bail!(
                 "Semantic checker has no arm for statement kind: {}",
                 statement_kind_name(other)
@@ -1546,3 +1530,24 @@ fn tarjan_sccs(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     }
     sccs
 }
+
+#[cfg(test)]
+mod statement_kind_tests {
+    use super::statement_kind_name;
+    use crush_cast::Statement;
+    use std::collections::HashMap;
+
+    #[test]
+    fn kind_name_covers_struct_tuple_and_unit_variants() {
+        let try_catch = Statement::TryCatch {
+            body: vec![],
+            error_var: "e".to_string(),
+            handler: vec![],
+            meta: HashMap::new(),
+        };
+        assert_eq!(statement_kind_name(&try_catch), "TryCatch");
+        let brk = Statement::Break { meta: Default::default() };
+        assert_eq!(statement_kind_name(&brk), "Break");
+    }
+}
+
