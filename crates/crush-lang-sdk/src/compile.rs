@@ -1327,11 +1327,24 @@ fn rewrite_python_marshaling(code: &str, inputs: &[String], outputs: &[String]) 
             // name), never a quote — safe to splice as the value. The dict
             // key is JSON-quoted so any Unicode identifier round-trips.
             let key = serde_json::to_string(name).expect("output name serializes");
-            // A set, a function or a custom object has no Crush value; record
-            // what came back instead of failing the block with one combined
-            // message (#646). `None` is representable (null) and passes.
+            // A set, a function, NaN/inf or a custom object has no portable
+            // value; record what came back instead of failing the block with
+            // one combined message (#646). `None` is representable (null) and
+            // passes. `allow_nan=False` is what makes NaN/inf land here
+            // instead of emitting invalid JSON that reads as "no outputs"
+            // (review of #646).
             lines.push_str(&format!(
-                "    try:\n        __crush_json.dumps({name})\n        __crush_out[{key}] = {name}\n    except (TypeError, ValueError):\n        __crush_issue[{key}] = \"a \" + type({name}).__name__\n"
+                "    try:
+        __crush_json.dumps({name}, allow_nan=False)
+        __crush_out[{key}] = {name}
+    except (TypeError, ValueError):
+        __crush_v = {name}
+        if isinstance(__crush_v, float):
+            __crush_issue[{key}] = \"NaN\" if __crush_v != __crush_v else (\"inf\" if __crush_v > 0 else \"-inf\")
+        else:
+            __crush_kind = type(__crush_v).__name__
+            __crush_issue[{key}] = (\"an \" if __crush_kind[:1].lower() in \"aeiou\" else \"a \") + __crush_kind
+"
             ));
         }
         lines.push_str(&format!(
@@ -1402,6 +1415,7 @@ fn rewrite_javascript_marshaling(code: &str, inputs: &[String], outputs: &[Strin
                 ("undefined", "undefined"),
                 ("function", "a function"),
                 ("symbol", "a symbol"),
+                ("bigint", "a bigint"),
             ] {
                 lines.push_str(&format!(
                     "  if (typeof {name} === \"{kind}\") {{ __crush_issue[{key}] = \"{what}\"; }}\n"
