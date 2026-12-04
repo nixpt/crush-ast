@@ -39,12 +39,19 @@ pub struct Parser {
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        let structs = Self::scan_struct_decls(&tokens);
+        Self::new_with_structs(tokens, HashMap::new())
+    }
+
+    pub fn new_with_structs(
+        tokens: Vec<Token>,
+        mut known_structs: HashMap<String, Vec<String>>,
+    ) -> Self {
+        known_structs.extend(Self::scan_struct_decls(&tokens));
         Self {
             tokens,
             pos: 0,
             errors: Vec::new(),
-            structs,
+            structs: known_structs,
             module_mode: false,
             toplevel: Vec::new(),
         }
@@ -183,9 +190,19 @@ impl Parser {
 
     /// Parse source code into a Program with error recovery
     pub fn parse(source: &str) -> Result<Program, Vec<ParseError>> {
+        Self::parse_with_structs(source, &HashMap::new())
+    }
+
+    /// Parse source code with previously declared structs pre-populated (used by
+    /// `crush-repl` so `Point { x: 1, y: 2 }` parses as a struct literal on a
+    /// line after `struct Point { x, y }`).
+    pub fn parse_with_structs(
+        source: &str,
+        known_structs: &HashMap<String, Vec<String>>,
+    ) -> Result<Program, Vec<ParseError>> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize().map_err(|e| vec![e])?;
-        let mut parser = Self::new(tokens);
+        let mut parser = Self::new_with_structs(tokens, known_structs.clone());
         match parser.parse_program() {
             Ok(program) => {
                 if parser.errors.is_empty() {

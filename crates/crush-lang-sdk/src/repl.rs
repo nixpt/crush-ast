@@ -1,12 +1,12 @@
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 use crush_cast::{Expression, Function, Program, Statement};
 use crush_frontend::compiler::Compiler;
 use crush_frontend::optimizer::Optimizer;
 use crush_frontend::parser::{ParseError, Parser};
 use crush_frontend::semantics::SemanticAnalyzer;
-use crush_vm::{PortableVm, Quotas};
+use crush_vm::Quotas;
 
 use crate::cli::MessageFormat;
 use crate::compile;
@@ -69,12 +69,17 @@ impl Default for ReplConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct ReplState {
     pub functions: HashMap<String, Function>,
     pub main_statements: Vec<Statement>,
     /// The `import` lines entered so far: each later line is resolved with
     /// them in scope, so `import facet` then `facet.facet_help(s)` works.
     pub imports: Vec<Statement>,
+    /// Declared structs (name -> field names) from prior REPL lines and
+    /// imported modules, passed to `Parser::parse_with_structs` so struct
+    /// literals like `Point { x: 1, y: 2 }` parse on subsequent lines.
+    pub structs: HashMap<String, Vec<String>>,
 }
 
 impl Default for ReplState {
@@ -89,6 +94,7 @@ impl ReplState {
             functions: HashMap::new(),
             main_statements: Vec::new(),
             imports: Vec::new(),
+            structs: HashMap::new(),
         }
     }
 
@@ -158,10 +164,43 @@ impl ReplState {
 
 fn merge_main_statements(state: &mut ReplState, mut statements: Vec<Statement>) {
     for stmt in statements.drain(..) {
-        if let Statement::VarDecl { name, .. } = &stmt {
-            state.main_statements.retain(
-                |existing| !matches!(existing, Statement::VarDecl { name: old, .. } if old == name),
-            );
+        match &stmt {
+            Statement::VarDecl { name, .. } => {
+                state.main_statements.retain(
+                    |existing| !matches!(existing, Statement::VarDecl { name: old, .. } if old == name),
+                );
+            }
+            Statement::StructDef { name, fields, .. } => {
+                state.structs.insert(
+                    name.clone(),
+                    fields.iter().map(|(f, _)| f.clone()).collect(),
+                );
+                state.main_statements.retain(
+                    |existing| !matches!(existing, Statement::StructDef { name: old, .. } if old == name),
+                );
+            }
+            Statement::TraitDef { name, .. } => {
+                state.main_statements.retain(
+                    |existing| !matches!(existing, Statement::TraitDef { name: old, .. } if old == name),
+                );
+            }
+            Statement::ImplBlock {
+                type_name,
+                trait_name,
+                ..
+            } => {
+                state.main_statements.retain(|existing| {
+                    !matches!(
+                        existing,
+                        Statement::ImplBlock {
+                            type_name: old_ty,
+                            trait_name: old_tr,
+                            ..
+                        } if old_ty == type_name && old_tr == trait_name
+                    )
+                });
+            }
+            _ => {}
         }
         state.main_statements.push(stmt);
     }
@@ -279,21 +318,40 @@ impl From<std::io::Error> for MetaCommandError {
 /// `Json` modes against the same data: themed output via
 /// `theme::render_parse_errors`, NDJSON records via `JsonDiagnostic::parse_error`
 /// + `render_diagnostics_ndjson`.
+#[cfg(test)]
 fn parse_repl_source(source: &str) -> Result<Program, Vec<ParseError>> {
     Parser::parse(source)
 }
 
+fn parse_repl_source_with_structs(
+    source: &str,
+    known_structs: &HashMap<String, Vec<String>>,
+) -> Result<Program, Vec<ParseError>> {
+    Parser::parse_with_structs(source, known_structs)
+}
+
+#[cfg(test)]
 fn parse_single_expr(source: &str) -> Result<Expression, MetaCommandError> {
+    parse_single_expr_with_structs(source, &HashMap::new())
+}
+
+fn parse_single_expr_with_structs(
+    source: &str,
+    known_structs: &HashMap<String, Vec<String>>,
+) -> Result<Expression, MetaCommandError> {
     // Parse errors propagate with the inner source attached so the
     // REPL loop's meta-arm can render them with correct snippet context.
     // Non-parse failures (`expected an expression` / `expected a single
     // expression` structural checks) become `MetaCommandError::Other`
     // — they don't carry parser coordinates, so they don't belong in
     // the `Parse` variant and JSON mode routes them to blanket `E-IO`.
-    let program = parse_repl_source(source).map_err(|errors| MetaCommandError::Parse {
-        source: source.to_string(),
-        errors,
-    })?;
+    let program =
+        parse_repl_source_with_structs(source, known_structs).map_err(|errors| {
+            MetaCommandError::Parse {
+                source: source.to_string(),
+                errors,
+            }
+        })?;
     let main = program
         .functions
         .get("main")
@@ -328,17 +386,49 @@ fn resolve_snippet_imports(
             }
         )
     };
-    let new: Vec<Statement> = snippet
-        .functions
-        .get("main")
-        .map(|m| {
-            m.body
-                .iter()
-                .filter(|s| is_module_import(s))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let same_import = |a: &Statement, b: &Statement| match (a, b) {
+        (
+            Statement::Import {
+                import:
+                    crush_cast::ImportStatement::CrushModule {
+                        module_path: pa,
+                        alias: aa,
+                        selective: sa,
+                    },
+                ..
+            },
+            Statement::Import {
+                import:
+                    crush_cast::ImportStatement::CrushModule {
+                        module_path: pb,
+                        alias: ab,
+                        selective: sb,
+                    },
+                ..
+            },
+        ) => pa == pb && aa == ab && sa == sb,
+        _ => false,
+    };
+    let mut new: Vec<Statement> = Vec::new();
+    if let Some(m) = snippet.functions.get_mut("main") {
+        // Deduplicate new module imports against already-remembered imports
+        // (and within the same snippet) so re-entering `import m { f }` does
+        // not trigger a duplicate-selective-import compile error.
+        let mut filtered_body = Vec::with_capacity(m.body.len());
+        for stmt in m.body.drain(..) {
+            if is_module_import(&stmt) {
+                let already_known = state.imports.iter().any(|s| same_import(s, &stmt))
+                    || new.iter().any(|s| same_import(s, &stmt));
+                if !already_known {
+                    new.push(stmt.clone());
+                    filtered_body.push(stmt);
+                }
+            } else {
+                filtered_body.push(stmt);
+            }
+        }
+        m.body = filtered_body;
+    }
     if new.is_empty() && state.imports.is_empty() {
         return Ok(snippet);
     }
@@ -407,7 +497,7 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
 
     if let Some(expr_src) = trimmed.strip_prefix(".type ") {
         let source = expr_src.trim().to_string();
-        let expr = parse_single_expr(&source)?;
+        let expr = parse_single_expr_with_structs(&source, &state.structs)?;
         let program = state.to_program();
         let mut analyzer = SemanticAnalyzer::new();
         let ty = analyzer
@@ -419,14 +509,14 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
 
     if let Some(expr_src) = trimmed.strip_prefix(".ast ") {
         let source = expr_src.trim().to_string();
-        let expr = parse_single_expr(&source)?;
+        let expr = parse_single_expr_with_structs(&source, &state.structs)?;
         println!("{:#?}", expr);
         return Ok(false);
     }
 
     if let Some(expr_src) = trimmed.strip_prefix(".casm ") {
         let source = expr_src.trim().to_string();
-        let expr = parse_single_expr(&source)?;
+        let expr = parse_single_expr_with_structs(&source, &state.structs)?;
         let mut preview = state.to_program();
         preview
             .functions
@@ -487,7 +577,7 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
         return eval_result;
     }
 
-    let snippet = match parse_repl_source(source) {
+    let snippet = match parse_repl_source_with_structs(source, &state.structs) {
         Ok(s) => s,
         Err(errors) => {
             let rendered = crate::theme::render_parse_errors(&errors, None, source);
@@ -496,7 +586,11 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
         }
     };
 
-    let snippet = match resolve_snippet_imports(snippet, state, config) {
+    // Stage all mutations on a cloned state and commit only once compile and
+    // execution succeed, so a failing line never poisons the REPL session.
+    let mut next_state = state.clone();
+
+    let snippet = match resolve_snippet_imports(snippet, &mut next_state, config) {
         Ok(s) => s,
         Err(e) => {
             eval_result.error = Some(e.to_string());
@@ -513,8 +607,8 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
         .collect();
     eval_result.defined = defined;
 
-    let had_main_statements = state.merge_snippet(snippet);
-    let (compiled_program, show_result) = state.to_exec_program();
+    let had_main_statements = next_state.merge_snippet(snippet);
+    let (compiled_program, show_result) = next_state.to_exec_program();
 
     let casm = match compile_pipeline(compiled_program) {
         Ok(c) => c,
@@ -533,20 +627,18 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
     };
 
     if had_main_statements {
-        let mut vm = PortableVm::new(vm_program);
-        vm.set_quotas(config.quotas.clone());
-        if let Some(caps) = repl_host_caps(config) {
-            vm.set_host_caps(caps);
-        }
-
-        match vm.run() {
+        let caps = repl_host_caps(config);
+        match crush_vm::run_with_caps(&vm_program, &config.quotas, caps.as_ref()) {
             Ok(result) => {
+                *state = next_state;
                 let mut out_str = String::new();
                 if !result.output.is_empty() {
                     out_str.push_str(&result.output);
                 }
-                if show_result && !result.stack.is_empty() {
-                    let top = crush_vm::value_to_text(result.stack.last().unwrap());
+                if show_result
+                    && let Some(val) = result.return_value.as_ref().or_else(|| result.stack.last())
+                {
+                    let top = crush_vm::value_to_text(val);
                     out_str.push_str(&crate::theme::format_repl_result(&top));
                     out_str.push('\n');
                 }
@@ -567,13 +659,15 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
                 }
             },
         }
+    } else {
+        *state = next_state;
     }
 
     eval_result
 }
 
 fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> anyhow::Result<()> {
-    let snippet = parse_repl_source(source).map_err(|errors| {
+    let snippet = parse_repl_source_with_structs(source, &state.structs).map_err(|errors| {
         // Re-flatten the typed parse-error vector into a `#[error]`-shaped
         // display so `evaluate_input`'s `anyhow::Result<()>` keeps its
         // shape. The REPL loop intercepts this case BEFORE calling
@@ -583,7 +677,8 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
         let rendered = crate::theme::render_parse_errors(&errors, None, source);
         anyhow::anyhow!("{rendered}")
     })?;
-    let snippet = resolve_snippet_imports(snippet, state, config)?;
+    let mut next_state = state.clone();
+    let snippet = resolve_snippet_imports(snippet, &mut next_state, config)?;
     // Functions merged from imported modules are not the line's own.
     let mut defined: Vec<String> = snippet
         .functions
@@ -591,24 +686,23 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
         .filter(|(k, f)| *k != "main" && !f.meta.contains_key("source_file"))
         .map(|(k, _)| k.clone())
         .collect();
-    let had_main_statements = state.merge_snippet(snippet);
-    let (compiled_program, show_result) = state.to_exec_program();
+    let had_main_statements = next_state.merge_snippet(snippet);
+    let (compiled_program, show_result) = next_state.to_exec_program();
     let casm = compile_pipeline(compiled_program)?;
     let vm_program = compile::casm_to_vm(&casm)?;
 
     if had_main_statements {
-        let mut vm = PortableVm::new(vm_program);
-        vm.set_quotas(config.quotas.clone());
-        if let Some(caps) = repl_host_caps(config) {
-            vm.set_host_caps(caps);
-        }
-        match vm.run() {
+        let caps = repl_host_caps(config);
+        match crush_vm::run_with_caps(&vm_program, &config.quotas, caps.as_ref()) {
             Ok(result) => {
+                *state = next_state;
                 if !result.output.is_empty() {
                     print!("{}", result.output);
                 }
-                if show_result && !result.stack.is_empty() {
-                    let top = crush_vm::value_to_text(result.stack.last().unwrap());
+                if show_result
+                    && let Some(val) = result.return_value.as_ref().or_else(|| result.stack.last())
+                {
+                    let top = crush_vm::value_to_text(val);
                     eprintln!("{}", crate::theme::format_repl_result(&top));
                 }
                 if !result.halted {
@@ -623,20 +717,18 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
                         eprint!("{}", crate::theme::render_runtime_error(&e));
                     }
                     MessageFormat::Json => {
-                        // VM errors are not wrapped in `RuntimeError` here
-                        // (the REPL uses `PortableVm` directly, not the
-                        // SDK's `Runtime`). The downcast won't match — fall
-                        // through to the generic I/O code, but use
-                        // `JsonDiagnostic::runtime_error`'s `"E-RT05"`
-                        // arm by wrapping into a synthetic `RuntimeError::Vm`
-                        // — that way editors can branch on the same code
-                        // family they already see from `crush-run`.
+                        // Wrap into a synthetic `RuntimeError::Vm` so editors
+                        // branch on the same `"E-RT05"` code family they see
+                        // from `crush-run`.
                         let diag = JsonDiagnostic::runtime_error(&crate::RuntimeError::Vm(e));
                         eprintln!("{}", diag.to_line());
                     }
                 }
+                return Ok(());
             }
         }
+    } else {
+        *state = next_state;
     }
 
     if !defined.is_empty() {
@@ -662,20 +754,27 @@ pub fn run(config: ReplConfig) -> anyhow::Result<()> {
 | |___ |  _ <| |_| |___) |  _  |
  \____||_| \_\\___/|____/|_| |_|
 "#;
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     for line in banner.lines() {
         if !line.is_empty() {
             println!("\x1b[1;35m{}\x1b[0m", line);
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            if interactive {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
         }
     }
 
     let subtext = "crush-repl — incremental Crush polyglot language REPL";
-    for ch in subtext.chars() {
-        print!("{}", ch);
-        let _ = io::stdout().flush();
-        std::thread::sleep(std::time::Duration::from_millis(15));
+    if interactive {
+        for ch in subtext.chars() {
+            print!("{}", ch);
+            let _ = io::stdout().flush();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        println!();
+    } else {
+        println!("{}", subtext);
     }
-    println!();
     println!("Type \x1b[1;36m.help\x1b[0m for commands, \x1b[1;31m.quit\x1b[0m to exit.\n");
 
     loop {
@@ -761,7 +860,7 @@ pub fn run(config: ReplConfig) -> anyhow::Result<()> {
         // per error) in JSON mode, mirroring `crushc`'s parse-error
         // aggregation. Text mode continues to call `evaluate_input`
         // (which re-flattens the vec for themed rendering).
-        if let Err(errors) = parse_repl_source(&source) {
+        if let Err(errors) = parse_repl_source_with_structs(&source, &state.structs) {
             match config.message_format {
                 MessageFormat::Text => {
                     eprint!(
@@ -1001,5 +1100,121 @@ mod tests {
         let mut state = ReplState::new();
         assert!(handle_meta_command(".quit", &mut state).unwrap());
         assert!(!handle_meta_command(".help", &mut state).unwrap());
+    }
+
+    #[test]
+    fn test_failed_line_does_not_poison_repl_state() {
+        let mut state = ReplState::new();
+        let config = ReplConfig::default();
+
+        let r1 = evaluate_silent("let x = 10", &mut state, &config);
+        assert!(r1.error.is_none(), "setup failed: {:?}", r1.error);
+
+        // Compile/semantic error must roll back cleanly.
+        let r2 = evaluate_silent("undefined_var", &mut state, &config);
+        assert!(r2.error.is_some(), "expected compile error");
+
+        // Runtime error (division by zero) must also roll back cleanly.
+        let r3 = evaluate_silent("1 / 0", &mut state, &config);
+        assert!(r3.error.is_some(), "expected runtime error");
+
+        // Subsequent valid line sees `x = 10` without being poisoned.
+        let r4 = evaluate_silent("x + 5", &mut state, &config);
+        assert!(r4.error.is_none(), "unexpected error: {:?}", r4.error);
+        assert!(
+            r4.output.as_deref().unwrap_or("").contains("15"),
+            "expected 15, got {:?}",
+            r4.output
+        );
+    }
+
+    #[test]
+    fn test_struct_and_impl_persist_across_repl_lines() {
+        let mut state = ReplState::new();
+        let config = ReplConfig::default();
+
+        let r1 = evaluate_silent("struct Point { x, y }", &mut state, &config);
+        assert!(r1.error.is_none(), "struct decl failed: {:?}", r1.error);
+
+        let r2 = evaluate_silent(
+            "impl Point { fn sum(self) { return self.x + self.y } }",
+            &mut state,
+            &config,
+        );
+        assert!(r2.error.is_none(), "impl failed: {:?}", r2.error);
+
+        let r3 = evaluate_silent("let p = Point { x: 12, y: 30 }", &mut state, &config);
+        assert!(r3.error.is_none(), "struct literal failed: {:?}", r3.error);
+
+        let r4 = evaluate_silent("p.sum()", &mut state, &config);
+        assert!(r4.error.is_none(), "method call failed: {:?}", r4.error);
+        assert!(
+            r4.output.as_deref().unwrap_or("").contains("42"),
+            "expected 42, got {:?}",
+            r4.output
+        );
+    }
+
+    #[test]
+    fn test_imported_module_struct_and_duplicate_selective_import() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("geom.crush"),
+            "pub struct Boxed { v }\npub fn double(n) { return n * 2 }\n",
+        )
+        .expect("write geom.crush");
+
+        let mut state = ReplState::new();
+        let config = ReplConfig {
+            import_paths: vec![dir.path().to_path_buf()],
+            ..ReplConfig::default()
+        };
+
+        let r1 = evaluate_silent("import geom { double }", &mut state, &config);
+        assert!(r1.error.is_none(), "first import failed: {:?}", r1.error);
+
+        // Re-entering the same selective import must be idempotent.
+        let r2 = evaluate_silent("import geom { double }", &mut state, &config);
+        assert!(
+            r2.error.is_none(),
+            "duplicate import should not error: {:?}",
+            r2.error
+        );
+
+        let r3 = evaluate_silent("let b = Boxed { v: double(21) }", &mut state, &config);
+        assert!(
+            r3.error.is_none(),
+            "imported struct literal failed: {:?}",
+            r3.error
+        );
+
+        let r4 = evaluate_silent("b.v", &mut state, &config);
+        assert!(r4.error.is_none(), "field read failed: {:?}", r4.error);
+        assert!(
+            r4.output.as_deref().unwrap_or("").contains("42"),
+            "expected 42, got {:?}",
+            r4.output
+        );
+    }
+
+    #[test]
+    fn test_repl_runs_scope_with_spawn_via_scheduler() {
+        let mut state = ReplState::new();
+        let config = ReplConfig::default();
+
+        let r1 = evaluate_silent("fn work(x) { yield\n return x * 2 }", &mut state, &config);
+        assert!(r1.error.is_none(), "fn def failed: {:?}", r1.error);
+
+        let r2 = evaluate_silent(
+            "scope { spawn work(3)\n spawn work(4) }",
+            &mut state,
+            &config,
+        );
+        assert!(r2.error.is_none(), "scope failed: {:?}", r2.error);
+        assert!(
+            r2.output.as_deref().unwrap_or("").contains("[6, 8]"),
+            "expected [6, 8], got {:?}",
+            r2.output
+        );
     }
 }
