@@ -419,7 +419,7 @@ fn capability_check_sees_imported_code_by_reachability() {
     ]);
     let o = run_in(d.path(), &["reach.crush"]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(stderr(&o).contains("--fs: fs.read"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("--fs-read-only: fs.read"), "{}", stderr(&o));
     assert!(
         !stderr(&o).contains("fs.write"),
         "unreachable fs.write must not be required: {}",
