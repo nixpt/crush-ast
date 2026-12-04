@@ -216,7 +216,13 @@ fn signature(f: &Function) -> Signature {
 // Inspect all lexical writes before proving any use, including writes hidden
 // in a branch, loop or captured closure. Written storage is deliberately not
 // treated as its initializer's constant value. Names are xps-6 binding IDs.
-fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, methods: &mut bool) {
+fn inspect(
+    value: &Value,
+    writes: &mut HashSet<String>,
+    casts: &mut bool,
+    narrow: &mut bool,
+    methods: &mut bool,
+) {
     fn wide(v: &Value, pointer: bool) -> bool {
         match v {
             Value::String(s) => s
@@ -229,15 +235,18 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
     // Narrow widths bring their arithmetic into the proof domain: the guest
     // computes in i64, so a `u8` add would print its widened intermediate
     // (260 where rustc -O prints 4) unless the operation wraps at its own
-    // width (CRUSH-xps-8). i32/u32 stay legacy: they dominate unannotated
-    // Rust code, and pulling every i32 hint into the strict domain would
-    // refuse proven programs for no pinned silent wrong.
-    fn narrow(v: &Value) -> bool {
+    // width (CRUSH-xps-8). i32/u32 belong here too (#624): 2147483600 + 100
+    // printed 2147483700 where rustc -O wraps to -2147483596. Activation is
+    // split because the two domains refuse differently: a cast-domain
+    // program demands proven call arguments and refuses indirect calls,
+    // while a narrow-only program wraps proven arithmetic and refuses
+    // unproven arithmetic at the operation itself.
+    fn is_narrow(v: &Value) -> bool {
         match v {
             Value::String(s) => s
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .any(|w| matches!(w, "i8" | "i16" | "u8" | "u16")),
-            Value::Array(a) => a.iter().any(narrow),
+                .any(|w| matches!(w, "i8" | "i16" | "i32" | "u8" | "u16" | "u32")),
+            Value::Array(a) => a.iter().any(is_narrow),
             _ => false,
         }
     }
@@ -249,10 +258,15 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
             if o.get("function").and_then(Value::as_str) == Some(CAST) {
                 *casts = true;
             }
-            if o.iter().any(|(k, v)| {
-                k.starts_with("rust_numeric_") && (wide(v, k == "rust_numeric_suffix") || narrow(v))
-            }) {
+            if o.iter()
+                .any(|(k, v)| k.starts_with("rust_numeric_") && wide(v, k == "rust_numeric_suffix"))
+            {
                 *casts = true;
+            }
+            if o.iter()
+                .any(|(k, v)| k.starts_with("rust_numeric_") && is_narrow(v))
+            {
+                *narrow = true;
             }
             if matches!(
                 o.get("name").and_then(Value::as_str),
@@ -281,12 +295,12 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
                 writes.insert(target.into());
             }
             for v in o.values() {
-                inspect(v, writes, casts, methods);
+                inspect(v, writes, casts, narrow, methods);
             }
         }
         Value::Array(a) => {
             for v in a {
-                inspect(v, writes, casts, methods);
+                inspect(v, writes, casts, narrow, methods);
             }
         }
         _ => {}
@@ -294,7 +308,8 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
 }
 
 pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
-    let mut active = false;
+    let mut casts_active = false;
+    let mut narrow_active = false;
     let mut methods = false;
     let mut writes = HashMap::new();
     for (name, f) in &program.functions {
@@ -302,19 +317,22 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
         inspect(
             &serde_json::to_value(&f.body)?,
             &mut set,
-            &mut active,
+            &mut casts_active,
+            &mut narrow_active,
             &mut methods,
         );
         inspect(
             &serde_json::to_value(&f.meta)?,
             &mut set,
-            &mut active,
+            &mut casts_active,
+            &mut narrow_active,
             &mut methods,
         );
         writes.insert(name.clone(), set);
     }
     // Keep the legacy arithmetic inventory unchanged when no dynamic cast
     // needs this proof domain. Literal casts were already evaluated exactly.
+    let active = casts_active || narrow_active;
     if !active && !methods {
         return Ok(());
     }
@@ -335,7 +353,7 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
         let old = summaries.clone();
         for name in &names {
             let mut f = program.functions[name].clone();
-            let mut check = Check::new(&signatures, &old, &writes[name], false);
+            let mut check = Check::new(&signatures, &old, &writes[name], false, false);
             let result = check.function(&mut f, &signatures[name])?;
             summaries.insert(name.clone(), result);
         }
@@ -344,7 +362,13 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
         }
     }
     for name in names {
-        let mut check = Check::new(&signatures, &summaries, &writes[&name], active);
+        let mut check = Check::new(
+            &signatures,
+            &summaries,
+            &writes[&name],
+            active,
+            casts_active,
+        );
         check.final_pass = true;
         check.method_domain = methods;
         let f = program.functions.get_mut(&name).unwrap();
@@ -372,6 +396,12 @@ struct Check<'a> {
     control_exact: bool,
     in_lambda: bool,
     strict: bool,
+    /// The program activated through dynamic casts or wide (u64/usize)
+    /// hints, as opposed to narrow-only activation: cast-domain programs
+    /// additionally demand proven call arguments and refuse indirect
+    /// calls, which would reject every proven i32 program that passes a
+    /// closure around (CRUSH-#624).
+    casts_active: bool,
     final_pass: bool,
     method_domain: bool,
     /// A narrow binary arithmetic node awaiting its width wrap, set while
@@ -386,6 +416,7 @@ impl<'a> Check<'a> {
         summaries: &'a HashMap<String, Fact>,
         writes: &'a HashSet<String>,
         strict: bool,
+        casts_active: bool,
     ) -> Self {
         Self {
             signatures,
@@ -397,6 +428,7 @@ impl<'a> Check<'a> {
             control_exact: true,
             in_lambda: false,
             strict,
+            casts_active,
             final_pass: false,
             method_domain: false,
             pending_wrap: None,
@@ -716,18 +748,18 @@ impl<'a> Check<'a> {
                         };
                         let (min, max) = i.bounds();
                         let in_width = lo >= min && hi <= max;
-                        let fits_i64 = lo >= i64::MIN as i128 && hi <= i64::MAX as i128;
                         if in_width {
                             // binary() already proves this exact with the
                             // tighter range; keep it unwrapped.
                             None
-                        } else if fits_i64 {
-                            Some((*i, meta.clone()))
                         } else {
-                            // The i64 intermediate itself could overflow
-                            // (unrestricted `u32 *`): refuse rather than
-                            // trust the runtime error to cover every input.
-                            None
+                            // Proven operands wrap at the width
+                            // unconditionally (#624): the guest computes in
+                            // i64, so an extreme `u32 *` product can still
+                            // hit the VM's loud arithmetic-overflow error
+                            // where rustc -O wraps — a divergence that
+                            // fails loudly, never silently.
+                            Some((*i, meta.clone()))
                         }
                     } else {
                         None
@@ -928,7 +960,7 @@ impl<'a> Check<'a> {
                         "indirect calls need numeric argument provenance in a typed method program",
                     ));
                 }
-                if self.strict
+                if self.casts_active
                     && meta.get("rust_source_call") == Some(&json!(true))
                     && sig.is_none()
                 {
@@ -961,7 +993,13 @@ impl<'a> Check<'a> {
                             "numeric call argument needs canonical value provenance before a typed method; unproven arithmetic is unsupported",
                         ));
                     }
-                    if ty.is_some() && !fact.exact && self.strict {
+                    // The provenance demand is a cast-domain rule: a
+                    // narrow-only program (i32/u32 hints, no casts) would
+                    // otherwise refuse every proven program that passes a
+                    // closure or an unproven value into a typed parameter —
+                    // unproven values still refuse at the arithmetic that
+                    // would need their width (#624).
+                    if ty.is_some() && !fact.exact && self.casts_active {
                         return Err(error(
                             meta,
                             if matches!(ty, Some(Ty::Int(_))) {
@@ -1312,6 +1350,15 @@ fn binary(op: &str, left: Fact, right: Fact, ty: Option<Integer>) -> Fact {
             exact: left.exact && right.exact,
         };
     }
+    // A width the caller derived from source (a peeked binding, a literal
+    // suffix, a parameter or cast target) is real provenance. When there is
+    // none, the `(LiteralInt, LiteralInt) => i32` fallback below is Rust's
+    // default-int guess, not a declared type: unproven arithmetic under it
+    // stays `LiteralInt` instead of minting an `Int(i32)` fact, so the
+    // narrow wrap/refusal treats it as unresolved rather than as declared
+    // i32 arithmetic (a closure's `w + 1` over an unbound `v * 10` must
+    // stay legacy, not refuse — #624).
+    let fallback = ty.is_none();
     let ty = ty.or_else(|| match (&left.ty, &right.ty) {
         (Ty::Int(i), _) | (_, Ty::Int(i)) => Some(*i),
         (Ty::LiteralInt, Ty::LiteralInt) => Integer::parse("i32").ok(),
@@ -1322,15 +1369,16 @@ fn binary(op: &str, left: Fact, right: Fact, ty: Option<Integer>) -> Fact {
     };
     let l = left.coerce(&Ty::Int(i));
     let r = right.coerce(&Ty::Int(i));
+    let unresolved = if fallback { Ty::LiteralInt } else { Ty::Int(i) };
     let (Some((a, b)), Some((c, d))) = (l.range, r.range) else {
-        return Fact::unknown(Ty::Int(i));
+        return Fact::unknown(unresolved);
     };
     if !l.exact || !r.exact {
-        return Fact::unknown(Ty::Int(i));
+        return Fact::unknown(unresolved);
     }
     let (min, _) = i.bounds();
     if matches!(op, "/" | "%") && (c <= 0 && d >= 0 || a <= min && b >= min && c <= -1 && d >= -1) {
-        return Fact::unknown(Ty::Int(i));
+        return Fact::unknown(unresolved);
     }
     let range = match op {
         "+" => (a + c, b + d),

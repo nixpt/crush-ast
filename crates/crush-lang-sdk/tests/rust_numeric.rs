@@ -67,6 +67,20 @@ fn narrow_overflow_wraps_like_rustc_release() {
             "fn __crush_rust_value__(n: u8) -> u8 { n + 10 } fn main() { println!(\"{}\", __crush_rust_value__(250) as u16); }",
             "4\n",
         ),
+        // i32/u32 wrap at width too (#624): the guest computes in i64, so
+        // the typed operation normalizes through the shared cast intrinsic.
+        (
+            "fn f(a: i32, b: i32) -> i32 { a + b } fn main() { println!(\"{}\", f(2147483600, 100)); }",
+            "-2147483596\n",
+        ),
+        (
+            "fn f(a: u32, b: u32) -> u32 { a + b } fn main() { println!(\"{}\", f(4294967290, 10)); }",
+            "4\n",
+        ),
+        (
+            "fn f(a: i32, b: i32) -> i32 { a * b } fn main() { println!(\"{}\", f(65536, 65536)); }",
+            "0\n",
+        ),
     ] {
         let program = compile_rust_source(source).unwrap();
         let result = Runtime::new()

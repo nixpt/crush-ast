@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-8 |
 | **Priority** | P1 |
-| **Status** | In Progress; proven dynamic casts, bounded unsigned slice, overflow silent policy removed |
+| **Status** | In Progress; dynamic casts, bounded unsigned, narrow+i32/u32 overflow wrap — silent policies removed |
 | **Phase** | M2 / Rust parity |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-3, CRUSH-xps-5, CRUSH-xps-6, CRUSH-xps-7 |
@@ -174,6 +174,39 @@ Validation (host rustc 1.100.0, oracle `.out` files unchanged):
   including through casts, call arguments and the reserved-helper-name
   form), and a written-binding refusal case in
   `unproven_casts_fail_at_the_source_boundary`.
+
+## Fourth implementation slice (#624)
+
+Branch: `agent/makalu/624`, based on `db081dd6` (#623 merged). Closes the
+i32/u32 half of the overflow silent policy that the captain's differential
+probe pinned (2147483600 + 100 printed 2147483700; rustc -O wraps to
+-2147483596).
+
+- i32/u32 hints now activate the proof domain. Activation is split: a
+  cast-domain program (dynamic casts or u64/usize hints) keeps demanding
+  proven call arguments and refusing indirect calls; a narrow-only program
+  wraps proven arithmetic and refuses unproven arithmetic at the operation
+  itself. `closures.rs` — i32 parameters, lambdas passed as `impl Fn`
+  values, indirect calls — stays exact.
+- Proven i32/u32 `+`/`-`/`*` wraps at the width through the shared cast
+  intrinsic unconditionally: the previous i64-intermediate range gate is
+  gone, so unrestricted `u32 *` with full-range parameters wraps too. An
+  extreme product can still hit the VM's loud arithmetic-overflow error
+  where rustc -O wraps — a divergence that fails loudly, never silently.
+- `binary()` no longer mints `Int(i32)` facts from the default-int
+  fallback when it cannot prove ranges: unproven arithmetic under the
+  `(LiteralInt, LiteralInt) => i32` guess stays `LiteralInt` (unresolved),
+  so a closure-internal `w + 1` over an unbound `v * 10` is legacy, not
+  "declared i32" that the narrow refusal would reject.
+- Corpus: `numeric_i32_u32_wrap.rs` pins the three #624 differential cases
+  plus `i32::MIN - 1` and u32 `65536 * 65536` (rustc `--edition=2021 -O`
+  oracle); `narrow_overflow_wraps_like_rustc_release` covers the same
+  through the public SDK. Still legacy: `/`, `%`, shifts, unsuffixed
+  literal i32 default-typing (no narrow hint to activate on), i64/u64.
+
+Validation: rust walker 19, rustc_corpus 11, rust_numeric 6,
+rust_formatting 6, AOT rust_parity 6 — green; full workspace `cargo test`
+and `cargo clippy --all-targets` green (recorded in the PR).
 
 ## First implementation slice
 
