@@ -406,3 +406,229 @@ loop:
     JMP loop";
     assert_eq!(run_both(src), "bye\n");
 }
+
+// ── Track A: green-thread channels & non-blocking HostCap::start_async ────────
+
+fn run_both_with_perms(src: &str, perms: &[&str]) -> String {
+    let prog = assemble(src, Some(perms), None).expect("assemble");
+    let sched = run(&prog, &Quotas::default()).expect("scheduler");
+    let mut pvm = crate::portable_vm::PortableVm::new(prog);
+    let port = pvm.run().expect("portable_vm");
+    assert_eq!(
+        sched.output, port.output,
+        "scheduler vs portable_vm output mismatch"
+    );
+    sched.output
+}
+
+#[test]
+fn chan_unbuffered_rendezvous_runs_identically_on_both_vms() {
+    let src = "\
+.func main
+    CAP_CALL \"chan.new\" 0
+    STORE 0
+    LOAD 0
+    PUSH_STR \"producer\"
+    SPAWN 1
+    STORE 1
+    LOAD 0
+    CAP_CALL \"chan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"chan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 1
+    AWAIT
+    POP
+    HALT
+.func producer
+    STORE 0
+    LOAD 0
+    PUSH_STR \"first\"
+    CAP_CALL \"chan.send\" 2
+    POP
+    LOAD 0
+    PUSH_STR \"second\"
+    CAP_CALL \"chan.send\" 2
+    POP
+    RET";
+    let out = run_both_with_perms(src, &["chan.new", "chan.send", "chan.recv", "io.print"]);
+    assert_eq!(out, "first\nsecond\n");
+}
+
+#[test]
+fn chan_bounded_backpressure_and_close_on_both_vms() {
+    let src = "\
+.func main
+    PUSH 2
+    CAP_CALL \"chan.new\" 1
+    STORE 0
+    LOAD 0
+    PUSH_STR \"sender\"
+    SPAWN 1
+    STORE 1
+    LOAD 0
+    CAP_CALL \"chan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"chan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"chan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"chan.recv\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 1
+    AWAIT
+    POP
+    HALT
+.func sender
+    STORE 0
+    LOAD 0
+    PUSH 10
+    CAP_CALL \"chan.send\" 2
+    POP
+    LOAD 0
+    PUSH 20
+    CAP_CALL \"chan.send\" 2
+    POP
+    LOAD 0
+    PUSH 30
+    CAP_CALL \"chan.send\" 2
+    POP
+    LOAD 0
+    CAP_CALL \"chan.close\" 1
+    POP
+    RET";
+    let out = run_both_with_perms(
+        src,
+        &["chan.new", "chan.send", "chan.recv", "chan.close", "io.print"],
+    );
+    assert_eq!(out, "10\n20\n30\nnull\n");
+}
+
+#[test]
+fn chan_try_recv_reports_empty_value_and_closed_on_both_vms() {
+    let src = "\
+.func main
+    PUSH 1
+    CAP_CALL \"chan.new\" 1
+    STORE 0
+    LOAD 0
+    CAP_CALL \"chan.try_recv\" 1
+    DUP
+    GET_FIELD \"ok\"
+    CAP_CALL \"io.print\" 1
+    GET_FIELD \"closed\"
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    PUSH 99
+    CAP_CALL \"chan.send\" 2
+    POP
+    LOAD 0
+    CAP_CALL \"chan.try_recv\" 1
+    DUP
+    GET_FIELD \"ok\"
+    CAP_CALL \"io.print\" 1
+    GET_FIELD \"value\"
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    CAP_CALL \"chan.close\" 1
+    POP
+    LOAD 0
+    CAP_CALL \"chan.try_recv\" 1
+    GET_FIELD \"closed\"
+    CAP_CALL \"io.print\" 1
+    HALT";
+    let out = run_both_with_perms(
+        src,
+        &[
+            "chan.new",
+            "chan.send",
+            "chan.try_recv",
+            "chan.close",
+            "io.print",
+        ],
+    );
+    assert_eq!(out, "false\nfalse\ntrue\n99\ntrue\n");
+}
+
+#[test]
+fn nonblocking_host_cap_overlaps_two_green_threads() {
+    struct TestTimerCap;
+    struct TestTimerOp {
+        wake_at: std::time::Instant,
+        tag: String,
+    }
+    impl crate::PendingCapOp for TestTimerOp {
+        fn poll(&mut self) -> crate::PendingPoll {
+            if std::time::Instant::now() >= self.wake_at {
+                crate::PendingPoll::Ready(Ok(Some(Value::Str(self.tag.clone()))))
+            } else {
+                crate::PendingPoll::Pending {
+                    wake_at: Some(self.wake_at),
+                }
+            }
+        }
+    }
+    impl crate::HostCap for TestTimerCap {
+        fn spec(&self) -> crate::HostCapSpec {
+            crate::HostCapSpec {
+                name: "test.delay".into(),
+                argc: Some(2),
+                returns: true,
+            }
+        }
+        fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+            unreachable!("scheduler uses start_async")
+        }
+        fn start_async(&self, args: Vec<Value>, _deadline_ms: u64) -> crate::HostCapPoll {
+            let Value::Int(ms) = args[0] else {
+                return crate::HostCapPoll::Ready(Err("expected int".to_string().into()));
+            };
+            let tag = args[1].to_string();
+            let wake_at =
+                std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+            crate::HostCapPoll::Pending {
+                op: Box::new(TestTimerOp { wake_at, tag }),
+                wake_at: Some(wake_at),
+            }
+        }
+    }
+
+    let src = "\
+.func main
+    PUSH_STR \"t1\"
+    PUSH_STR \"worker\"
+    SPAWN 1
+    STORE 0
+    PUSH_STR \"t2\"
+    PUSH_STR \"worker\"
+    SPAWN 1
+    STORE 1
+    LOAD 0
+    AWAIT
+    CAP_CALL \"io.print\" 1
+    LOAD 1
+    AWAIT
+    CAP_CALL \"io.print\" 1
+    HALT
+.func worker
+    STORE 0
+    PUSH 70
+    LOAD 0
+    CAP_CALL \"test.delay\" 2
+    RET";
+    let prog = assemble(src, Some(&["test.delay", "io.print"]), None).expect("assemble");
+    let mut caps = crate::HostCaps::new();
+    caps.register(Box::new(TestTimerCap));
+    let start = std::time::Instant::now();
+    let res = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).expect("run");
+    let elapsed = start.elapsed();
+    assert_eq!(res.output, "t1\nt2\n");
+    assert!(
+        elapsed < std::time::Duration::from_millis(130),
+        "two 70ms non-blocking sleeps should overlap (<130ms), took {elapsed:?}"
+    );
+}

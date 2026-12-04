@@ -1332,6 +1332,53 @@ fn sleep_ms(
     Ok(Some(Value::Null))
 }
 
+struct PendingSleepOp {
+    wake_at: std::time::Instant,
+    timed_out_by_wall: bool,
+}
+
+impl crush_vm::PendingCapOp for PendingSleepOp {
+    fn poll(&mut self) -> crush_vm::PendingPoll {
+        if std::time::Instant::now() >= self.wake_at {
+            if self.timed_out_by_wall {
+                crush_vm::PendingPoll::Ready(Err(crush_vm::host::HostCapError::Timeout))
+            } else {
+                crush_vm::PendingPoll::Ready(Ok(Some(Value::Null)))
+            }
+        } else {
+            crush_vm::PendingPoll::Pending {
+                wake_at: Some(self.wake_at),
+            }
+        }
+    }
+}
+
+fn start_sleep_async(cap: &str, args: &[Value], deadline_ms: u64) -> crush_vm::HostCapPoll {
+    let ms = match args.first() {
+        Some(Value::Int(ms)) if *ms >= 0 => *ms as u64,
+        other => {
+            return crush_vm::HostCapPoll::Ready(Err(format!(
+                "{cap}: expected non-negative int milliseconds, got {}",
+                other.map_or("nothing".to_string(), |v| v.to_string())
+            )
+            .into()));
+        }
+    };
+    if ms == 0 {
+        return crush_vm::HostCapPoll::Ready(Ok(Some(Value::Null)));
+    }
+    let timed_out_by_wall = ms > deadline_ms;
+    let wait_ms = if timed_out_by_wall { deadline_ms } else { ms };
+    let wake_at = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+    crush_vm::HostCapPoll::Pending {
+        op: Box::new(PendingSleepOp {
+            wake_at,
+            timed_out_by_wall,
+        }),
+        wake_at: Some(wake_at),
+    }
+}
+
 macro_rules! sleep_cap {
     ($ty:ident, $name:expr) => {
         impl HostCap for $ty {
@@ -1359,6 +1406,10 @@ macro_rules! sleep_cap {
                 deadline_ms: u64,
             ) -> Result<Option<Value>, crush_vm::host::HostCapError> {
                 sleep_ms($name, &args, Some(deadline_ms))
+            }
+
+            fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> crush_vm::HostCapPoll {
+                start_sleep_async($name, &args, deadline_ms)
             }
         }
     };
@@ -1887,6 +1938,36 @@ mod tests {
             .expect("compile");
         let result = crush_vm::run_with_caps(&ok, &quotas, Some(&caps)).unwrap();
         assert_eq!(result.output, "woke\n");
+    }
+
+    // Track A: two green tasks sleeping via `async.sleep` overlap concurrently
+    // instead of blocking the single OS thread serially.
+    #[test]
+    fn async_sleep_overlaps_across_spawned_tasks() {
+        let src = r#"
+fn snooze(tag) {
+    await async.sleep(80)
+    return tag
+}
+let a = spawn snooze("a")
+let b = spawn snooze("b")
+io.print(await a)
+io.print(await b)
+"#;
+        let prog = crate::compile::compile_crush_source(src).expect("compile");
+        let caps = HostCapsBuilder::new().time(true).build();
+        let quotas = crush_vm::Quotas {
+            max_wall_time_ms: 5_000,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let result = crush_vm::run_with_caps(&prog, &quotas, Some(&caps)).expect("run");
+        let elapsed = start.elapsed();
+        assert_eq!(result.output, "a\nb\n");
+        assert!(
+            elapsed < std::time::Duration::from_millis(150),
+            "two 80ms async.sleeps should overlap (<150ms), took {elapsed:?}"
+        );
     }
 
     #[test]

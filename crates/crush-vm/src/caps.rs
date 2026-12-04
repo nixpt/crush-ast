@@ -322,6 +322,42 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             privileged: false,
             summary: "single-character string from a Unicode codepoint (the str.* name for conv.chr)",
         });
+        // Cooperative green-thread channels (Track A async concurrency).
+        reg(CapabilitySpec {
+            name: "chan.new",
+            argc: None,
+            returns: true,
+            privileged: false,
+            summary: "chan.new(cap?): create a green-thread channel (unbuffered if cap omitted/0)",
+        });
+        reg(CapabilitySpec {
+            name: "chan.send",
+            argc: Some(2),
+            returns: true,
+            privileged: false,
+            summary: "chan.send(ch, val): send a value on a channel, parking if full",
+        });
+        reg(CapabilitySpec {
+            name: "chan.recv",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "chan.recv(ch): receive from a channel, parking if empty (null when closed)",
+        });
+        reg(CapabilitySpec {
+            name: "chan.try_recv",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "chan.try_recv(ch): non-blocking receive -> { ok, value, closed }",
+        });
+        reg(CapabilitySpec {
+            name: "chan.close",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "chan.close(ch): close a channel and wake all waiting tasks",
+        });
         m
     })
 }

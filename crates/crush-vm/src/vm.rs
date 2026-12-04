@@ -928,6 +928,31 @@ pub fn raise_fault_to_handler<F>(
     Err(err)
 }
 
+/// Why a green thread is currently parked in the scheduler.
+pub enum WaitState {
+    None,
+    /// Parked in `AWAIT` waiting for green thread `id` to finish.
+    Task(u64),
+    /// Parked on a non-blocking host capability (`HostCap::start_async`).
+    Cap {
+        cap_name: String,
+        #[cfg(feature = "transcript")]
+        recorded_args: Vec<Value>,
+        op: Box<dyn crate::host::PendingCapOp>,
+        wake_at: Option<std::time::Instant>,
+    },
+    /// Parked in `chan.recv(ch)` waiting for a value or close.
+    ChanRecv(u64),
+    /// Parked in `chan.send(ch, val)` waiting for space, a receiver, or close.
+    ChanSend(u64),
+}
+
+impl WaitState {
+    pub fn is_none(&self) -> bool {
+        matches!(self, WaitState::None)
+    }
+}
+
 /// Per-thread execution state for the green-thread scheduler.
 pub struct GreenThread {
     pub ip: usize,
@@ -937,7 +962,7 @@ pub struct GreenThread {
     pub steps: usize,
     pub done: bool,
     pub yielded: bool,
-    pub waiting_for: Option<u64>,
+    pub wait: WaitState,
     pub return_value: Option<Value>,
     pub out_parts: Vec<String>,
     pub out_len: usize,
@@ -959,7 +984,7 @@ impl GreenThread {
             steps: 0,
             done: false,
             yielded: false,
-            waiting_for: None,
+            wait: WaitState::None,
             return_value: None,
             out_parts: Vec::new(),
             out_len: 0,
@@ -981,7 +1006,7 @@ impl GreenThread {
             steps: 0,
             done: false,
             yielded: false,
-            waiting_for: None,
+            wait: WaitState::None,
             return_value: None,
             out_parts: Vec::new(),
             out_len: 0,

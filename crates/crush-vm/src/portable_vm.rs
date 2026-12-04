@@ -119,6 +119,8 @@ struct GreenTask {
     result: Option<Value>,
     /// Handle id this task is blocked on in `AWAIT`.
     waiting_for: Option<usize>,
+    /// True while parked on a green-thread channel (`chan.send` / `chan.recv`).
+    chan_blocked: bool,
 }
 
 /// Portable bytecode interpreter.
@@ -193,6 +195,8 @@ pub struct PortableVm {
     /// Set by `YIELD`, a blocking `AWAIT`, or a task finishing: switch tasks
     /// after the current instruction.
     switch_requested: bool,
+    /// Per-VM cooperative green-thread channels (Track A).
+    channels: crate::channel::ChannelTable,
     /// Bytecode-level breakpoints (instruction offsets).
     breakpoints: Vec<usize>,
     /// Per-IP counter: how many breakpoint hits have been reported
@@ -302,6 +306,7 @@ impl PortableVm {
             current_task: 0,
             slice_remaining: TASK_SLICE,
             switch_requested: false,
+            channels: crate::channel::ChannelTable::new(),
             breakpoints: Vec::new(),
             breakpoint_hit: std::collections::HashMap::new(),
             breakpoint_count: std::collections::HashMap::new(),
@@ -1286,6 +1291,13 @@ impl PortableVm {
                         self.emit_part(output);
                     }
                     self.push(results);
+                } else if crate::channel::is_chan_cap(&cap) {
+                    crate::scheduler::check_cap_permitted(
+                        &cap,
+                        self.declared_caps.contains(cap.as_str()),
+                        &self.quotas,
+                    )?;
+                    self.dispatch_chan(&cap, &args)?;
                 } else {
                     // CRUSH-165: `dispatch_cap` consumes the args; keep a copy to hash.
                     #[cfg(feature = "transcript")]
@@ -2766,7 +2778,113 @@ impl PortableVm {
     /// Whether task `i` can run: not finished and not blocked.
     fn task_runnable(&self, i: usize) -> bool {
         let t = &self.tasks[i];
-        !t.done && t.waiting_for.is_none()
+        !t.done && t.waiting_for.is_none() && !t.chan_blocked
+    }
+
+    fn dispatch_chan(&mut self, cap: &str, args: &[Value]) -> Result<(), VmError> {
+        match cap {
+            "chan.new" => {
+                let id = self.channels.create(args)?;
+                self.push(id);
+            }
+            "chan.send" => {
+                let (_, action) = self.channels.send(args, self.current_task)?;
+                match action {
+                    crate::channel::ChanSendAction::Buffered => {
+                        self.push(Value::Bool(true));
+                    }
+                    crate::channel::ChanSendAction::DeliverTo {
+                        receiver_tid,
+                        value,
+                    } => {
+                        self.push(Value::Bool(true));
+                        if let Some(recv) = self.tasks.get_mut(receiver_tid) {
+                            recv.chan_blocked = false;
+                            if let Some(ctx) = recv.ctx.as_mut() {
+                                ctx.stack.push(value);
+                            }
+                        }
+                    }
+                    crate::channel::ChanSendAction::Park => {
+                        if self.tasks.is_empty() {
+                            self.halted = true;
+                        } else {
+                            self.tasks[self.current_task].chan_blocked = true;
+                            self.switch_requested = true;
+                        }
+                    }
+                }
+            }
+            "chan.recv" => {
+                let (_, action) = self.channels.recv(args, self.current_task)?;
+                match action {
+                    crate::channel::ChanRecvAction::Received { value, wake_sender } => {
+                        self.push(value);
+                        if let Some(stid) = wake_sender
+                            && let Some(sender) = self.tasks.get_mut(stid)
+                        {
+                            sender.chan_blocked = false;
+                            if let Some(ctx) = sender.ctx.as_mut() {
+                                ctx.stack.push(Value::Bool(true));
+                            }
+                        }
+                    }
+                    crate::channel::ChanRecvAction::Closed => {
+                        self.push(Value::Null);
+                    }
+                    crate::channel::ChanRecvAction::Park => {
+                        if self.tasks.is_empty() {
+                            self.halted = true;
+                        } else {
+                            self.tasks[self.current_task].chan_blocked = true;
+                            self.switch_requested = true;
+                        }
+                    }
+                }
+            }
+            "chan.try_recv" => {
+                let (res_map, wake_sender) = self.channels.try_recv(args)?;
+                self.push(res_map);
+                if let Some(stid) = wake_sender
+                    && let Some(sender) = self.tasks.get_mut(stid)
+                {
+                    sender.chan_blocked = false;
+                    if let Some(ctx) = sender.ctx.as_mut() {
+                        ctx.stack.push(Value::Bool(true));
+                    }
+                }
+            }
+            "chan.close" => {
+                let close = self.channels.close(args)?;
+                self.push(Value::Null);
+                for rtid in close.wake_receivers {
+                    if let Some(recv) = self.tasks.get_mut(rtid) {
+                        recv.chan_blocked = false;
+                        if let Some(ctx) = recv.ctx.as_mut() {
+                            ctx.stack.push(Value::Null);
+                        }
+                    }
+                }
+                for stid in close.fail_senders {
+                    if let Some(sender) = self.tasks.get_mut(stid) {
+                        sender.chan_blocked = false;
+                        if let Some(ctx) = sender.ctx.as_mut() {
+                            let err = VmError::cap_failed("chan.send", "channel is closed");
+                            let handler_ip = crate::vm::raise_fault_to_handler(
+                                err,
+                                &mut ctx.try_stack,
+                                &mut ctx.call_stack,
+                                &mut ctx.stack,
+                                &mut ctx.captures,
+                            )?;
+                            ctx.ip = handler_ip;
+                        }
+                    }
+                }
+            }
+            _ => return Err(VmError::UnknownCap(cap.to_string())),
+        }
+        Ok(())
     }
 
     /// Park the running task (unless it finished) and resume the next runnable

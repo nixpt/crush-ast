@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use crate::bytecode::{self, *};
 use crate::caps::capabilities;
 use crate::host::HostCaps;
-use crate::vm::{Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult};
+use crate::vm::{Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult, WaitState};
 
 const SLICE_SIZE: usize = 50;
 
@@ -452,6 +452,18 @@ pub(crate) enum StepAction {
     Finish(VmResult),
     /// Thread finished (RET on non-entry frame → pop; on entry → done).
     Done(Option<Value>),
+    /// Cooperative green-thread channel call (`chan.*`), handled in `run_from`
+    /// where the scheduler owns both `threads` and `channels`.
+    ChanCall(String, Vec<Value>),
+    /// Non-blocking host capability returned `HostCapPoll::Pending`: park this
+    /// green thread until the operation completes.
+    ParkCap {
+        cap_name: String,
+        #[cfg(feature = "transcript")]
+        recorded_args: Vec<Value>,
+        op: Box<dyn crate::host::PendingCapOp>,
+        wake_at: Option<std::time::Instant>,
+    },
 }
 
 /// Run a program with the cooperative green-thread scheduler.
@@ -603,29 +615,83 @@ fn run_from(
     // `io.eprint` parts, kept off `shared_out_parts` so stdout stays clean
     // (CRUSH-241). Same shared-across-threads ordering rule.
     let mut shared_err_parts: Vec<String> = Vec::new();
+    // Per-VM cooperative green-thread channels (Track A).
+    let mut channels = crate::channel::ChannelTable::new();
 
     loop {
         // --- round-robin: find a runnable thread ---
         let mut any_runnable = false;
+        let mut any_pending_cap = false;
+        let mut earliest_wake: Option<std::time::Instant> = None;
         let start_scan = current;
         loop {
-            // A thread awaiting one that has already finished gets its result
-            // now. The wake-up in `StepAction::Done` only reaches threads that
-            // were already waiting, so `spawn; yield; await` (the task finishing
-            // during the yield) used to block forever and end the program early.
-            if let Some(target) = threads[current].waiting_for {
-                let target = target as usize;
-                if target >= threads.len() || threads[target].done {
-                    let rv = threads
-                        .get(target)
-                        .and_then(|t| t.return_value.clone())
-                        .unwrap_or(Value::Null);
-                    threads[current].waiting_for = None;
-                    threads[current].stack.push(rv);
+            // Wake parked threads whose wait condition has resolved.
+            match &mut threads[current].wait {
+                WaitState::Task(target) => {
+                    let target = *target as usize;
+                    if target >= threads.len() || threads[target].done {
+                        let rv = threads
+                            .get(target)
+                            .and_then(|t| t.return_value.clone())
+                            .unwrap_or(Value::Null);
+                        threads[current].wait = WaitState::None;
+                        threads[current].stack.push(rv);
+                    }
                 }
+                WaitState::Cap { op, wake_at, .. } => {
+                    match op.poll() {
+                        crate::host::PendingPoll::Ready(res) => {
+                            let WaitState::Cap {
+                                cap_name,
+                                #[cfg(feature = "transcript")]
+                                recorded_args,
+                                ..
+                            } = std::mem::replace(&mut threads[current].wait, WaitState::None)
+                            else {
+                                unreachable!()
+                            };
+                            let mapped =
+                                map_host_cap_result(&cap_name, quotas.max_wall_time_ms, res);
+                            #[cfg(feature = "transcript")]
+                            crate::transcript::active::cap(
+                                &cap_name,
+                                &recorded_args,
+                                match &mapped {
+                                    Ok(v) => crate::transcript::CapOutcome::Value(v),
+                                    Err(e) => crate::transcript::CapOutcome::Error(e),
+                                },
+                            );
+                            match mapped {
+                                Ok(v) => threads[current].stack.push(v),
+                                Err(err) => {
+                                    let t = &mut threads[current];
+                                    let handler_ip = crate::vm::raise_fault_to_handler(
+                                        err,
+                                        &mut t.try_stack,
+                                        &mut t.call_stack,
+                                        &mut t.stack,
+                                        &mut t.captures,
+                                    )?;
+                                    t.ip = handler_ip;
+                                }
+                            }
+                        }
+                        crate::host::PendingPoll::Pending { wake_at: next } => {
+                            *wake_at = next;
+                            any_pending_cap = true;
+                            if let Some(w) = next {
+                                earliest_wake = Some(match earliest_wake {
+                                    Some(prev) => prev.min(w),
+                                    None => w,
+                                });
+                            }
+                        }
+                    }
+                }
+                WaitState::None | WaitState::ChanRecv(_) | WaitState::ChanSend(_) => {}
             }
             let t = &threads[current];
-            if !t.done && t.waiting_for.is_none() {
+            if !t.done && t.wait.is_none() {
                 any_runnable = true;
                 break;
             }
@@ -635,6 +701,23 @@ fn run_from(
             }
         }
         if !any_runnable {
+            if any_pending_cap {
+                if let Some((deadline, limit_ms)) = wall {
+                    crate::wall::check(deadline, limit_ms)?;
+                }
+                let now = std::time::Instant::now();
+                let mut sleep_dur = std::time::Duration::from_millis(5);
+                if let Some(w) = earliest_wake {
+                    sleep_dur = sleep_dur.min(w.saturating_duration_since(now));
+                }
+                if let Some((deadline, _)) = wall {
+                    sleep_dur = sleep_dur.min(deadline.saturating_duration_since(now));
+                }
+                if !sleep_dur.is_zero() {
+                    std::thread::sleep(sleep_dur);
+                }
+                continue;
+            }
             // Every thread is done or blocked — return main thread result
             // with output from the shared buffer (all threads' prints in order).
             let main = &threads[0];
@@ -773,8 +856,8 @@ fn run_from(
                 // Capture return value before iterating to avoid aliasing.
                 let rv = threads[current].return_value.clone().unwrap_or(Value::Null);
                 for (i, thread) in threads.iter_mut().enumerate() {
-                    if i != current && thread.waiting_for == Some(current as u64) {
-                        thread.waiting_for = None;
+                    if i != current && matches!(thread.wait, WaitState::Task(id) if id == current as u64) {
+                        thread.wait = WaitState::None;
                         thread.stack.push(rv.clone());
                     }
                 }
@@ -791,6 +874,125 @@ fn run_from(
                         stack: threads[0].stack.clone(),
                         return_value: threads[0].return_value.clone(),
                     });
+                }
+            }
+            StepAction::ParkCap {
+                cap_name,
+                #[cfg(feature = "transcript")]
+                recorded_args,
+                op,
+                wake_at,
+            } => {
+                threads[current].ip = next_ip;
+                threads[current].wait = WaitState::Cap {
+                    cap_name,
+                    #[cfg(feature = "transcript")]
+                    recorded_args,
+                    op,
+                    wake_at,
+                };
+                threads[current].yielded = true;
+            }
+            StepAction::ChanCall(cap, args) => {
+                threads[current].ip = next_ip;
+                let chan_res: Result<(), VmError> = (|| {
+                    match cap.as_str() {
+                        "chan.new" => {
+                            let id = channels.create(&args)?;
+                            threads[current].stack.push(id);
+                        }
+                        "chan.send" => {
+                            let (ch_id, action) = channels.send(&args, current)?;
+                            match action {
+                                crate::channel::ChanSendAction::Buffered => {
+                                    threads[current].stack.push(Value::Bool(true));
+                                }
+                                crate::channel::ChanSendAction::DeliverTo {
+                                    receiver_tid,
+                                    value,
+                                } => {
+                                    threads[current].stack.push(Value::Bool(true));
+                                    if let Some(recv) = threads.get_mut(receiver_tid) {
+                                        recv.wait = WaitState::None;
+                                        recv.stack.push(value);
+                                    }
+                                }
+                                crate::channel::ChanSendAction::Park => {
+                                    threads[current].wait = WaitState::ChanSend(ch_id);
+                                    threads[current].yielded = true;
+                                }
+                            }
+                        }
+                        "chan.recv" => {
+                            let (ch_id, action) = channels.recv(&args, current)?;
+                            match action {
+                                crate::channel::ChanRecvAction::Received { value, wake_sender } => {
+                                    threads[current].stack.push(value);
+                                    if let Some(stid) = wake_sender
+                                        && let Some(sender) = threads.get_mut(stid)
+                                    {
+                                        sender.wait = WaitState::None;
+                                        sender.stack.push(Value::Bool(true));
+                                    }
+                                }
+                                crate::channel::ChanRecvAction::Closed => {
+                                    threads[current].stack.push(Value::Null);
+                                }
+                                crate::channel::ChanRecvAction::Park => {
+                                    threads[current].wait = WaitState::ChanRecv(ch_id);
+                                    threads[current].yielded = true;
+                                }
+                            }
+                        }
+                        "chan.try_recv" => {
+                            let (res_map, wake_sender) = channels.try_recv(&args)?;
+                            threads[current].stack.push(res_map);
+                            if let Some(stid) = wake_sender
+                                && let Some(sender) = threads.get_mut(stid)
+                            {
+                                sender.wait = WaitState::None;
+                                sender.stack.push(Value::Bool(true));
+                            }
+                        }
+                        "chan.close" => {
+                            let close = channels.close(&args)?;
+                            threads[current].stack.push(Value::Null);
+                            for rtid in close.wake_receivers {
+                                if let Some(recv) = threads.get_mut(rtid) {
+                                    recv.wait = WaitState::None;
+                                    recv.stack.push(Value::Null);
+                                }
+                            }
+                            for stid in close.fail_senders {
+                                if let Some(sender) = threads.get_mut(stid) {
+                                    sender.wait = WaitState::None;
+                                    let err =
+                                        VmError::cap_failed("chan.send", "channel is closed");
+                                    let handler_ip = crate::vm::raise_fault_to_handler(
+                                        err,
+                                        &mut sender.try_stack,
+                                        &mut sender.call_stack,
+                                        &mut sender.stack,
+                                        &mut sender.captures,
+                                    )?;
+                                    sender.ip = handler_ip;
+                                }
+                            }
+                        }
+                        _ => return Err(VmError::UnknownCap(cap)),
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = chan_res {
+                    let t = &mut threads[current];
+                    let handler_ip = crate::vm::raise_fault_to_handler(
+                        err,
+                        &mut t.try_stack,
+                        &mut t.call_stack,
+                        &mut t.stack,
+                        &mut t.captures,
+                    )?;
+                    t.ip = handler_ip;
                 }
             }
         }
@@ -1617,6 +1819,64 @@ fn execute_one(
                     crate::block_capture::emit(captures, out_parts, output);
                 }
                 push!(results);
+            } else if crate::channel::is_chan_cap(&cap) {
+                check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)?;
+                return Ok(StepAction::ChanCall(cap, args));
+            } else if !capabilities().contains_key(cap.as_str())
+                && let Some(handler) = host_caps.and_then(|h| h.get(&cap))
+            {
+                #[cfg(feature = "transcript")]
+                let recorded_args = args.clone();
+                let precheck = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)
+                    .and_then(|()| {
+                        let spec = handler.spec();
+                        if let Some(expected) = spec.argc
+                            && args.len() != expected
+                        {
+                            return Err(VmError::CapArity {
+                                cap: cap.clone(),
+                                expected,
+                                got: args.len(),
+                            });
+                        }
+                        crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)
+                    });
+                let deadline_ms = match precheck {
+                    Ok(ms) => ms,
+                    Err(e) => {
+                        #[cfg(feature = "transcript")]
+                        crate::transcript::active::cap(
+                            &cap,
+                            &recorded_args,
+                            crate::transcript::CapOutcome::Error(&e),
+                        );
+                        return Err(e);
+                    }
+                };
+                match handler.start_async(args, deadline_ms) {
+                    crate::host::HostCapPoll::Ready(res) => {
+                        let mapped = map_host_cap_result(&cap, quotas.max_wall_time_ms, res);
+                        #[cfg(feature = "transcript")]
+                        crate::transcript::active::cap(
+                            &cap,
+                            &recorded_args,
+                            match &mapped {
+                                Ok(v) => crate::transcript::CapOutcome::Value(v),
+                                Err(e) => crate::transcript::CapOutcome::Error(e),
+                            },
+                        );
+                        push!(mapped?);
+                    }
+                    crate::host::HostCapPoll::Pending { op, wake_at } => {
+                        return Ok(StepAction::ParkCap {
+                            cap_name: cap,
+                            #[cfg(feature = "transcript")]
+                            recorded_args,
+                            op,
+                            wake_at,
+                        });
+                    }
+                }
             } else {
                 // CRUSH-165: `dispatch_cap` consumes the args; keep a copy to hash.
                 #[cfg(feature = "transcript")]
@@ -2240,7 +2500,7 @@ fn execute_one(
         AWAIT => {
             let handle = pop!();
             if let Value::Handle(target_id) = handle {
-                thread.waiting_for = Some(target_id);
+                thread.wait = WaitState::Task(target_id);
                 // Scheduler will skip this thread until target finishes
                 return Ok(StepAction::Continue);
             }
@@ -2694,31 +2954,40 @@ fn dispatch_cap(
                 got: args.len(),
             });
         }
-        return match handler
-            .call_with_deadline(
-                args,
-                crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
-            )
-        {
-            // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
-            // leaves Null: the compiler only knows the built-ins' arity, so it pops
-            // the result of every host call, and `let x = fs.write(..)` stores one
-            // (CRUSH-183: these used to end every program with `stack underflow`).
-            Ok(v) => Ok(Some(v.unwrap_or(Value::Null))),
-            Err(crate::host::HostCapError::Timeout) => Err(VmError::CapTimeout {
-                cap: cap.to_string(),
-                limit_ms: quotas.max_wall_time_ms,
-            }),
-            Err(crate::host::HostCapError::Message(msg)) => Err(VmError::cap_failed(cap, msg)),
-            Err(crate::host::HostCapError::TimedOut {
-                timeout_ms,
-                message,
-            }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
-            Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
-        };
+        let res = handler.call_with_deadline(
+            args,
+            crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
+        );
+        return map_host_cap_result(cap, quotas.max_wall_time_ms, res).map(Some);
     }
 
     Err(VmError::UnknownCap(cap.to_string()))
+}
+
+/// Map a `HostCap` result into the VM's stack value or error (shared by sync
+/// `dispatch_cap` and async `WaitState::Cap` completion).
+pub(crate) fn map_host_cap_result(
+    cap: &str,
+    max_wall_time_ms: u64,
+    res: Result<Option<Value>, crate::host::HostCapError>,
+) -> Result<Value, VmError> {
+    match res {
+        // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
+        // leaves Null: the compiler only knows the built-ins' arity, so it pops
+        // the result of every host call, and `let x = fs.write(..)` stores one
+        // (CRUSH-183: these used to end every program with `stack underflow`).
+        Ok(v) => Ok(v.unwrap_or(Value::Null)),
+        Err(crate::host::HostCapError::Timeout) => Err(VmError::CapTimeout {
+            cap: cap.to_string(),
+            limit_ms: max_wall_time_ms,
+        }),
+        Err(crate::host::HostCapError::Message(msg)) => Err(VmError::cap_failed(cap, msg)),
+        Err(crate::host::HostCapError::TimedOut {
+            timeout_ms,
+            message,
+        }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+        Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
+    }
 }
 
 #[cfg(test)]
