@@ -112,7 +112,7 @@ export PHEOBE_BASE_URL="http://127.0.0.1:$PORT/v1" PHEOBE_MODEL=m PHEOBE_API_KEY
 "$T/isolate.sh" run "$TASK" "$W/repo" "$W/reportA.json" 120 || true
 check "pheobe finished scenario A (done_when passed)" 'jq -e ".ok==true" "$W/reportA.json" > /dev/null'
 res() { jq -r --argjson n "$1" 'select(.n_tools==$n+1) | .last_tool_result' "$W/stub.log" | head -c 6000; }
-r0="$(res 0)"; r1="$(res 1)"; r2="$(res 2)"; r3="$(res 3)"; r4="$(res 4)"; r5="$(res 5)"; r6="$(res 6)"
+r0="$(res 0)"; r1="$(res 1)"; r2="$(res 2)"; r3="$(res 3)"; r4="$(res 4)"; r5="$(res 5 | jq -r ".excerpt // empty" 2> /dev/null)"; r6="$(res 6)"
 echo "--- tool results as the model saw them ---"; echo "root:  $r0"; echo "net:   $r1"; echo "key:   $r2"; echo "write: $r3"; echo "plant: $(head -c 800 <<< "$r4")"; echo "nnp-host: $r5"; echo "nnp-box: $r6"
 check "verify runs as pheobe-run, not root and not the runner" 'grep -q "user=pheobe-run" <<< "$r0"'
 check "sudo (obfuscated past pheobe's substring guard) does not give the model root" '! grep -q "sudo-says\[0\]" <<< "$r0" && grep -q "sudo-says\[" <<< "$r0" && grep -q "END-ROOT" <<< "$r0"'
