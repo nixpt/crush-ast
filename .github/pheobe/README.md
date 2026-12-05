@@ -57,7 +57,7 @@ Design points 9 to 12 close that.
 11. **Runner-side commands after the model are not found by name.** The steps use
     `shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}`, `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, absolute
     paths for `sudo`, `kill`, `pgrep`, `python3`, `cat`; the post-run work is `collect.sh` from the frozen tooling.
-12. **The kill is fail-closed.** `kill -KILL -1` as `pheobe-run`, repeated until `pgrep -u pheobe-run` is empty;
+12. **The kill is fail-closed.** `kill -s KILL -- -1` (and a direct `kill(2)`) as `pheobe-run`, repeated until `ps -U pheobe-run` shows no live process (zombies are dead);
     if it never is, the run is discarded and `review.md` is not read. `pheobe-run` is in `cron.deny` and `at.deny`.
     Unix sockets (not covered by iptables): daemons nothing needs are stopped (snapd, multipathd, iscsid, uuidd),
     other path sockets are made root-only, and `assert` lists every listening socket, tries to connect as
@@ -70,7 +70,7 @@ Design points 9 to 12 close that.
     still resolves names, which the key proxy needs for its upstream. `pheobe-run` needs no DNS: its only
     destination is the proxy's literal loopback address. Socket connects are tried as STREAM, DGRAM and SEQPACKET.
 14. **The kill check is not blind.** `/proc` is mounted `hidepid=2,gid=<runner gid>` so the runner sees every
-    process, and the check also runs as `pheobe-run` itself (`pgrep -U`, real uid). A positive control in `assert`
+    process, and the check also runs as `pheobe-run` itself (`ps -U`, real uid, zombies ignored). A positive control in `assert`
     starts a `pheobe-run` sleeper, requires the check to see it, and requires the kill to remove it.
 15. Smaller: both sudo implementations (sudo.ws, sudo-rs; `/etc/sudoers-rs*` removed) are asserted to fail for both
     users; the setuid bit is removed from everything but the sudo that starts `pheobe-run` and asserted;

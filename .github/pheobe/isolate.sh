@@ -67,11 +67,14 @@ show_procs() { /usr/bin/ps -U "$PUSER" -o pid=,ppid=,stat=,etime=,args= 2> /dev/
 kill_all() {
     local _
     for _ in $(seq 1 100); do
-        sudo -n -u "$PUSER" /usr/bin/kill -KILL -1 2> /dev/null || true
-        [ "$(count_procs)" = 0 ] && return 0
+        # procps kill and a direct kill(2) call; stderr kept for the diagnostics when it fails
+        sudo -n -u "$PUSER" /usr/bin/kill -s KILL -- -1 2> "${TMPDIR:-/tmp}/.kill-err.$$" || true
+        sudo -n -u "$PUSER" /usr/bin/python3 -c 'import os,signal; os.kill(-1, signal.SIGKILL)' 2>> "${TMPDIR:-/tmp}/.kill-err.$$" || true
+        [ "$(count_procs)" = 0 ] && { rm -f "${TMPDIR:-/tmp}/.kill-err.$$"; return 0; }
         sleep 0.1
     done
     show_procs
+    sed 's/^/isolate:   kill said: /' "${TMPDIR:-/tmp}/.kill-err.$$" >&2 2> /dev/null || true
     return 1
 }
 
