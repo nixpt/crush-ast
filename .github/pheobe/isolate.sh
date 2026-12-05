@@ -137,6 +137,9 @@ setup)
     done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
     echo "isolate: abstract unix sockets and their owners (root view):" >&2
     sudo ss -xlnpH 2> /dev/null | awk '$5 ~ /^@/' | sed 's/^/isolate:   /' >&2 || true
+    # systemd-udevd's worker/manager datagram socket (autobind name): udev ignores messages not sent by root, so it is
+    # allowed; recorded here (root view) because only root can see the owner
+    sudo ss -xlnpH 2> /dev/null | awk '$5 ~ /^@/ && /systemd-udevd|udev-worker/ {print $5}' | sort -u | sudo tee /run/pheobe-allowed-sockets > /dev/null
     # ---- no cron or at job can outlive the kill ----
     for f in /etc/cron.deny /etc/at.deny; do
         sudo touch "$f"; grep -qx "$PUSER" "$f" 2> /dev/null || echo "$PUSER" | sudo tee -a "$f" > /dev/null
@@ -286,11 +289,12 @@ assert)
     # unix sockets are outside iptables: list them, try to connect as pheobe-run, compare with an allowlist
     command -v ss > /dev/null || bad "ss is missing: cannot list unix sockets"
     allow="$SOCK_ALLOW"
+    allowed_extra="$(cat /run/pheobe-allowed-sockets 2> /dev/null || true)"
     while read -r sock; do
         [ -n "$sock" ] || continue
         mode="-"; [[ "$sock" == @* ]] || mode="$(stat -c '%a %U' "$sock" 2> /dev/null || echo '?')"
         got="$(can_connect "$PUSER" "$sock")"
-        if [ "$got" = yes ] && ! [[ "$sock" =~ $allow ]]; then bad "$PUSER can connect to unix socket $sock (mode $mode): $(ss -xlnH 2> /dev/null | awk -v s="$sock" '$5 == s')"
+        if [ "$got" = yes ] && ! [[ "$sock" =~ $allow ]] && ! grep -qxF "$sock" <<< "$allowed_extra"; then bad "$PUSER can connect to unix socket $sock (mode $mode): $(ss -xlnH 2> /dev/null | awk -v s="$sock" '$5 == s')"
         else note "unix socket $sock mode $mode: $PUSER connect=$got"; fi
     done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
     exit "$fail"
