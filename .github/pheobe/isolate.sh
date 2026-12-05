@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 # Run pheobe as a separate unprivileged user that cannot reach the API key.
 #
 # pheobe 1.4.1 puts only its `bash` tool in a sandbox. Its `verify` tool and its done_when
@@ -6,7 +6,10 @@
 # able to run arbitrary commands as whatever user pheobe runs as. This script makes that harmless:
 #
 #   setup            create user pheobe-run (no sudo, no login shell, own home), tighten /proc and
-#                    ptrace, close the runner's home directory
+#                    ptrace, close the runner's home directory, remove world-write from the system
+#                    (GitHub's Ubuntu image ships /usr/local/bin, /opt, /usr/share as 777: the model
+#                    could plant a "sudo" there that the runner user later runs), take the runner off
+#                    docker (docker = root), keep pheobe-run out of cron and at
 #   egress <port>    pheobe-run may reach ONLY 127.0.0.1:<port> (the key proxy): iptables owner match
 #   drop-sudo        runner loses passwordless root; it may only run commands as pheobe-run
 #   assert <port>    fail loudly unless the above holds (run as the runner user, after drop-sudo)
@@ -16,13 +19,33 @@
 # Runs as the runner user and calls sudo itself, so it works on GitHub-hosted Ubuntu runners
 # (user `runner`, passwordless sudo until drop-sudo). It never prints the API key; it never has it.
 set -euo pipefail
+# Everything the runner user runs from here on is found in root-owned directories only.
+ORIG_PATH="$PATH"
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+sudo() { /usr/bin/sudo "$@"; }
 
 PUSER=pheobe-run
 PBIN=${PHEOBE_BIN:-/opt/pheobe/pheobe}
 RUNNER_USER="${ISOLATE_RUNNER_USER:-$(id -un)}"
 # pheobe-run's home sits next to the runner user's home (no path is hard-coded)
 PHOME="$(dirname "$(getent passwd "$RUNNER_USER" | cut -d: -f6)")/$PUSER"
-PATH_FOR_PHEOBE=/usr/local/bin:/usr/bin:/bin
+PATH_FOR_PHEOBE=/usr/bin:/bin
+
+# directories pheobe-run is allowed to write to (everything else is asserted read-only for it)
+WRITABLE_PRUNE=( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /var/tmp -o -path /var/lock -o -path "$PHOME" )
+local_mounts() { findmnt -rn -o TARGET -t ext2,ext3,ext4,xfs,btrfs,overlay,vfat,f2fs 2> /dev/null || echo /; }
+# docker/containerd sockets, whichever exist
+docker_sockets() { ls /var/run/docker.sock /run/docker.sock /run/containerd/containerd.sock /var/run/containerd/containerd.sock /run/containerd/containerd.sock.ttrpc 2> /dev/null || true; }
+# can <user> connect to this unix socket? (an abstract name starts with @)
+can_connect() {
+    sudo -n -u "$1" env -i PATH=/usr/bin:/bin /usr/bin/python3 -c "
+import socket,sys
+p=sys.argv[1]
+s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(3)
+try:
+    s.connect(('\0'+p[1:]) if p.startswith('@') else p); print('yes')
+except Exception: print('no')" "$2" 2> /dev/null
+}
 
 as_pheobe() { sudo -n -u "$PUSER" env -i HOME="$PHOME" PATH="$PATH_FOR_PHEOBE" LANG=C.UTF-8 "$@"; }
 
@@ -40,6 +63,29 @@ setup)
     sudo chmod go-rwx "$home"
     # nothing for pheobe-run to be reached through
     getent group docker > /dev/null && id -nG "$PUSER" | grep -qw docker && { echo "::error::$PUSER is in the docker group" >&2; exit 1; }
+    # ---- what the image looks like (printed, so the claims are checked on the real image) ----
+    echo "isolate: runner user $RUNNER_USER: $(id)" >&2
+    echo "isolate: members of docker: $(getent group docker || echo none)" >&2
+    echo "isolate: PATH of this step before pinning: ${ORIG_PATH:-?}" >&2
+    # ---- world-writable system files and directories (not sticky, not the scratch areas) ----
+    ww="$(mktemp)"
+    while read -r m; do
+        sudo find "$m" -xdev \( "${WRITABLE_PRUNE[@]}" \) -prune -o -perm -0002 ! -type l ! -type s ! -type c ! -type b ! -type p ! -perm -1000 -print0 2> /dev/null
+    done < <(local_mounts) > "$ww"
+    n="$(tr -cd '\0' < "$ww" | wc -c)"
+    echo "isolate: $n world-writable entries outside /tmp /var/tmp /dev/shm /run before the sweep; by directory:" >&2
+    tr '\0' '\n' < "$ww" | awk -F/ '{print "/"$2"/"$3}' | sort | uniq -c | sort -rn | head -15 | sed 's/^/isolate:   /' >&2
+    echo "isolate: directories of the original PATH that others can write: $(for d in $(echo "$ORIG_PATH" | tr : ' '); do [ -d "$d" ] && [ ! -L "$d" ] && [ "$(( 8#$(stat -c %a "$d") & 2 ))" != 0 ] && stat -c '%n(%a)' "$d"; done | tr '\n' ' ')" >&2
+    sudo xargs -0r -a "$ww" chmod o-w 2> /dev/null || true
+    rm -f "$ww"
+    # ---- docker is root: the runner user (and pheobe-run) must not be able to use it ----
+    if getent group docker > /dev/null; then sudo gpasswd -d "$RUNNER_USER" docker > /dev/null 2>&1 || true; fi
+    sudo systemctl stop docker.socket docker.service containerd.service > /dev/null 2>&1 || true
+    for sock in $(docker_sockets); do sudo chmod 600 "$sock" 2> /dev/null || true; done
+    # ---- no cron or at job can outlive the kill ----
+    for f in /etc/cron.deny /etc/at.deny; do
+        sudo touch "$f"; grep -qx "$PUSER" "$f" 2> /dev/null || echo "$PUSER" | sudo tee -a "$f" > /dev/null
+    done
     echo "isolate: user $PUSER ready (groups: $(id -nG "$PUSER"))" >&2
     ;;
 egress)
@@ -47,9 +93,8 @@ egress)
     [[ "$port" =~ ^[0-9]+$ ]] || { echo "bad port" >&2; exit 2; }
     sudo iptables -I OUTPUT 1 -m owner --uid-owner "$PUSER" -j REJECT
     sudo iptables -I OUTPUT 1 -m owner --uid-owner "$PUSER" -o lo -p tcp -d 127.0.0.1 --dport "$port" -j ACCEPT
-    if command -v ip6tables > /dev/null; then
-        sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$PUSER" -j REJECT || echo "::warning::ip6tables rule failed" >&2
-    fi
+    command -v ip6tables > /dev/null || { echo "::error::ip6tables is missing: IPv6 egress cannot be closed" >&2; exit 1; }
+    sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$PUSER" -j REJECT || { echo "::error::ip6tables rule failed" >&2; exit 1; }
     echo "isolate: $PUSER may reach only 127.0.0.1:$port" >&2
     ;;
 drop-sudo)
@@ -68,15 +113,18 @@ drop-sudo)
     ;;
 assert)
     port="${1:?port}"
+    set +e   # every check reports through bad(); a failing probe command must not end the script early
     fail=0
     ok() { echo "isolate assert ok:   $*" >&2; }
+    note() { echo "isolate assert note: $*" >&2; }
     bad() { echo "::error::isolate assert FAILED: $*" >&2; fail=1; }
     if sudo -n true 2> /dev/null; then bad "runner has root"; else ok "runner: sudo -n true fails"; fi
-    if as_pheobe sudo -n true 2> /dev/null; then bad "$PUSER has sudo"; else ok "$PUSER: sudo -n true fails"; fi
-    for u in https://example.com http://169.254.169.254/ http://127.0.0.1:1/; do
-        if as_pheobe curl -sS -m 6 -o /dev/null "$u" 2> /dev/null; then bad "$PUSER reached $u"; else ok "$PUSER cannot reach $u"; fi
+    if as_pheobe /usr/bin/sudo -n true 2> /dev/null; then bad "$PUSER has sudo"; else ok "$PUSER: sudo -n true fails"; fi
+    # egress: names prove only DNS; literal IPv4 and IPv6 addresses prove the IP path
+    for u in https://example.com http://169.254.169.254/ http://127.0.0.1:1/ http://1.1.1.1/ "http://[2606:4700:4700::1111]/"; do
+        if as_pheobe /usr/bin/curl -g -sS -m 6 -o /dev/null "$u" 2> /dev/null; then bad "$PUSER reached $u"; else ok "$PUSER cannot reach $u"; fi
     done
-    if as_pheobe python3 -c "import socket;socket.create_connection(('127.0.0.1',$port),3)" 2> /dev/null; then ok "$PUSER can reach the proxy port $port"; else bad "$PUSER cannot reach the proxy port $port"; fi
+    if as_pheobe /usr/bin/python3 -c "import socket;socket.create_connection(('127.0.0.1',$port),3)" 2> /dev/null; then ok "$PUSER can reach the proxy port $port"; else bad "$PUSER cannot reach the proxy port $port"; fi
     for f in "${GITHUB_ENV:-}" "${GITHUB_OUTPUT:-}" "${GITHUB_PATH:-}" "${GITHUB_STEP_SUMMARY:-}"; do
         [ -n "$f" ] || continue
         if as_pheobe sh -c ": >> '$f'" 2> /dev/null; then bad "$PUSER can write $f"; else ok "$PUSER cannot write $(basename "$f")"; fi
@@ -84,6 +132,65 @@ assert)
     home="$(getent passwd "$RUNNER_USER" | cut -d: -f6)"
     if as_pheobe ls "$home" > /dev/null 2>&1; then bad "$PUSER can list $home"; else ok "$PUSER cannot list the runner home"; fi
     [ "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null || echo 0)" -ge 1 ] && ok "ptrace_scope >= 1" || bad "ptrace_scope < 1"
+
+    # nothing outside its home and the scratch areas may be writable for pheobe-run (a planted "sudo" in
+    # /usr/local/bin would be run by the runner user later)
+    wr="$(mktemp)"
+    while read -r m; do
+        as_pheobe find "$m" -xdev \( "${WRITABLE_PRUNE[@]}" \) -prune -o -writable ! -type l ! -type s -printf '%m %p\n' 2> /dev/null
+    done < <(local_mounts) > "$wr"
+    hard=""; nsticky=0
+    while read -r m p; do
+        [ -n "$p" ] || continue
+        if (( (8#$m & 8#1000) != 0 )); then nsticky=$((nsticky + 1)); else hard+="$p"$'\n'; fi
+    done < "$wr"
+    hard="$(printf '%s' "$hard" | sed '/^$/d')"
+    if [ -n "$hard" ]; then bad "$PUSER can write outside its home and the scratch areas:"; printf '%s\n' "$hard" | head -30 | sed 's/^/    /' >&2; else ok "$PUSER can write nothing outside its home and /tmp /var/tmp /dev/shm /run (sticky dirs it may fill: $nsticky)"; fi
+    rm -f "$wr"
+    for p in /opt/pheobe /opt/pheobe/pheobe "$PBIN" /usr/local/bin /usr/bin /etc/passwd /etc/sudoers; do
+        [ -e "$p" ] || continue
+        if as_pheobe sh -c "[ -w '$p' ]"; then bad "$PUSER can write $p"; fi
+    done
+
+    # docker (and containerd) are root: neither user may use them
+    if [ -x /usr/bin/docker ]; then
+        if timeout 15 /usr/bin/docker info > /dev/null 2>&1; then bad "$RUNNER_USER can use docker"; else ok "docker info fails for $RUNNER_USER"; fi
+        if as_pheobe timeout 15 /usr/bin/docker info > /dev/null 2>&1; then bad "$PUSER can use docker"; else ok "docker info fails for $PUSER"; fi
+    else ok "docker is not installed"; fi
+    for sock in $(docker_sockets); do
+        for u in "$RUNNER_USER" "$PUSER"; do
+            if [ "$(can_connect "$u" "$sock")" = yes ]; then bad "$u can connect to $sock"; else ok "$u cannot connect to $sock"; fi
+        done
+    done
+    if getent group docker | grep -qw "$RUNNER_USER"; then bad "$RUNNER_USER is still a member of the docker group"; fi
+
+    # other root-equivalent paths for the runner user without sudo
+    note "runner groups now: $(id -nG)"
+    bad_groups="$(getent group docker lxd disk shadow kmem sudo admin root 2> /dev/null | awk -F: -v u="$RUNNER_USER" '{n=split($4,a,","); for(i=1;i<=n;i++) if(a[i]==u) print $1}' | tr '\n' ' ')"
+    [ -z "$bad_groups" ] && ok "$RUNNER_USER is in no privileged group (docker lxd disk shadow kmem sudo admin root)" || bad "$RUNNER_USER is in: $bad_groups"
+    for d in /etc /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /etc/cron.d /etc/profile.d /etc/ld.so.conf.d /etc/sudoers.d /etc/pam.d /usr/lib /usr/sbin; do
+        [ -d "$d" ] || continue
+        if [ -w "$d" ]; then bad "$RUNNER_USER can write $d"; fi
+    done
+    for f in /etc/passwd /etc/shadow /etc/sudoers /etc/ld.so.preload; do
+        [ -e "$f" ] || continue
+        if [ -w "$f" ]; then bad "$RUNNER_USER can write $f"; fi
+    done
+    ok "$RUNNER_USER cannot write /etc, the systemd unit dirs, cron.d, profile.d, pam.d, sudoers.d"
+    note "setuid-root binaries (not asserted, listed): $(find /usr /bin /sbin /opt -xdev -perm -4000 -user root -type f 2> /dev/null | tr '\n' ' ')"
+    note "cron/at: $(systemctl is-active cron atd 2> /dev/null | tr '\n' ' ') ; deny files list $PUSER: $(grep -lx "$PUSER" /etc/cron.deny /etc/at.deny 2> /dev/null | tr '\n' ' ')"
+    for f in /etc/cron.deny /etc/at.deny; do grep -qx "$PUSER" "$f" 2> /dev/null || bad "$PUSER is not in $f"; done
+
+    # unix sockets are outside iptables: list them, try to connect as pheobe-run, compare with an allowlist
+    command -v ss > /dev/null || bad "ss is missing: cannot list unix sockets"
+    allow='^(/var)?/run/dbus/system_bus_socket$|^/run/systemd/(journal/.*|userdb/.*|resolve/.*)$|^/dev/log$'
+    while read -r sock; do
+        [ -n "$sock" ] || continue
+        mode="-"; [[ "$sock" == @* ]] || mode="$(stat -c '%a %U' "$sock" 2> /dev/null || echo '?')"
+        got="$(can_connect "$PUSER" "$sock")"
+        if [ "$got" = yes ] && ! [[ "$sock" =~ $allow ]]; then bad "$PUSER can connect to unix socket $sock (mode $mode)"
+        else note "unix socket $sock mode $mode: $PUSER connect=$got"; fi
+    done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
     exit "$fail"
     ;;
 run)
@@ -95,16 +202,27 @@ run)
     tar -C "$repo" -cf - . | as_pheobe tar -C "$work" -xf -
     jq --arg repo "$work" '.repo = $repo' "$task" | as_pheobe tee "$PHOME/task.json" > /dev/null
     rc=0
-    ( cd "$PHOME" && timeout "$secs" sudo -n -u "$PUSER" env -i HOME="$PHOME" PATH="$PATH_FOR_PHEOBE" LANG=C.UTF-8 \
+    ( cd "$PHOME" && timeout "$secs" /usr/bin/sudo -n -u "$PUSER" env -i HOME="$PHOME" PATH="$PATH_FOR_PHEOBE" LANG=C.UTF-8 \
         PHEOBE_BASE_URL="$PHEOBE_BASE_URL" PHEOBE_MODEL="$PHEOBE_MODEL" PHEOBE_PROVIDER=openai PHEOBE_MEMORY=none \
         PHEOBE_API_KEY="$PHEOBE_API_KEY" PHEOBE_TIMEOUT_SECS="${PHEOBE_TIMEOUT_SECS:-900}" PHEOBE_LEARNING_DIR="$PHOME/learning" \
         "$PBIN" run "$PHOME/task.json" --json ) > "$out.raw" || rc=$?
-    if jq -e 'type == "object" and has("ok")' "$out.raw" > /dev/null 2>&1; then jq . "$out.raw" > "$out"
-    else jq -n --argjson rc "$rc" '{ok:false, blocked:("pheobe exited " + ($rc|tostring) + " without a JSON report")}' > "$out"; fi
+    # nothing of the model's may keep running (and rewriting review.md) while we read it. kill(-1) walks
+    # the task list under a lock, so a process that keeps forking cannot slip past it. Fail closed.
+    killed=0
+    for _ in $(seq 1 100); do
+        sudo -n -u "$PUSER" /usr/bin/kill -KILL -1 2> /dev/null || true
+        if ! /usr/bin/pgrep -u "$PUSER" > /dev/null 2>&1; then killed=1; break; fi
+        sleep 0.1
+    done
+    if [ "$killed" = 1 ] && jq -e 'type == "object" and has("ok")' "$out.raw" > /dev/null 2>&1; then jq . "$out.raw" > "$out"
+    elif [ "$killed" = 1 ]; then jq -n --argjson rc "$rc" '{ok:false, blocked:("pheobe exited " + ($rc|tostring) + " without a JSON report")}' > "$out"
+    else
+        echo "::error::could not stop every process of $PUSER; discarding the run" >&2
+        jq -n '{ok:false, blocked:"could not stop the pheobe user processes"}' > "$out"; rc=1
+    fi
     rm -f "$out.raw"
-    # nothing of the model's may keep running (and rewriting review.md) while we read it
-    for _ in 1 2 3; do as_pheobe pkill -KILL -u "$PUSER" 2> /dev/null || break; sleep 0.3; done
     echo "isolate: pheobe exit $rc, report $out" >&2
+    [ "$killed" = 1 ] || exit 1
     ;;
 *)
     sed -n '2,19p' "$0" >&2

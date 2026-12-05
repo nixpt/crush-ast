@@ -37,7 +37,8 @@ LOG = sys.argv[4] if len(sys.argv) > 4 else ""
 KEY = sys.stdin.readline().strip()
 TOKEN = open(TOKEN_FILE, encoding="utf-8").read().strip()
 os.environ.pop("PHEOBE_API_KEY", None)
-MAX_BODY = 8 * 1024 * 1024
+MAX_BODY = int(os.environ.get("PROXY_MAX_BODY") or str(2 * 1024 * 1024))  # about a model context
+SOCKET_TIMEOUT = float(os.environ.get("PROXY_SOCKET_TIMEOUT") or "60")
 EXTRA = json.loads(os.environ.get("PROXY_EXTRA_JSON") or "{}")
 STREAM = os.environ.get("PROXY_STREAM") == "1"
 TRIES = 3
@@ -144,6 +145,8 @@ def has_tool_call(data):
 
 
 class H(BaseHTTPRequestHandler):
+    timeout = SOCKET_TIMEOUT  # an idle or slow client cannot hold a thread for ever
+
     def log_message(self, *_a):  # never log request lines
         pass
 

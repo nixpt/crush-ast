@@ -53,4 +53,17 @@ check "oversized Content-Length is refused" '[ "$(curl -sS -m 5 -o /dev/null -w 
 # 4 budgeted requests: the model one, the clamp one, n>1 and non-JSON each took one
 check "request budget: further requests get 429" '[ "$(post g "$BODY")" = 429 ]'
 check "budget refusals reach the log, no key in it" 'grep -q "request budget" "$W/g.plog" && ! grep -q "$CANARY" "$W/g.plog"'
+# body bound and socket timeout
+start h STUB_FAIL=0; proxy h PROXY_MAX_BODY=2000 PROXY_SOCKET_TIMEOUT=1
+BIG="$(python3 -c 'print("{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"" + "a"*3000 + "\"}]}")')"
+check "a body above PROXY_MAX_BODY is refused (413)" '[ "$(post h "$BIG")" = 413 ]'
+check "the default body cap is about a model context (2 MB), not 8 MB" 'grep -q "2 \* 1024 \* 1024" "$P" && ! grep -q "8 \* 1024 \* 1024" "$P"'
+check "an idle client is cut off after the socket timeout" 'python3 -c "
+import socket,time
+s=socket.create_connection((\"127.0.0.1\",$(cat "$W/h.pp")),3); s.settimeout(6)
+s.sendall(b\"POST /v1/chat/completions HTTP/1.1\\r\\nHost: x\\r\\n\")
+t=time.time()
+try: d=s.recv(10)
+except Exception: raise SystemExit(1)
+raise SystemExit(0 if d==b\"\" and time.time()-t<5 else 1)"'
 exit $fail

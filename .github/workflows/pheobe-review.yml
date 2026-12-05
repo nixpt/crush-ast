@@ -62,7 +62,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
+          # a fork PR must not run the self-test: it would use the fork's own scripts with sudo on a runner
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then echo "selftest=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then echo "selftest=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "selftest=false" >> "$GITHUB_OUTPUT"; exit 0; }
           if gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" -q '.[].filename' | grep -Eq '^\.github/(pheobe/|workflows/pheobe-review\.yml$)'; then
@@ -78,7 +81,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.selftest == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -188,7 +191,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
 
       - name: Create the unprivileged pheobe user
-        run: bash "$PH/isolate.sh" setup
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        run: /usr/bin/bash "$PH/isolate.sh" setup
 
       # The key is only ever in this step's env and in the proxy's memory (stdin). pheobe never has it:
       # it gets a throwaway token and the proxy URL. The proxy runs as the runner user.
@@ -220,66 +224,43 @@ jobs:
 
       # From here the runner user cannot become root, and pheobe's user can reach nothing but the proxy.
       - name: Lock the box down (egress only to the proxy, no sudo) and assert it
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
         run: |
           port="$(cat "$RUNNER_TEMP/proxy.port")"
-          bash "$PH/isolate.sh" egress "$port"
-          bash "$PH/isolate.sh" drop-sudo
-          bash "$PH/isolate.sh" assert "$port"
+          /usr/bin/bash "$PH/isolate.sh" egress "$port"
+          /usr/bin/bash "$PH/isolate.sh" drop-sudo
+          /usr/bin/bash "$PH/isolate.sh" assert "$port"
 
       - name: pheobe review (as the unprivileged user)
         id: pheobe
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
           PHEOBE_BASE_URL: ${{ steps.proxy.outputs.url }}
           PHEOBE_API_KEY: ${{ steps.proxy.outputs.token }}
           # pheobe's per-call timeout defaults to 120 s; a large model on a big diff needs longer
           PHEOBE_TIMEOUT_SECS: "900"
         run: |
-          bash "$PH/make-task.sh" repo "$RUNNER_TEMP/review-task.json"
-          bash "$PH/isolate.sh" run "$RUNNER_TEMP/review-task.json" repo "$RUNNER_TEMP/pheobe-report.json" 2100
+          /usr/bin/bash "$PH/make-task.sh" repo "$RUNNER_TEMP/review-task.json"
+          /usr/bin/bash "$PH/isolate.sh" run "$RUNNER_TEMP/review-task.json" repo "$RUNNER_TEMP/pheobe-report.json" 2100
 
       - name: Stop the key proxy
         if: always()
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
         run: |
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
           echo "key proxy log (status, seconds, sizes; no headers or bodies):"
-          cat "$RUNNER_TEMP/proxy.log" 2> /dev/null || echo "(empty)"
-          [ -f "$RUNNER_TEMP/proxy.pid" ] && kill "$(cat "$RUNNER_TEMP/proxy.pid")" 2> /dev/null || true
+          /usr/bin/cat "$RUNNER_TEMP/proxy.log" 2> /dev/null || echo "(empty)"
+          [ -f "$RUNNER_TEMP/proxy.pid" ] && kill "$(/usr/bin/cat "$RUNNER_TEMP/proxy.pid")" 2> /dev/null || true
 
       # review.md is model output: copied out as data (no symlinks, regular file, size cap), then judged by
       # the gate from the frozen tooling. Nothing the model wrote is ever executed here.
       - name: Collect review.md and the summary
         id: collect
         if: always()
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
           HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
-        run: |
-          out="$RUNNER_TEMP/review-out"; mkdir -p "$out"
-          report="$RUNNER_TEMP/pheobe-report.json"
-          [ -f "$report" ] || echo '{"ok":false,"blocked":"pheobe did not run"}' > "$report"
-          wt="$(jq -r '.worktree // ""' "$report" 2> /dev/null || true)"
-          status="$(jq -r 'if .ok == true then "success" elif (.worktree // "") != "" then "failed" else "blocked" end' "$report" 2> /dev/null || echo blocked)"
-          gate=none
-          phome="$(getent passwd pheobe-run | cut -d: -f6)"
-          if [ -n "$wt" ] && [ -n "$phome" ] && python3 "$PH/safe-copy.py" "$wt/review.md" "$out/review.md" 200000 "$phome/"; then
-            if bash "$PH/check-review.sh" "$out/review.md"; then gate=pass; else gate=fail; fi
-          fi
-          [ "$gate" = pass ] || rm -f "$out/review.md"
-          secs=$(( $(date +%s) - PHEOBE_T0 ))
-          echo "gate=$gate" >> "$GITHUB_OUTPUT"
-          {
-            echo "### pheobe review"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| model | \`$PHEOBE_MODEL\` |"
-            echo "| reviewed sha | \`${HEAD_SHA:-unknown}\` |"
-            echo "| pheobe status | \`$status\` |"
-            echo "| review.md gate | \`$gate\` |"
-            echo "| runtime | ${secs}s |"
-            if [ "$gate" != pass ]; then
-              echo
-              echo "**No usable review.md.** See the step log and the \`pheobe-report\` artifact."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: /usr/bin/bash "$PH/collect.sh" "$RUNNER_TEMP/pheobe-report.json" "$RUNNER_TEMP/review-out"
 
       - name: Upload review.md
         if: always()
