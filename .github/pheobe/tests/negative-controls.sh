@@ -52,7 +52,7 @@ socket-widen)
     experr=$'^socket .* became MORE permissive for uid'
     ;;
 caps-left)
-    patch isolate.sh 'sudo setcap -r "$f" 2> /dev/null' 'true # control: caps left'
+    patch isolate.sh 'sudo setcap -r "$f" 2> /dev/null' 'true'
     expected=$'isolate.sh assert'
     experr=$'^file-capability binaries runnable by pheobe-run:'
     ;;
