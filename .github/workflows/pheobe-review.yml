@@ -120,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        control: [pinning-off, sweep-off, socket-widen, caps-left, zombie-leader]
+        control: [pinning-off, sweep-off, socket-widen, caps-left, zombie-leader, nnp-off, sudo-open, nproc-off, pth-off]
     permissions:
       contents: read
     steps:

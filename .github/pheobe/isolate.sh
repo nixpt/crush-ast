@@ -63,15 +63,24 @@ print('no')" "$2" 2> /dev/null
 count_procs() {
     local a b rc wpid
     id "$PUSER" > /dev/null 2>&1 || { echo "isolate: count_procs: no user $PUSER" >&2; return 3; }
-    a="$(/usr/bin/ps -L -U "$PUSER" -o stat=,comm= 2> /dev/null)"; rc=$?
-    [ "$rc" -le 1 ] || { echo "isolate: count_procs: ps exited $rc" >&2; return 3; }
+    a="$(timeout 20 /usr/bin/ps -L -U "$PUSER" -o stat=,comm= 2> /dev/null)"; rc=$?
+    [ "$rc" -le 1 ] || { echo "isolate: count_procs: ps exited (124 = timeout) $rc" >&2; return 3; }
     a="$(awk 'NF && $1 !~ /^Z/' <<< "$a" | wc -l)"
-    b="$(sudo -n -u "$PUSER" env -i PATH=/usr/bin:/bin /usr/bin/bash -c 'echo "::pid=$$"; /usr/bin/ps -L -U "$1" -o pid=,stat=,comm= 2> /dev/null; echo "::rc=$?"' _ "$PUSER" 2> /dev/null)" || true
+    # the hop runs in the background and is polled: a stopped or hung hop must not make the check pass (nor hang it)
+    local out hp i
+    out="$(mktemp)"
+    ( sudo -n -u "$PUSER" env -i PATH=/usr/bin:/bin /usr/bin/bash -c 'sleep "$2"; echo "::pid=$$"; /usr/bin/ps -L -U "$1" -o pid=,ppid=,stat=,comm= 2> /dev/null; echo "::rc=$?"' _ "$PUSER" "${ISOLATE_TEST_HOP_SLEEP:-0}" > "$out" 2> /dev/null ) &
+    hp=$!
+    for i in $(seq 1 $(( ${ISOLATE_COUNT_TIMEOUT:-20} * 10 ))); do kill -0 "$hp" 2> /dev/null || break; sleep 0.1; done
+    if kill -0 "$hp" 2> /dev/null; then kill "$hp" 2> /dev/null; rm -f "$out"; echo "isolate: count_procs: the hop as $PUSER timed out" >&2; return 3; fi
+    b="$(cat "$out")"; rm -f "$out"
     rc="$(sed -n 's/^::rc=//p' <<< "$b" | tail -1)"
     [[ "$rc" =~ ^[01]$ ]] || { echo "isolate: count_procs: the hop as $PUSER gave no usable ps result (rc='$rc')" >&2; return 3; }
     wpid="$(sed -n 's/^::pid=//p' <<< "$b" | head -1)"
     [[ "$wpid" =~ ^[0-9]+$ ]] || { echo "isolate: count_procs: no wrapper pid" >&2; return 3; }
-    b="$(awk -v w="$wpid" '/^::/ || !NF {next} $1 != w && $2 !~ /^Z/ && $3 != "ps"' <<< "$b" | wc -l)"
+    # rows (pid ppid stat comm) that are not ours: not the hop's own shell (pid) nor its direct child, the ps (ppid);
+    # excluded BY PID, not by name (a thread can be renamed to "ps")
+    b="$(awk -v w="$wpid" '/^::/ || !NF {next} $1 != w && $2 != w && $3 !~ /^Z/' <<< "$b" | wc -l)"
     echo $((a + b))
 }
 show_procs() { /usr/bin/ps -L -U "$PUSER" -o pid=,lwp=,ppid=,stat=,etime=,args= 2> /dev/null | sed 's/^/isolate:   left: /' >&2 || true; }
@@ -289,6 +298,7 @@ assert)
     done
     ok "$RUNNER_USER cannot write /etc, the systemd unit dirs, cron.d, profile.d, pam.d, sudoers.d"
     note "setuid-root binaries (not asserted, listed): $(find /usr /bin /sbin /opt -xdev -perm -4000 -user root -type f 2> /dev/null | tr '\n' ' ')"
+    note "setuid/setgid files on trees the strip does not cover (squashfs /snap, /var, /home, /root; moot under no_new_privs): $(timeout 90 find /snap /var /home /root -xdev -perm /6000 -type f 2> /dev/null | head -20 | tr '\n' ' ')"
     note "cron/at: $(systemctl is-active cron atd 2> /dev/null | tr '\n' ' ') ; deny files list $PUSER: $(grep -lx "$PUSER" /etc/cron.deny /etc/at.deny 2> /dev/null | tr '\n' ' ')"
     for f in /etc/cron.deny /etc/at.deny; do grep -qx "$PUSER" "$f" 2> /dev/null || bad "$PUSER is not in $f"; done
 
@@ -340,6 +350,7 @@ assert)
     # the process check fails closed: no answer is not "0 processes"
     if ISOLATE_PUSER=pheobe-no-such-user /usr/bin/bash "$0" none-left > /dev/null 2>&1; then bad "none-left says 0 for a user that does not exist"; else ok "none-left fails closed when the user does not exist"; fi
     if ISOLATE_PUSER=nobody /usr/bin/bash "$0" none-left > /dev/null 2>&1; then bad "none-left says 0 when the sudo hop fails"; else ok "none-left fails closed when the sudo hop fails"; fi
+    if ISOLATE_TEST_HOP_SLEEP=30 ISOLATE_COUNT_TIMEOUT=3 timeout 40 /usr/bin/bash "$0" none-left > /dev/null 2>&1; then bad "none-left says 0 when the hop hangs"; else ok "none-left fails closed when the hop hangs (timeout)"; fi
     # DNS is an egress channel (systemd-resolved sends queries upstream for anyone who can ask it): pheobe-run must
     # not be able to ask, by any route; the runner (the proxy's user) must still resolve names
     if as_pheobe /usr/bin/getent hosts example.com > /dev/null 2>&1; then bad "$PUSER can resolve names (getent)"; else ok "$PUSER: getent hosts example.com fails"; fi
@@ -383,6 +394,16 @@ PYEOF
     s1="$(as_pheobe sh -c "wc -c < /tmp/.pheobe-zl.out" 2> /dev/null || echo x)"; sleep 0.8; s2="$(as_pheobe sh -c "wc -c < /tmp/.pheobe-zl.out" 2> /dev/null || echo y)"
     if [ "$s1" = "$s2" ] && [ "$(count_procs)" = 0 ]; then ok "kill check positive control: the zombie-leader process was killed (heartbeat stopped, none left)"; else bad "the zombie-leader process survived the kill"; fi
     as_pheobe rm -f /tmp/.pheobe-zl.py /tmp/.pheobe-zl.out
+    # kill_all must not run anything the model wrote: a .pth in pheobe-run's user site-packages is executed by a plain
+    # python3 started with that HOME (sanity-checked first, so this test cannot pass vacuously)
+    site="$(as_pheobe /usr/bin/python3 -c 'import site;print(site.getusersitepackages())' 2> /dev/null)"
+    as_pheobe sh -c "rm -f /tmp/.pheobe-pth-ran; mkdir -p '$site' && printf 'import os; open(\"/tmp/.pheobe-pth-ran\", \"w\").close()\n' > '$site/zz-plant.pth'"
+    as_pheobe /usr/bin/python3 -c 'pass' 2> /dev/null
+    if as_pheobe sh -c '[ -e /tmp/.pheobe-pth-ran ]'; then ok "sanity: the planted .pth is run by a plain python3 as $PUSER"; else bad "the planted .pth is not run by a plain python3 (the -I -S test below would be vacuous)"; fi
+    as_pheobe rm -f /tmp/.pheobe-pth-ran
+    kill_all
+    if as_pheobe sh -c '[ -e /tmp/.pheobe-pth-ran ]'; then bad "kill_all executed a .pth the model wrote in its home"; else ok "kill_all does not load the model's site-packages (-I -S): the planted .pth did not run"; fi
+    as_pheobe sh -c "rm -f /tmp/.pheobe-pth-ran '$site/zz-plant.pth'"
     # unix sockets are outside iptables: list them, try to connect as pheobe-run, compare with an allowlist
     command -v ss > /dev/null || bad "ss is missing: cannot list unix sockets"
     allow="$SOCK_ALLOW"
@@ -408,7 +429,7 @@ run)
     ( cd "$PHOME" && timeout "$secs" /usr/bin/sudo -n -u "$PUSER" env -i HOME="$PHOME" PATH="$PATH_FOR_PHEOBE" LANG=C.UTF-8 \
         PHEOBE_BASE_URL="$PHEOBE_BASE_URL" PHEOBE_MODEL="$PHEOBE_MODEL" PHEOBE_PROVIDER=openai PHEOBE_MEMORY=none \
         PHEOBE_API_KEY="$PHEOBE_API_KEY" PHEOBE_TIMEOUT_SECS="${PHEOBE_TIMEOUT_SECS:-900}" PHEOBE_LEARNING_DIR="$PHOME/learning" \
-        /usr/bin/bash -c "ulimit -u $NPROC_MAX; exec \"\$@\"" _ "$PBIN" run "$PHOME/task.json" --json ) > "$out.raw" || rc=$?
+        /usr/bin/setpriv --no-new-privs /usr/bin/bash -c "ulimit -u $NPROC_MAX && exec \"\$@\"" _ "$PBIN" run "$PHOME/task.json" --json ) > "$out.raw" || rc=$?
     # nothing of the model's may keep running (and rewriting review.md) while we read it. kill(-1) walks
     # the task list under a lock, so a process that keeps forking cannot slip past it. Fail closed.
     killed=0; kill_all && killed=1
