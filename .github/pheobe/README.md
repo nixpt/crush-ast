@@ -91,7 +91,21 @@ Design points 9 to 12 close that.
     pheobe runs with RLIMIT_NPROC 4096 (hard limit too). Own cgroup + `cgroup.kill` is NOT done: root is dropped
     before pheobe starts, and moving processes into a root-created cgroup needs write access to the root cgroup;
     the kill loop stays the mechanism.
-19. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
+19. **no_new_privs on the whole pheobe tree.** `run` starts pheobe as `setpriv --no-new-privs bash -c 'ulimit -u N && exec ...'`:
+    every descendant (the model's `verify` commands, the bwrap sandbox of its `bash` tool, anything it forks)
+    inherits the flag, so no setuid, setgid or file-capability binary gains anything, on any mount (squashfs `/snap`,
+    `/var`, a home tree) and on any image a later runner version ships. The strip of setuid bits (item 15) and
+    capabilities (item 17) stays as a second layer. Probe checks, read from the REAL pheobe process's
+    `/proc/<pid>/status` and `limits` (found by walking up from a `verify` command): `NoNewPrivs: 1`; the same inside
+    the sandboxed `bash` tool; a setuid-root and a setgid-shadow fixture (copies of `id`) that give euid 0 / egid
+    shadow outside the wrapper give nothing inside it; `Max processes 4096 4096`; bwrap still starts and runs a command
+    in its own mount namespace under it. **setgid (round-4 N6) is therefore moot**: the setgid-shadow fixture is the
+    assert that backs that. The `ulimit` is chained with `&&`, so a failing `ulimit` aborts instead of running
+    unlimited.
+20. **The process count excludes by pid, not by name** (the hop's own shell and its direct child), is bounded in time
+    and fails closed on timeout (a stopped or hung hop is "no answer"); the hosted assert runs a hop that sleeps
+    longer than the timeout and requires `none-left` to fail.
+21. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
 
 | file | role |
 |---|---|
@@ -124,6 +138,8 @@ Design points 9 to 12 close that.
   - `pinning-off`: `collect.sh` without its `PATH` pin, sweep on. The model plants look-alikes in a sticky `/tmp`
     directory (the sweep cannot reach it); only the pin stops the runner-side steps from running them. Red:
     "no planted binary ran in the post-run steps (PATH pinning)" only.
+  - `nnp-off`, `sudo-open` (kept sudo left 4755), `nproc-off`, `pth-off` (plain `python3 -c` in `kill_all`, with a
+    model-written `.pth` that the assert first proves a plain python would run): each red on exactly its own check.
   - `socket-widen`, `caps-left`, `zombie-leader`: the old widening socket loop, no `setcap -r`, and the thread-blind
     process check. Each must turn the probe red on exactly one `isolate assert FAILED:` line (the controls compare
     those lines as well as the red probe checks).
@@ -148,6 +164,9 @@ Design points 9 to 12 close that.
   proxy: it can spend the key through the proxy, within the request, token and model caps above.
 - The sweep is also what protects the actions' own post steps (`actions/checkout`'s post step finds `git` by name on
   the job's unpinned `PATH`); the pin only covers our steps.
+- OPEN, out of scope here: N5 (the sweep and writability assert do not scan tmpfs: `/run`, `/dev/shm`), pheobe in its
+  own cgroup with `cgroup.kill`, any tunnel or base-URL change. The key's exposure to workflow-YAML writers is gated
+  behind the `pheobe` environment.
 - Unprivileged user namespaces stay enabled (bubblewrap needs them): a kernel residual.
 - The kernel is shared and some root daemons remain reachable by every user: the D-Bus system bus (polkit-gated),
   the journal, systemd-resolved and userdb varlink sockets are allowlisted. A local kernel exploit, or a polkit or

@@ -19,13 +19,20 @@
 #   zombie-leader the process check without threads (ps -L removed). expected red: "isolate.sh assert", with only
 #                 "zombie leader with a live thread is not counted as alive" as the error.
 #
+#   nnp-off       the pheobe wrapper without `setpriv --no-new-privs`. expected red: only the no_new_privs probe check.
+#   sudo-open     the kept sudo left 4755 (executable by pheobe-run). expected red: "isolate.sh assert", with only the
+#                 mode and "pheobe-run can execute /usr/..." errors.
+#   nproc-off     the wrapper without the process limit. expected red: only the RLIMIT_NPROC probe check (read from
+#                 /proc/<pid>/limits of the real pheobe process).
+#   pth-off       kill_all's python without -I -S. expected red: "isolate.sh assert", only "kill_all executed a .pth".
+#
 # Both the red probe checks and the exact `isolate assert FAILED:` lines are compared (regexes, each must match and
 # nothing else may appear), so each control is pinned to ONE sub-check.
 #
 # Like the probe this demotes the current user (sudo removed): run it on a throwaway box or a CI runner.
 # Exit 0 when the set of red checks is exactly the expected one.
 set -uo pipefail
-ctl="${1:?pinning-off|sweep-off|socket-widen|caps-left|zombie-leader}"; PHB="${2:?pheobe binary}"
+ctl="${1:?pinning-off|sweep-off|socket-widen|caps-left|zombie-leader|nnp-off|sudo-open|nproc-off|pth-off}"; PHB="${2:?pheobe binary}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 D="$(mktemp -d)"; cp -a "$HERE/.." "$D/pheobe"
 experr=''
@@ -60,6 +67,24 @@ zombie-leader)
     patch isolate.sh '/usr/bin/ps -L -U' '/usr/bin/ps -U'
     expected=$'isolate.sh assert'
     experr=$'^zombie leader with a live thread is not counted as alive'
+    ;;
+nnp-off)
+    patch isolate.sh '/usr/bin/setpriv --no-new-privs ' ''
+    expected=$'no_new_privs is set on the whole pheobe tree (the real pheobe process, its sandboxed bash tool; a setuid/setgid program gains nothing)'
+    ;;
+sudo-open)
+    patch isolate.sh 'chmod 4750 "$3"' 'chmod 4755 "$3"'
+    expected=$'isolate.sh assert'
+    experr=$'is not root:<runner group> 4750\n^pheobe-run can execute /usr/'
+    ;;
+nproc-off)
+    patch isolate.sh 'ulimit -u $NPROC_MAX && exec' 'true && exec'
+    expected=$'RLIMIT_NPROC of the real pheobe process is 4096, soft and hard (/proc/<pid>/limits)'
+    ;;
+pth-off)
+    patch isolate.sh "/usr/bin/python3 -I -S -c 'import os,signal" "/usr/bin/python3 -c 'import os,signal"
+    expected=$'isolate.sh assert'
+    experr=$'^kill_all executed a .pth'
     ;;
 *) echo "unknown control $ctl" >&2; exit 2 ;;
 esac
