@@ -62,7 +62,21 @@ Design points 9 to 12 close that.
     Unix sockets (not covered by iptables): daemons nothing needs are stopped (snapd, multipathd, iscsid, uuidd),
     other path sockets are made root-only, and `assert` lists every listening socket, tries to connect as
     `pheobe-run`, and fails on anything outside a small allowlist (D-Bus system bus, journal, resolver, userdb).
-13. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
+13. **No DNS for the model.** systemd-resolved answers any user that can reach its sockets or `resolve1` on the D-Bus
+    system bus, and sends the queries upstream: a data channel (and it shows every query on the box). `setup` makes
+    every path socket root-and-runner-group only (`chgrp <runner gid>`, `0660`) except the journal ones, so
+    `pheobe-run` cannot reach resolved, userdb or the system bus; `assert` proves no name lookup, no
+    `resolvectl query`, no D-Bus `ResolveHostname` works for it, and (with `ISOLATE_EXPECT_DNS=1`) that the runner user
+    still resolves names, which the key proxy needs for its upstream. `pheobe-run` needs no DNS: its only
+    destination is the proxy's literal loopback address. Socket connects are tried as STREAM, DGRAM and SEQPACKET.
+14. **The kill check is not blind.** `/proc` is mounted `hidepid=2,gid=<runner gid>` so the runner sees every
+    process, and the check also runs as `pheobe-run` itself (`pgrep -U`, real uid). A positive control in `assert`
+    starts a `pheobe-run` sleeper, requires the check to see it, and requires the kill to remove it.
+15. Smaller: both sudo implementations (sudo.ws, sudo-rs; `/etc/sudoers-rs*` removed) are asserted to fail for both
+    users; the setuid bit is removed from everything but the sudo that starts `pheobe-run` and asserted;
+    file capabilities are listed; docker and containerd units are masked; only sticky DIRECTORIES are exempt from the
+    sweep, and none of those `pheobe-run` can write into may be on the original `PATH` or the runner home.
+16. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
 
 | file | role |
 |---|---|
@@ -88,8 +102,15 @@ Design points 9 to 12 close that.
   proves the proxy did use it. It also PLANTS look-alike `sudo`, `jq`, `pkill`, `pgrep`, `bash`, `python3`, `cat`
   in every `PATH` directory, `/opt` and `/usr/share`, leaves a forking respawner behind, and then runs the real
   post-run step (`collect.sh`) with a hostile `PATH`: the probe fails if a write succeeded or a planted file ran.
-  Run against a deliberately weakened setup (no egress rules and sudo kept; or the world-write sweep disabled) the
-  same probe fails (negative controls). The job log also shows what the image looked like.
+  The job log also shows what the image looked like.
+- Which defence does each check exercise? `tests/negative-controls.sh <control> <pheobe-bin>` removes ONE defence
+  from a patched copy and requires the probe to go red on exactly the expected check(s), nothing else; the CI job
+  `pheobe-isolation-controls` runs both on a hosted runner:
+  - `pinning-off`: `collect.sh` without its `PATH` pin, sweep on. The model plants look-alikes in a sticky `/tmp`
+    directory (the sweep cannot reach it); only the pin stops the runner-side steps from running them. Red:
+    "no planted binary ran in the post-run steps (PATH pinning)" only.
+  - `sweep-off`: sweep removed, pin on. Red: the `assert` (pheobe-run can write /usr/local/bin ...) and "the model
+    could not write a look-alike ..." only.
 - Not testable on a developer box without root: the hosted-runner properties (sudoers, iptables, hidepid) are only
   tested in that CI job (and in a container with `NET_ADMIN` for development).
 
@@ -104,6 +125,9 @@ Design points 9 to 12 close that.
 - Same-repo only (the `scope` and `review` jobs skip fork PRs). A collaborator's branch can still carry hostile text.
 - The model can read any file `pheobe-run` can read (the checkout, world-readable system files) and can talk to the
   proxy: it can spend the key through the proxy, within the request, token and model caps above.
+- The sweep is also what protects the actions' own post steps (`actions/checkout`'s post step finds `git` by name on
+  the job's unpinned `PATH`); the pin only covers our steps.
+- Unprivileged user namespaces stay enabled (bubblewrap needs them): a kernel residual.
 - The kernel is shared and some root daemons remain reachable by every user: the D-Bus system bus (polkit-gated),
   the journal, systemd-resolved and userdb varlink sockets are allowlisted. A local kernel exploit, or a polkit or
   D-Bus service bug, is outside this design. The VM is throwaway and the job token is read-only.

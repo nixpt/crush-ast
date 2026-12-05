@@ -105,7 +105,43 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
 
       - name: Hostile-model probe (drops this user's sudo, like the review job)
+        env:
+          ISOLATE_EXPECT_DNS: "1"
         run: bash .github/pheobe/tests/isolation-probe.sh /opt/pheobe/pheobe
+
+  # Which defence does each probe check exercise? Remove ONE defence from a patched copy of the tooling; the probe must
+  # go red on exactly the check that belongs to it (tests/negative-controls.sh). No key, no secrets.
+  pheobe-isolation-controls:
+    name: pheobe-isolation-controls (${{ matrix.control }})
+    needs: scope
+    if: needs.scope.outputs.selftest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        control: [pinning-off, sweep-off]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      - name: Install the pinned pheobe
+        run: bash .github/pheobe/install-pheobe.sh "$PHEOBE_VERSION" "$PHEOBE_SHA256"
+
+      - name: Sandbox prerequisites (bubblewrap)
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
+
+      - name: "Negative control (${{ matrix.control }}), the probe must go red on exactly the expected check"
+        env:
+          ISOLATE_EXPECT_DNS: "1"
+          CONTROL: ${{ matrix.control }}
+        run: bash .github/pheobe/tests/negative-controls.sh "$CONTROL" /opt/pheobe/pheobe
 
   review:
     name: review
@@ -225,6 +261,8 @@ jobs:
       # From here the runner user cannot become root, and pheobe's user can reach nothing but the proxy.
       - name: Lock the box down (egress only to the proxy, no sudo) and assert it
         shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          ISOLATE_EXPECT_DNS: "1"
         run: |
           port="$(cat "$RUNNER_TEMP/proxy.port")"
           /usr/bin/bash "$PH/isolate.sh" egress "$port"
