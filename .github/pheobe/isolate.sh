@@ -135,6 +135,8 @@ setup)
         sudo chgrp "$rgid" "$sock" 2> /dev/null || true
         sudo chmod 660 "$sock" 2> /dev/null || true
     done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
+    echo "isolate: abstract unix sockets and their owners (root view):" >&2
+    sudo ss -xlnpH 2> /dev/null | awk '$5 ~ /^@/' | sed 's/^/isolate:   /' >&2 || true
     # ---- no cron or at job can outlive the kill ----
     for f in /etc/cron.deny /etc/at.deny; do
         sudo touch "$f"; grep -qx "$PUSER" "$f" 2> /dev/null || echo "$PUSER" | sudo tee -a "$f" > /dev/null
@@ -288,7 +290,7 @@ assert)
         [ -n "$sock" ] || continue
         mode="-"; [[ "$sock" == @* ]] || mode="$(stat -c '%a %U' "$sock" 2> /dev/null || echo '?')"
         got="$(can_connect "$PUSER" "$sock")"
-        if [ "$got" = yes ] && ! [[ "$sock" =~ $allow ]]; then bad "$PUSER can connect to unix socket $sock (mode $mode)"
+        if [ "$got" = yes ] && ! [[ "$sock" =~ $allow ]]; then bad "$PUSER can connect to unix socket $sock (mode $mode): $(ss -xlnH 2> /dev/null | awk -v s="$sock" '$5 == s')"
         else note "unix socket $sock mode $mode: $PUSER connect=$got"; fi
     done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
     exit "$fail"
