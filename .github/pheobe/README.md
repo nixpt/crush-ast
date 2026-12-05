@@ -76,7 +76,22 @@ Design points 9 to 12 close that.
     users; the setuid bit is removed from everything but the sudo that starts `pheobe-run` and asserted;
     file capabilities are listed; docker and containerd units are masked; only sticky DIRECTORIES are exempt from the
     sweep, and none of those `pheobe-run` can write into may be on the original `PATH` or the runner home.
-16. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
+16. **Sockets are only ever narrowed (hardening round).** The original mode, owner and group of every path socket are
+    recorded before setup touches it. A world-writable socket (resolved, userdb, the system bus) becomes
+    `root:<runner group> 0660` (the runner had access through "other" and keeps it); every other socket loses only its
+    "other" bits (and its group bits if the group is one of pheobe-run's). The assert compares before/after for the
+    runner, pheobe-run and an unrelated uid and fails if any got MORE access or an owner changed.
+17. **No file capabilities, and a sudo pheobe-run cannot execute.** `setcap -r` on every binary that has one
+    (snap-confine, gst-ptp-helper, ping ...); asserted none is runnable by pheobe-run. The sudo that stays is
+    `root:<runner group> 4750`: pheobe-run cannot exec it, the runner still starts pheobe-run through it.
+18. **The process check counts threads and fails closed.** `ps -L`: a zombie leader whose other threads keep running
+    (main thread called `SYS_exit`) is alive. A missing user, a `ps` error or a failing sudo hop is "no answer" (exit
+    3), never "0 processes". Positive controls in `assert`: a zombie-leader-with-live-thread fixture must be counted
+    and killed; `none-left` must fail for a missing user and for a failing hop. `kill_all` runs Python with `-I -S`.
+    pheobe runs with RLIMIT_NPROC 4096 (hard limit too). Own cgroup + `cgroup.kill` is NOT done: root is dropped
+    before pheobe starts, and moving processes into a root-created cgroup needs write access to the root cgroup;
+    the kill loop stays the mechanism.
+19. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
 
 | file | role |
 |---|---|
@@ -109,6 +124,9 @@ Design points 9 to 12 close that.
   - `pinning-off`: `collect.sh` without its `PATH` pin, sweep on. The model plants look-alikes in a sticky `/tmp`
     directory (the sweep cannot reach it); only the pin stops the runner-side steps from running them. Red:
     "no planted binary ran in the post-run steps (PATH pinning)" only.
+  - `socket-widen`, `caps-left`, `zombie-leader`: the old widening socket loop, no `setcap -r`, and the thread-blind
+    process check. Each must turn the probe red on exactly one `isolate assert FAILED:` line (the controls compare
+    those lines as well as the red probe checks).
   - `sweep-off`: sweep removed, pin on. Red: the `assert` (pheobe-run can write /usr/local/bin ...) and "the model
     could not write a look-alike ..." only.
 - Not testable on a developer box without root: the hosted-runner properties (sudoers, iptables, hidepid) are only

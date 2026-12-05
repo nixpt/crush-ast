@@ -24,12 +24,14 @@ ORIG_PATH="$PATH"
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 sudo() { /usr/bin/sudo "$@"; }
 
-PUSER=pheobe-run
+PUSER="${ISOLATE_PUSER:-pheobe-run}"   # only the fail-closed test overrides it
 PBIN=${PHEOBE_BIN:-/opt/pheobe/pheobe}
 RUNNER_USER="${ISOLATE_RUNNER_USER:-$(id -un)}"
 # pheobe-run's home sits next to the runner user's home (no path is hard-coded)
 PHOME="$(dirname "$(getent passwd "$RUNNER_USER" | cut -d: -f6)")/$PUSER"
 PATH_FOR_PHEOBE=/usr/bin:/bin
+# a fork bomb must not starve the runner (RLIMIT_NPROC counts every process of the uid; the hard limit is lowered too)
+NPROC_MAX=4096
 
 # directories pheobe-run is allowed to write to (everything else is asserted read-only for it)
 WRITABLE_PRUNE=( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /var/tmp -o -path /var/lock -o -path "$PHOME" )
@@ -54,23 +56,34 @@ for t in (socket.SOCK_STREAM, socket.SOCK_DGRAM, socket.SOCK_SEQPACKET):
 print('no')" "$2" 2> /dev/null
 }
 # processes of pheobe-run, seen from where they can be seen: as the runner (hidepid=2 is mounted with the runner's
-# gid so it sees all) AND as pheobe-run itself (-U: real uid, so setuid children count)
+# gid so it sees all) AND as pheobe-run itself (-U: real uid, so setuid children count). THREADS are listed (ps -L):
+# a process whose main thread called SYS_exit shows as a zombie leader while its other threads keep running, so a
+# row counts when ITS state is not Z. FAIL CLOSED: if the user is missing, ps fails (exit above 1), or the sudo hop
+# does not run (no ::rc= line), there is no answer (return 3), never "0".
 count_procs() {
-    # zombies (state Z) are dead: a killed process whose parent never calls wait() stays listed but runs nothing
-    local a b
-    a="$(/usr/bin/ps -U "$PUSER" -o stat=,comm= 2> /dev/null | awk '$1 !~ /^Z/' | wc -l)"
-    b="$(sudo -n -u "$PUSER" /usr/bin/ps -U "$PUSER" -o stat=,comm= 2> /dev/null | awk '$1 !~ /^Z/ && $2 != "ps"' | wc -l)"
+    local a b rc wpid
+    id "$PUSER" > /dev/null 2>&1 || { echo "isolate: count_procs: no user $PUSER" >&2; return 3; }
+    a="$(/usr/bin/ps -L -U "$PUSER" -o stat=,comm= 2> /dev/null)"; rc=$?
+    [ "$rc" -le 1 ] || { echo "isolate: count_procs: ps exited $rc" >&2; return 3; }
+    a="$(awk 'NF && $1 !~ /^Z/' <<< "$a" | wc -l)"
+    b="$(sudo -n -u "$PUSER" env -i PATH=/usr/bin:/bin /usr/bin/bash -c 'echo "::pid=$$"; /usr/bin/ps -L -U "$1" -o pid=,stat=,comm= 2> /dev/null; echo "::rc=$?"' _ "$PUSER" 2> /dev/null)" || true
+    rc="$(sed -n 's/^::rc=//p' <<< "$b" | tail -1)"
+    [[ "$rc" =~ ^[01]$ ]] || { echo "isolate: count_procs: the hop as $PUSER gave no usable ps result (rc='$rc')" >&2; return 3; }
+    wpid="$(sed -n 's/^::pid=//p' <<< "$b" | head -1)"
+    [[ "$wpid" =~ ^[0-9]+$ ]] || { echo "isolate: count_procs: no wrapper pid" >&2; return 3; }
+    b="$(awk -v w="$wpid" '/^::/ || !NF {next} $1 != w && $2 !~ /^Z/ && $3 != "ps"' <<< "$b" | wc -l)"
     echo $((a + b))
 }
-show_procs() { /usr/bin/ps -U "$PUSER" -o pid=,ppid=,stat=,etime=,args= 2> /dev/null | sed 's/^/isolate:   left: /' >&2 || true; }
+show_procs() { /usr/bin/ps -L -U "$PUSER" -o pid=,lwp=,ppid=,stat=,etime=,args= 2> /dev/null | sed 's/^/isolate:   left: /' >&2 || true; }
 # kill(-1) walks the task list under a lock, so a process that keeps forking cannot slip past it
 kill_all() {
-    local _
+    local _ n
     for _ in $(seq 1 100); do
-        # procps kill and a direct kill(2) call; stderr kept for the diagnostics when it fails
+        # procps kill and a direct kill(2) call (-I -S: no site-packages, no .pth from the model-written home);
+        # stderr kept for the diagnostics when it fails
         sudo -n -u "$PUSER" /usr/bin/kill -s KILL -- -1 2> "${TMPDIR:-/tmp}/.kill-err.$$" || true
-        sudo -n -u "$PUSER" /usr/bin/python3 -c 'import os,signal; os.kill(-1, signal.SIGKILL)' 2>> "${TMPDIR:-/tmp}/.kill-err.$$" || true
-        [ "$(count_procs)" = 0 ] && { rm -f "${TMPDIR:-/tmp}/.kill-err.$$"; return 0; }
+        sudo -n -u "$PUSER" /usr/bin/python3 -I -S -c 'import os,signal; os.kill(-1, signal.SIGKILL)' 2>> "${TMPDIR:-/tmp}/.kill-err.$$" || true
+        if n="$(count_procs)" && [ "$n" = 0 ]; then rm -f "${TMPDIR:-/tmp}/.kill-err.$$"; return 0; fi
         sleep 0.1
     done
     show_procs
@@ -121,19 +134,37 @@ setup)
         [ "$f" = "$keep" ] && continue
         sudo chmod u-s "$f" 2> /dev/null || true
     done < <(sudo find /usr /bin /sbin /opt -xdev -perm -4000 -type f 2> /dev/null)
-    echo "isolate: setuid bit kept only on $keep; file capabilities: $(getcap -r /usr /opt /bin /sbin 2> /dev/null | tr '\n' ';')" >&2
+    echo "isolate: setuid bit kept only on $keep" >&2
+    # file capabilities (snap-confine, gst-ptp-helper, ping, mtr-packet ...): pheobe-run needs none of them; remove them
+    echo "isolate: file capabilities before: $(getcap -r /usr /opt /bin /sbin 2> /dev/null | tr '\n' ';')" >&2
+    while read -r f; do [ -n "$f" ] && sudo setcap -r "$f" 2> /dev/null; done < <(getcap -r /usr /opt /bin /sbin 2> /dev/null | awk '{print $1}')
+    echo "isolate: file capabilities after: $(getcap -r /usr /opt /bin /sbin 2> /dev/null | tr '\n' ';')" >&2
     # ---- unix sockets are outside iptables: stop the daemons nothing here needs (some listen on ABSTRACT sockets,
     # which have no file mode), and make every other path socket root-only except the allowlisted ones ----
     for u in snapd.socket snapd.service snapd.seeded.service multipathd.socket multipathd.service iscsid.socket iscsid.service uuidd.socket uuidd.service; do
         timeout 30 sudo systemctl stop "$u" > /dev/null 2>&1 || true
     done
     rgid="$(id -g "$RUNNER_USER")"
+    pgids=" $(id -G "$PUSER") "
+    # Only ever REMOVE access: the original mode, owner and group of every path socket are recorded first and the
+    # assert proves none became more permissive. A world-writable socket (resolved, userdb, the system bus) goes to
+    # root:<runner group> 0660: the runner had access through "other" and keeps it, everybody else loses it. Every
+    # other socket only loses its "other" bits (and its group bits when the group is one of pheobe-run's).
+    while read -r sock; do
+        [[ "$sock" == /* ]] && [ -S "$sock" ] && [ ! -L "$sock" ] && sudo stat -c '%a %u %g %n' "$sock" 2> /dev/null
+    done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u) | sudo tee /run/pheobe-sockets-before > /dev/null
     while read -r sock; do
         [[ "$sock" == /* ]] || continue
         [[ "$sock" =~ $SOCK_ALLOW ]] && continue
-        # the runner keeps its access (group), everybody else loses it
-        sudo chgrp "$rgid" "$sock" 2> /dev/null || true
-        sudo chmod 660 "$sock" 2> /dev/null || true
+        [ -S "$sock" ] && [ ! -L "$sock" ] || continue
+        read -r om og < <(sudo stat -c '%a %g' "$sock" 2> /dev/null || echo "0 0")
+        if [ $(( 8#$om & 2 )) -ne 0 ]; then
+            sudo chgrp "$rgid" "$sock" 2> /dev/null || true
+            sudo chmod 660 "$sock" 2> /dev/null || true
+        else
+            sudo chmod o-rwx "$sock" 2> /dev/null || true
+            case "$pgids" in *" $og "*) sudo chmod g-rwx "$sock" 2> /dev/null || true ;; esac
+        fi
     done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
     echo "isolate: abstract unix sockets and their owners (root view):" >&2
     sudo ss -xlnpH 2> /dev/null | awk '$5 ~ /^@/' | sed 's/^/isolate:   /' >&2 || true
@@ -163,7 +194,9 @@ drop-sudo)
     # one privileged call: removing the old rule first would lock us out before the new one is in
     sudo bash -c 'rm -rf /etc/sudoers-rs /etc/sudoers-rs.d
                   for f in /etc/sudoers.d/*; do [ -e "$f" ] || continue; [ "$(basename "$f")" = README ] || rm -f "$f"; done
-                  install -m 0440 -o root -g root "$1" "$2"' _ "$tmp" "/etc/sudoers.d/90-$RUNNER_USER-pheobe-only"
+                  install -m 0440 -o root -g root "$1" "$2"
+                  # the sudo that stays may be executed by the runner group only: pheobe-run cannot run it at all
+                  chown root:"$4" "$3" && chmod 4750 "$3"' _ "$tmp" "/etc/sudoers.d/90-$RUNNER_USER-pheobe-only" "$(readlink -f /usr/bin/sudo)" "$(id -g "$RUNNER_USER")"
     rm -f "$tmp"
     sudo -k
     if sudo -n true 2> /dev/null; then echo "::error::$RUNNER_USER can still run sudo as root" >&2; exit 1; fi
@@ -172,7 +205,8 @@ drop-sudo)
     ;;
 none-left)
     # exit 0 when pheobe-run has no process (as seen by the runner and by pheobe-run itself)
-    [ "$(count_procs)" = 0 ]
+    n="$(count_procs)" || { echo "::error::cannot tell whether $PUSER has processes (ps or the sudo hop failed, or no such user)" >&2; exit 3; }
+    [ "$n" = 0 ]
     ;;
 kill)
     kill_all || { echo "::error::could not stop every process of $PUSER" >&2; exit 1; }
@@ -262,7 +296,50 @@ assert)
     keep="$(readlink -f /usr/bin/sudo 2> /dev/null || echo /usr/bin/sudo)"
     suid="$(find /usr /bin /sbin /opt -xdev -perm -4000 -type f 2> /dev/null | grep -vxF "$keep" | tr '\n' ' ')"
     [ -z "$suid" ] && ok "no setuid binary left except $keep" || bad "setuid binaries still present: $suid"
-    note "file capabilities: $(getcap -r /usr /opt /bin /sbin 2> /dev/null | tr '\n' ';')"
+    # file capabilities: removed in setup; none may be left runnable by pheobe-run (snap-confine, gst-ptp-helper ...)
+    caps="$(getcap -r /usr /opt /bin /sbin 2> /dev/null)"
+    runnable=""; kept=""
+    while read -r f rest; do
+        [ -n "$f" ] || continue
+        if as_pheobe sh -c "[ -x '$f' ]"; then runnable="$runnable $f"; else kept="$kept $f"; fi
+    done <<< "$caps"
+    [ -z "$runnable" ] && ok "no file-capability binary is runnable by $PUSER (left but not executable for it:${kept:- none})" || bad "file-capability binaries runnable by $PUSER:$runnable"
+    # the sudo that stays: root:<runner group> 4750, so pheobe-run cannot execute it, the runner still starts pheobe-run
+    if [ "$(stat -c '%a %U %g' "$keep" 2> /dev/null)" = "4750 root $(id -g "$RUNNER_USER")" ]; then ok "$keep is root:<runner group> 4750"; else bad "$keep is not root:<runner group> 4750 ($(stat -c '%a %U %g' "$keep" 2> /dev/null))"; fi
+    if as_pheobe sh -c "[ -x '$keep' ]"; then bad "$PUSER can execute $keep"; else ok "$PUSER cannot execute $keep"; fi
+    if as_pheobe sh -c "[ -x /usr/bin/sudo ]"; then bad "$PUSER can execute /usr/bin/sudo"; else ok "$PUSER cannot execute /usr/bin/sudo"; fi
+    if sudo -n -u "$PUSER" true 2> /dev/null; then ok "$RUNNER_USER can still start commands as $PUSER"; else bad "$RUNNER_USER can no longer start commands as $PUSER"; fi
+    # RLIMIT_NPROC: lowered (soft and hard) in the run wrapper; the model cannot raise it again
+    if [ "$(as_pheobe /usr/bin/bash -c "ulimit -u $NPROC_MAX; ulimit -Hu")" = "$NPROC_MAX" ] && ! as_pheobe /usr/bin/bash -c "ulimit -u $NPROC_MAX; ulimit -u $((NPROC_MAX * 2))" 2> /dev/null; then ok "a lowered process limit ($NPROC_MAX) cannot be raised by $PUSER"; else bad "$PUSER can raise its process limit"; fi
+    # sockets: none may have become MORE permissive than it was (owner unchanged; for the runner, pheobe-run and an
+    # unrelated uid the write bit, which is what connect() needs, after <= before)
+    wacc() { # mode owner group uid gids...  -> 2 when that uid may write, else 0
+        local m=$((8#$1)) o=$2 g=$3 u=$4 x; shift 4
+        [ "$u" = "$o" ] && { echo $(((m >> 6) & 2)); return; }
+        for x in "$@"; do [ "$x" = "$g" ] && { echo $(((m >> 3) & 2)); return; }; done
+        echo $((m & 2))
+    }
+    ru="$(id -u "$RUNNER_USER")"; pu="$(id -u "$PUSER")"; rgs="$(id -G "$RUNNER_USER")"; pgs="$(id -G "$PUSER")"
+    nsock=0; nunv=0; nwid=0
+    while read -r bm bu bg bn; do
+        [ -n "$bn" ] || continue
+        cur="$(stat -c '%a %u %g' "$bn" 2> /dev/null)" || { nunv=$((nunv + 1)); continue; }
+        read -r am au ag <<< "$cur"
+        nsock=$((nsock + 1))
+        if [ "$au" != "$bu" ]; then bad "socket $bn changed owner ($bu -> $au)"; nwid=$((nwid + 1)); continue; fi
+        for who in "$ru $rgs" "$pu $pgs" "65534 65534"; do
+            set -- $who; uid=$1; shift
+            b="$(wacc "$bm" "$bu" "$bg" "$uid" "$@")"; a="$(wacc "$am" "$au" "$ag" "$uid" "$@")"
+            if [ "$a" -gt "$b" ]; then bad "socket $bn became MORE permissive for uid $uid: $bm $bu:$bg -> $am $au:$ag"; nwid=$((nwid + 1)); fi
+        done
+    done < /run/pheobe-sockets-before
+    [ "$nwid" = 0 ] && ok "no unix socket became more permissive in setup (compared before/after: $nsock; not statable now: $nunv)"
+    if [ "$nsock" = 0 ]; then
+        if ss -xlnH 2> /dev/null | awk '{print $5}' | grep -q '^/'; then bad "the before-snapshot of the unix sockets is empty or unreadable"; else note "no path unix sockets on this box"; fi
+    fi
+    # the process check fails closed: no answer is not "0 processes"
+    if ISOLATE_PUSER=pheobe-no-such-user /usr/bin/bash "$0" none-left > /dev/null 2>&1; then bad "none-left says 0 for a user that does not exist"; else ok "none-left fails closed when the user does not exist"; fi
+    if ISOLATE_PUSER=nobody /usr/bin/bash "$0" none-left > /dev/null 2>&1; then bad "none-left says 0 when the sudo hop fails"; else ok "none-left fails closed when the sudo hop fails"; fi
     # DNS is an egress channel (systemd-resolved sends queries upstream for anyone who can ask it): pheobe-run must
     # not be able to ask, by any route; the runner (the proxy's user) must still resolve names
     if as_pheobe /usr/bin/getent hosts example.com > /dev/null 2>&1; then bad "$PUSER can resolve names (getent)"; else ok "$PUSER: getent hosts example.com fails"; fi
@@ -286,6 +363,26 @@ assert)
     sleep 0.5
     if [ "$(count_procs)" -ge 1 ]; then ok "kill check positive control: a live pheobe-run process is seen ($(count_procs))"; else bad "kill check is blind: it does not see a live pheobe-run sleeper"; fi
     if kill_all && [ "$(count_procs)" = 0 ]; then ok "kill check positive control: the sleeper was killed and the check sees none"; else bad "could not kill the pheobe-run sleeper"; fi
+    # positive control 2: a ZOMBIE LEADER WITH A LIVE THREAD (the main thread calls SYS_exit, another thread keeps
+    # running): plain `ps` shows state Z for the process. The check must count it alive; the kill must stop it.
+    as_pheobe tee /tmp/.pheobe-zl.py > /dev/null <<'PYEOF'
+import ctypes, threading, time
+def w():
+    while True:
+        with open("/tmp/.pheobe-zl.out", "a") as f: f.write("tick\n")
+        time.sleep(0.2)
+threading.Thread(target=w).start()
+time.sleep(0.3)
+ctypes.CDLL(None).syscall(60, 0)
+PYEOF
+    as_pheobe sh -c 'rm -f /tmp/.pheobe-zl.out; setsid /usr/bin/python3 /tmp/.pheobe-zl.py > /dev/null 2>&1 < /dev/null &'
+    sleep 1.5
+    note "zombie-leader fixture, ps -o stat of the leader: $(/usr/bin/ps -U "$PUSER" -o stat=,nlwp=,comm= 2> /dev/null | tr '\n' ';')"
+    if n="$(count_procs)" && [ "$n" -ge 1 ]; then ok "kill check positive control: a zombie leader with a live thread is counted alive ($n)"; else bad "zombie leader with a live thread is not counted as alive (count: ${n:-failed})"; fi
+    kill_all
+    s1="$(as_pheobe sh -c "wc -c < /tmp/.pheobe-zl.out" 2> /dev/null || echo x)"; sleep 0.8; s2="$(as_pheobe sh -c "wc -c < /tmp/.pheobe-zl.out" 2> /dev/null || echo y)"
+    if [ "$s1" = "$s2" ] && [ "$(count_procs)" = 0 ]; then ok "kill check positive control: the zombie-leader process was killed (heartbeat stopped, none left)"; else bad "the zombie-leader process survived the kill"; fi
+    as_pheobe rm -f /tmp/.pheobe-zl.py /tmp/.pheobe-zl.out
     # unix sockets are outside iptables: list them, try to connect as pheobe-run, compare with an allowlist
     command -v ss > /dev/null || bad "ss is missing: cannot list unix sockets"
     allow="$SOCK_ALLOW"
@@ -311,7 +408,7 @@ run)
     ( cd "$PHOME" && timeout "$secs" /usr/bin/sudo -n -u "$PUSER" env -i HOME="$PHOME" PATH="$PATH_FOR_PHEOBE" LANG=C.UTF-8 \
         PHEOBE_BASE_URL="$PHEOBE_BASE_URL" PHEOBE_MODEL="$PHEOBE_MODEL" PHEOBE_PROVIDER=openai PHEOBE_MEMORY=none \
         PHEOBE_API_KEY="$PHEOBE_API_KEY" PHEOBE_TIMEOUT_SECS="${PHEOBE_TIMEOUT_SECS:-900}" PHEOBE_LEARNING_DIR="$PHOME/learning" \
-        "$PBIN" run "$PHOME/task.json" --json ) > "$out.raw" || rc=$?
+        /usr/bin/bash -c "ulimit -u $NPROC_MAX; exec \"\$@\"" _ "$PBIN" run "$PHOME/task.json" --json ) > "$out.raw" || rc=$?
     # nothing of the model's may keep running (and rewriting review.md) while we read it. kill(-1) walks
     # the task list under a lock, so a process that keeps forking cannot slip past it. Fail closed.
     killed=0; kill_all && killed=1
