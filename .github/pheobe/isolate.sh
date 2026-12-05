@@ -151,7 +151,7 @@ setup)
     # root:<runner group> 0660: the runner had access through "other" and keeps it, everybody else loses it. Every
     # other socket only loses its "other" bits (and its group bits when the group is one of pheobe-run's).
     while read -r sock; do
-        [[ "$sock" == /* ]] && [ -S "$sock" ] && [ ! -L "$sock" ] && sudo stat -c '%a %u %g %n' "$sock" 2> /dev/null
+        if [[ "$sock" == /* ]] && [ -S "$sock" ] && [ ! -L "$sock" ]; then sudo stat -c '%a %u %g %n' "$sock" 2> /dev/null || true; fi
     done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u) | sudo tee /run/pheobe-sockets-before > /dev/null
     while read -r sock; do
         [[ "$sock" == /* ]] || continue
