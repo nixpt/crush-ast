@@ -56,11 +56,13 @@ print('no')" "$2" 2> /dev/null
 # processes of pheobe-run, seen from where they can be seen: as the runner (hidepid=2 is mounted with the runner's
 # gid so it sees all) AND as pheobe-run itself (-U: real uid, so setuid children count)
 count_procs() {
+    # zombies (state Z) are dead: a killed process whose parent never calls wait() stays listed but runs nothing
     local a b
-    a="$(/usr/bin/pgrep -U "$PUSER" 2> /dev/null | wc -l)"
-    b="$(sudo -n -u "$PUSER" /usr/bin/pgrep -U "$PUSER" 2> /dev/null | wc -l)"
+    a="$(/usr/bin/ps -U "$PUSER" -o stat=,comm= 2> /dev/null | awk '$1 !~ /^Z/' | wc -l)"
+    b="$(sudo -n -u "$PUSER" /usr/bin/ps -U "$PUSER" -o stat=,comm= 2> /dev/null | awk '$1 !~ /^Z/ && $2 != "ps"' | wc -l)"
     echo $((a + b))
 }
+show_procs() { /usr/bin/ps -U "$PUSER" -o pid=,ppid=,stat=,etime=,args= 2> /dev/null | sed 's/^/isolate:   left: /' >&2 || true; }
 # kill(-1) walks the task list under a lock, so a process that keeps forking cannot slip past it
 kill_all() {
     local _
@@ -69,6 +71,7 @@ kill_all() {
         [ "$(count_procs)" = 0 ] && return 0
         sleep 0.1
     done
+    show_procs
     return 1
 }
 
