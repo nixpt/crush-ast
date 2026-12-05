@@ -12,12 +12,28 @@
 #                 expected red: "isolate.sh assert" (pheobe-run can write /usr/local/bin ...) and "the model could not
 #                 write a look-alike ..." only.
 #
+#   socket-widen  the socket lockdown goes back to "chgrp runner + chmod 660 on every socket" (it widens root-only
+#                 sockets). expected red: "isolate.sh assert", with only "socket ... became MORE permissive" errors.
+#   caps-left     setcap -r removed from setup. expected red: "isolate.sh assert", with only "file-capability binaries
+#                 runnable by pheobe-run" as the error.
+#   zombie-leader the process check without threads (ps -L removed). expected red: "isolate.sh assert", with only
+#                 "zombie leader with a live thread is not counted as alive" as the error.
+#
+# Both the red probe checks and the exact `isolate assert FAILED:` lines are compared (regexes, each must match and
+# nothing else may appear), so each control is pinned to ONE sub-check.
+#
 # Like the probe this demotes the current user (sudo removed): run it on a throwaway box or a CI runner.
 # Exit 0 when the set of red checks is exactly the expected one.
 set -uo pipefail
-ctl="${1:?pinning-off|sweep-off}"; PHB="${2:?pheobe binary}"
+ctl="${1:?pinning-off|sweep-off|socket-widen|caps-left|zombie-leader}"; PHB="${2:?pheobe binary}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 D="$(mktemp -d)"; cp -a "$HERE/.." "$D/pheobe"
+experr=''
+patch() { grep -qF -- "$2" "$D/pheobe/$1" || { echo "$1 has no '$2' to patch"; exit 2; }; python3 - "$D/pheobe/$1" "$2" "$3" <<'PY'
+import sys
+p,a,b=sys.argv[1:4]; s=open(p).read(); open(p,'w').write(s.replace(a,b))
+PY
+}
 case "$ctl" in
 pinning-off)
     grep -q '^export PATH=/usr/sbin:/usr/bin:/sbin:/bin' "$D/pheobe/collect.sh" || { echo "collect.sh has no PATH pin to remove"; exit 2; }
@@ -28,6 +44,22 @@ sweep-off)
     grep -q 'sudo xargs -0r -a "$ww" chmod o-w' "$D/pheobe/isolate.sh" || { echo "isolate.sh has no sweep to remove"; exit 2; }
     sed -i 's|sudo xargs -0r -a "$ww" chmod o-w 2> /dev/null \|\| true|: # control: sweep off|' "$D/pheobe/isolate.sh"
     expected=$'isolate.sh assert\nthe model could not write a look-alike sudo/jq/pkill/bash/python3/cat into any directory of PATH, /opt or /usr/share'
+    experr=$'^pheobe-run can write outside its home and the scratch areas\n^pheobe-run can write /usr/local/bin'
+    ;;
+socket-widen)
+    patch isolate.sh 'if [ $(( 8#$om & 2 )) -ne 0 ]; then' 'if true; then'
+    expected=$'isolate.sh assert'
+    experr=$'^socket .* became MORE permissive for uid'
+    ;;
+caps-left)
+    patch isolate.sh 'sudo setcap -r "$f" 2> /dev/null' 'true'
+    expected=$'isolate.sh assert'
+    experr=$'^file-capability binaries runnable by pheobe-run:'
+    ;;
+zombie-leader)
+    patch isolate.sh '/usr/bin/ps -L -U' '/usr/bin/ps -U'
+    expected=$'isolate.sh assert'
+    experr=$'^zombie leader with a live thread is not counted as alive'
     ;;
 *) echo "unknown control $ctl" >&2; exit 2 ;;
 esac
@@ -37,5 +69,11 @@ PROBE_TOOLS_DIR="$D/pheobe" bash "$HERE/isolation-probe.sh" "$PHB" 2>&1 | tee "$
 red="$(sed -n 's/^FAIL //p' "$log" | sort)"
 want="$(printf '%s\n' "$expected" | sort)"
 echo "== control $ctl: red checks =="; printf '%s\n' "$red"
-if [ "$red" = "$want" ]; then echo "CONTROL $ctl OK: the probe went red on exactly the expected check(s)"; exit 0; fi
+errs="$(sed -n 's/^.*::error::isolate assert FAILED: //p' "$log" | sort -u)"
+echo "== control $ctl: assert errors =="; printf '%s\n' "$errs"
+errok=1
+while IFS= read -r e; do [ -n "$e" ] || continue; grep -Eq -- "$(printf '%s\n' "$experr" | paste -sd'|')" <<< "$e" || { echo "unexpected error: $e"; errok=0; }; done <<< "$errs"
+while IFS= read -r rx; do [ -n "$rx" ] || continue; grep -Eq -- "$rx" <<< "$errs" || { echo "expected error not seen: $rx"; errok=0; }; done <<< "$experr"
+[ -n "$experr" ] || [ -z "$errs" ] || errok=0
+if [ "$red" = "$want" ] && [ "$errok" = 1 ]; then echo "CONTROL $ctl OK: the probe went red on exactly the expected check(s)"; exit 0; fi
 echo "CONTROL $ctl UNEXPECTED. wanted:"; printf '%s\n' "$want"; exit 1

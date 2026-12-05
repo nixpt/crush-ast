@@ -120,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        control: [pinning-off, sweep-off]
+        control: [pinning-off, sweep-off, socket-widen, caps-left, zombie-leader]
     permissions:
       contents: read
     steps:
