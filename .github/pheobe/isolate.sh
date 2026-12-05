@@ -36,6 +36,9 @@ WRITABLE_PRUNE=( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path 
 local_mounts() { findmnt -rn -o TARGET -t ext2,ext3,ext4,xfs,btrfs,overlay,vfat,f2fs 2> /dev/null || echo /; }
 # docker/containerd sockets, whichever exist
 docker_sockets() { ls /var/run/docker.sock /run/docker.sock /run/containerd/containerd.sock /var/run/containerd/containerd.sock /run/containerd/containerd.sock.ttrpc 2> /dev/null || true; }
+# unix sockets a non-root user may legitimately connect to: the D-Bus system bus (polkit-gated), the journal, the
+# resolver and userdb lookups. Anything else that pheobe-run can connect to fails the assert.
+SOCK_ALLOW='^(/var)?/run/dbus/system_bus_socket$|^/run/systemd/(journal/.*|userdb/.*|resolve/.*)$|^/dev/log$'
 # can <user> connect to this unix socket? (an abstract name starts with @)
 can_connect() {
     sudo -n -u "$1" env -i PATH=/usr/bin:/bin /usr/bin/python3 -c "
@@ -82,6 +85,16 @@ setup)
     if getent group docker > /dev/null; then sudo gpasswd -d "$RUNNER_USER" docker > /dev/null 2>&1 || true; fi
     sudo systemctl stop docker.socket docker.service containerd.service > /dev/null 2>&1 || true
     for sock in $(docker_sockets); do sudo chmod 600 "$sock" 2> /dev/null || true; done
+    # ---- unix sockets are outside iptables: stop the daemons nothing here needs (some listen on ABSTRACT sockets,
+    # which have no file mode), and make every other path socket root-only except the allowlisted ones ----
+    for u in snapd.socket snapd.service snapd.seeded.service multipathd.socket multipathd.service iscsid.socket iscsid.service uuidd.socket uuidd.service; do
+        timeout 30 sudo systemctl stop "$u" > /dev/null 2>&1 || true
+    done
+    while read -r sock; do
+        [[ "$sock" == /* ]] || continue
+        [[ "$sock" =~ $SOCK_ALLOW ]] && continue
+        sudo chmod o-rwx "$sock" 2> /dev/null || true
+    done < <(ss -xlnH 2> /dev/null | awk '{print $5}' | sort -u)
     # ---- no cron or at job can outlive the kill ----
     for f in /etc/cron.deny /etc/at.deny; do
         sudo touch "$f"; grep -qx "$PUSER" "$f" 2> /dev/null || echo "$PUSER" | sudo tee -a "$f" > /dev/null
@@ -183,7 +196,7 @@ assert)
 
     # unix sockets are outside iptables: list them, try to connect as pheobe-run, compare with an allowlist
     command -v ss > /dev/null || bad "ss is missing: cannot list unix sockets"
-    allow='^(/var)?/run/dbus/system_bus_socket$|^/run/systemd/(journal/.*|userdb/.*|resolve/.*)$|^/dev/log$'
+    allow="$SOCK_ALLOW"
     while read -r sock; do
         [ -n "$sock" ] || continue
         mode="-"; [[ "$sock" == @* ]] || mode="$(stat -c '%a %U' "$sock" 2> /dev/null || echo '?')"
