@@ -1,0 +1,361 @@
+# pheobe as a pull-request REVIEWER (trial). It reads the diff and writes
+# review.md; a second job posts that file as ONE comment. It never pushes,
+# never opens a PR and never changes code.
+#
+# Trust gate: the `pheobe-review` label (set by someone with triage rights) on a
+# SAME-REPO pull request. Fork PRs are skipped: PR text is untrusted prompt
+# input and the review job holds a model API key. No pull_request_target.
+#
+# Threat model: the model can be prompt-injected by the PR text and diff, and pheobe 1.4.1 lets it run
+# arbitrary commands on the host (its `verify` tool and done_when are not sandboxed, write/edit can leave
+# the worktree). So pheobe runs as a separate unprivileged user with no sudo, with network egress only to
+# a loopback key proxy; the runner user loses root; the tooling comes from the BASE ref, never from the
+# PR; review.md is copied out as data. Design, proof and residual risks: .github/pheobe/README.md
+name: pheobe-review
+
+on:
+  pull_request:
+    types: [opened, reopened, labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number (same-repo PRs only)"
+        required: true
+        type: string
+      sha:
+        description: "PR commit to review (optional; default: the PR head)"
+        required: false
+        type: string
+      post_comment:
+        description: "Post the review as a PR comment"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+env:
+  # redhatai-kimi-k3-nvfp4 (the intended model) timed out on every request on 2026-12-04 and
+  # the endpoint lists it with supports_tools=false; pheobe needs tool calls. Switch back when it serves.
+  PHEOBE_MODEL: nvidia-deepseek-v4-1-flash-nvfp4
+  PHEOBE_BASE_URL: https://api.packet.ai/v1
+  PHEOBE_VERSION: "1.4.1"
+  PHEOBE_SHA256: 189ef49fd7358a93727ee93be7ca73e34acee0a6a33c69312f0597f2b352bac3
+  # The review TOOLING (everything in .github/pheobe) comes from the base of the PR, so a PR cannot
+  # change the scripts that handle the key or post the comment. On dispatch: the default branch.
+  TOOLING_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.repository.default_branch }}
+
+jobs:
+  # Does this PR touch the pheobe machinery? Then the isolation self-test must run (and pass).
+  scope:
+    name: scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      selftest: ${{ steps.s.outputs.selftest }}
+    steps:
+      - id: s
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          # a fork PR must not run the self-test: it would use the fork's own scripts with sudo on a runner
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then echo "selftest=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then echo "selftest=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "selftest=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          if gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" -q '.[].filename' | grep -Eq '^\.github/(pheobe/|workflows/pheobe-review\.yml$)'; then
+            echo "selftest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "selftest=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The hostile-model probe on a hosted runner, with NO key and NO secrets: the same user split, egress
+  # rules, sudo removal and copy-out as the review job, against a scripted model that tries to escape.
+  pheobe-isolation-selftest:
+    name: pheobe-isolation-selftest
+    needs: scope
+    if: needs.scope.outputs.selftest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      - name: Unprivileged unit tests
+        run: |
+          for t in check-review-test proxy-test safe-copy-test comment-filter-test; do
+            echo "== $t"; bash ".github/pheobe/tests/$t.sh"
+          done
+
+      - name: Install the pinned pheobe
+        run: bash .github/pheobe/install-pheobe.sh "$PHEOBE_VERSION" "$PHEOBE_SHA256"
+
+      - name: Sandbox prerequisites (bubblewrap)
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
+
+      - name: Hostile-model probe (drops this user's sudo, like the review job)
+        env:
+          ISOLATE_EXPECT_DNS: "1"
+        run: bash .github/pheobe/tests/isolation-probe.sh /opt/pheobe/pheobe
+
+  # Which defence does each probe check exercise? Remove ONE defence from a patched copy of the tooling; the probe must
+  # go red on exactly the check that belongs to it (tests/negative-controls.sh). No key, no secrets.
+  pheobe-isolation-controls:
+    name: pheobe-isolation-controls (${{ matrix.control }})
+    needs: scope
+    if: needs.scope.outputs.selftest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        control: [pinning-off, sweep-off]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      - name: Install the pinned pheobe
+        run: bash .github/pheobe/install-pheobe.sh "$PHEOBE_VERSION" "$PHEOBE_SHA256"
+
+      - name: Sandbox prerequisites (bubblewrap)
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
+
+      - name: "Negative control (${{ matrix.control }}), the probe must go red on exactly the expected check"
+        env:
+          ISOLATE_EXPECT_DNS: "1"
+          CONTROL: ${{ matrix.control }}
+        run: bash .github/pheobe/tests/negative-controls.sh "$CONTROL" /opt/pheobe/pheobe
+
+  review:
+    name: review
+    # A `labeled` event only counts for the pheobe-review label; any other
+    # event needs the label to be on the PR. Same-repo head only.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.action != 'labeled' || github.event.label.name == 'pheobe-review') &&
+       contains(github.event.pull_request.labels.*.name, 'pheobe-review'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The only job that reads the model key. The key is an environment secret of `pheobe`, whose required
+    # reviewer must approve each run, so a branch that edits this file still gets no key without that approval.
+    environment: pheobe
+    # Job level, so a skipped job (another label, no label) cannot cancel a running review. One run per PR
+    # at a time: a push while a review runs queues ONE follow-up (newer ones replace it); the running one
+    # is not cancelled, so a stream of pushes cannot start parallel runs that each spend tokens.
+    concurrency:
+      group: pheobe-review-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: false
+    # The job that holds the model key can read, never write.
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      gate: ${{ steps.collect.outputs.gate }}
+    steps:
+      - name: Start clock
+        run: echo "PHEOBE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check out the review tooling (from the base ref, not from the PR)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.TOOLING_REF }}
+          path: tools
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      # A copy nobody but this user can write; every later step runs scripts from it.
+      - name: Freeze the tooling
+        run: |
+          [ -f tools/.github/pheobe/isolate.sh ] || { echo "::error::no review tooling at $TOOLING_REF (is this workflow merged to the base ref?)"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/tooling"
+          cp -a tools/.github/pheobe/. "$RUNNER_TEMP/tooling/"
+          chmod -R a-w "$RUNNER_TEMP/tooling"
+          echo "PH=$RUNNER_TEMP/tooling" >> "$GITHUB_ENV"
+
+      - name: Resolve the PR and save its text as data files
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          INPUT_SHA: ${{ github.event.pull_request.head.sha || inputs.sha }}
+          CTX_DIR: ${{ runner.temp }}/pheobe-ctx
+        run: bash "$PH/resolve-pr.sh"
+
+      # The code under review is DATA: checked out, never executed by this user.
+      - name: Check out the PR head (full history)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.resolve.outputs.head_sha }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Write the review context (diff, file list, PR text) into the checkout
+        working-directory: repo
+        env:
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+          CTX_DIR: ${{ runner.temp }}/pheobe-ctx
+        run: bash "$PH/build-context.sh"
+
+      - name: Install the pinned pheobe (no cache)
+        run: bash "$PH/install-pheobe.sh" "$PHEOBE_VERSION" "$PHEOBE_SHA256"
+
+      # strict = bubblewrap with the network off. Ubuntu 24.04 blocks
+      # unprivileged user namespaces by default; the runner is a throwaway VM.
+      - name: Sandbox prerequisites (bubblewrap)
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null 2>&1 || true
+
+      - name: Create the unprivileged pheobe user
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        run: /usr/bin/bash "$PH/isolate.sh" setup
+
+      # The key is only ever in this step's env and in the proxy's memory (stdin). pheobe never has it:
+      # it gets a throwaway token and the proxy URL. The proxy runs as the runner user.
+      - name: Start the key proxy
+        id: proxy
+        env:
+          UPSTREAM_KEY: ${{ secrets.PHEOBE_API_KEY }}
+          # not secret: stream upstream (the gateway cuts a silent request at ~120 s), think less, pin the model
+          PROXY_STREAM: "1"
+          PROXY_FORCE_TOOLS: "1"
+          PROXY_EXTRA_JSON: '{"reasoning_effort":"low"}'
+          PROXY_MODEL: ${{ env.PHEOBE_MODEL }}
+        run: |
+          if [ -z "$UPSTREAM_KEY" ]; then
+            echo "::error::secret PHEOBE_API_KEY is not set (or not visible to this run)"
+            exit 1
+          fi
+          umask 077
+          tok="local-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '%s' "$tok" > "$RUNNER_TEMP/proxy.token"
+          printf '%s\n' "$UPSTREAM_KEY" | env -u UPSTREAM_KEY setsid nohup \
+            python3 "$PH/key-proxy.py" "$RUNNER_TEMP/proxy.port" "$PHEOBE_BASE_URL" "$RUNNER_TEMP/proxy.token" "$RUNNER_TEMP/proxy.log" \
+            > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/proxy.pid"
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/proxy.port" ] && break; sleep 0.2; done
+          [ -s "$RUNNER_TEMP/proxy.port" ] || { echo "::error::key proxy did not start"; exit 1; }
+          echo "token=$tok" >> "$GITHUB_OUTPUT"
+          echo "url=http://127.0.0.1:$(cat "$RUNNER_TEMP/proxy.port")/v1" >> "$GITHUB_OUTPUT"
+
+      # From here the runner user cannot become root, and pheobe's user can reach nothing but the proxy.
+      - name: Lock the box down (egress only to the proxy, no sudo) and assert it
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          ISOLATE_EXPECT_DNS: "1"
+        run: |
+          port="$(cat "$RUNNER_TEMP/proxy.port")"
+          /usr/bin/bash "$PH/isolate.sh" egress "$port"
+          /usr/bin/bash "$PH/isolate.sh" drop-sudo
+          /usr/bin/bash "$PH/isolate.sh" assert "$port"
+
+      - name: pheobe review (as the unprivileged user)
+        id: pheobe
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          PHEOBE_BASE_URL: ${{ steps.proxy.outputs.url }}
+          PHEOBE_API_KEY: ${{ steps.proxy.outputs.token }}
+          # pheobe's per-call timeout defaults to 120 s; a large model on a big diff needs longer
+          PHEOBE_TIMEOUT_SECS: "900"
+        run: |
+          /usr/bin/bash "$PH/make-task.sh" repo "$RUNNER_TEMP/review-task.json"
+          /usr/bin/bash "$PH/isolate.sh" run "$RUNNER_TEMP/review-task.json" repo "$RUNNER_TEMP/pheobe-report.json" 2100
+
+      - name: Stop the key proxy
+        if: always()
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        run: |
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          echo "key proxy log (status, seconds, sizes; no headers or bodies):"
+          /usr/bin/cat "$RUNNER_TEMP/proxy.log" 2> /dev/null || echo "(empty)"
+          [ -f "$RUNNER_TEMP/proxy.pid" ] && kill "$(/usr/bin/cat "$RUNNER_TEMP/proxy.pid")" 2> /dev/null || true
+
+      # review.md is model output: copied out as data (no symlinks, regular file, size cap), then judged by
+      # the gate from the frozen tooling. Nothing the model wrote is ever executed here.
+      - name: Collect review.md and the summary
+        id: collect
+        if: always()
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: /usr/bin/bash "$PH/collect.sh" "$RUNNER_TEMP/pheobe-report.json" "$RUNNER_TEMP/review-out"
+
+      - name: Upload review.md
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pheobe-review-pr${{ github.event.pull_request.number || inputs.pr }}
+          path: ${{ runner.temp }}/review-out/review.md
+          if-no-files-found: ignore
+
+      - name: Upload the pheobe report (data)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pheobe-report-pr${{ github.event.pull_request.number || inputs.pr }}
+          path: ${{ runner.temp }}/pheobe-report.json
+          if-no-files-found: ignore
+
+  comment:
+    name: comment
+    needs: review
+    if: >-
+      always() && needs.review.result != 'skipped' && needs.review.result != 'cancelled' &&
+      (github.event_name == 'pull_request' || inputs.post_comment == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # No model, no key, no PR code here: only this job can write to the PR.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the review tooling (from the base ref)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.TOOLING_REF }}
+          sparse-checkout: .github/pheobe
+          persist-credentials: false
+
+      - name: Fetch review.md
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pheobe-review-pr${{ github.event.pull_request.number || inputs.pr }}
+          path: ${{ runner.temp }}/review-in
+
+      - name: Post or update the review comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          HEAD_SHA: ${{ needs.review.outputs.head_sha }}
+          GATE: ${{ needs.review.outputs.gate }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_FILE: ${{ runner.temp }}/review-in/review.md
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
+          HEAD_SHA="${HEAD_SHA:-unknown}" GATE="${GATE:-none}" MODEL="$PHEOBE_MODEL" \
+            bash .github/pheobe/post-comment.sh
