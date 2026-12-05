@@ -161,6 +161,10 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-23: `console.error` / `console.warn` (stderr output) is not supported by the JS walker yet",
     ),
     (
+        "misc_undefined",
+        "CRUSH-zorro-12: `let u;` and `({}).x` read null, not node's undefined; the `[1][5]` read now errors like the VM (CRUSH-zorro-26)",
+    ),
+    (
         "obj_computed_key",
         "CRUSH-zorro-23: a computed property key (`[k]: v`) is not supported by the JS walker yet",
     ),
@@ -231,14 +235,13 @@ const RUST_LOUD: &[(&str, &str)] = &[
 /// Loud on the VM but silently wrong on AOT, because AOT reads an
 /// out-of-range index / missing field as `null` where the VM errors. (An
 /// unassigned local fails on AOT as on the VM since CRUSH-zorro-54.)
-const RUST_SILENT: &[(&str, &str, &str)] = &[
-    // AOT only (loud on the VM):
-    (
-        "misc_undefined",
-        "CRUSH-zorro-12",
-        "undefined / out-of-range index / missing field print `null`",
-    ),
-];
+///
+/// CRUSH-zorro-26 emptied this list: the out-of-range / non-Int index and
+/// out-of-range set reads are loud on both AOT backends now, with the VM's
+/// own error text (see `zorro26_backend_contract.rs`). `misc_undefined` moved
+/// to `RUST_LOUD`: it errors like the VM; what remains divergent from node is
+/// the `undefined`-vs-`null` VALUE semantics, which is CRUSH-zorro-12's.
+const RUST_SILENT: &[(&str, &str, &str)] = &[];
 
 /// C backend: identical to the Rust backend today. Split when they diverge.
 const C_LOUD: &[(&str, &str)] = RUST_LOUD;
