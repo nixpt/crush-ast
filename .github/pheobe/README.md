@@ -119,9 +119,12 @@ Design points 9 to 12 close that.
 - **The isolation protects the key from the MODEL, not from people who can push a branch.** On `pull_request` the
   workflow YAML comes from the PR's merge ref, so anyone who can push a branch to this repo can rewrite it (drop the
   label condition, change `TOOLING_REF`, add a step that prints the secret) and receive `secrets.PHEOBE_API_KEY`
-  without any label. Mitigation, a captain choice: move the key into an environment (`environment: pheobe`) with
-  required reviewers; a PR that drops the `environment:` line then gets no key. Until then, the trust gate for the
-  key is write access to the repo.
+  without any label. Mitigation, in place: the `review` job declares `environment: pheobe`, the key is an
+  environment secret of `pheobe`, and that environment requires a reviewer's approval before the job starts. A PR
+  that drops the `environment:` line gets no key (an environment secret is only given to jobs that name the
+  environment), and one that keeps it waits for approval. The approver must read the workflow and `.github/pheobe`
+  diff of the PR before approving, since approving releases the key to whatever that YAML runs; the environment
+  does not restrict branches or forbid self-review, so the gate is that approval step.
 - Same-repo only (the `scope` and `review` jobs skip fork PRs). A collaborator's branch can still carry hostile text.
 - The model can read any file `pheobe-run` can read (the checkout, world-readable system files) and can talk to the
   proxy: it can spend the key through the proxy, within the request, token and model caps above.
@@ -144,8 +147,12 @@ Design points 9 to 12 close that.
 
 ## To switch it on
 
-1. Repo secret `PHEOBE_API_KEY` (the model key).
-2. A label named `pheobe-review`. Adding it to a same-repo PR starts a review; later pushes re-review while the label stays.
+1. Environment `pheobe` with a required reviewer, and the secret `PHEOBE_API_KEY` (the model key) stored as an
+   environment secret of `pheobe`, not a repo secret. Only the `review` job uses the environment; the `scope`,
+   `pheobe-isolation-selftest` and `pheobe-isolation-controls` jobs need no key and run without approval.
+2. A label named `pheobe-review`. Adding it to a same-repo PR queues a review, which then waits for the reviewer's
+   approval of the `pheobe` environment and runs once approved. Later pushes queue another review (and another
+   approval) while the label stays.
 3. Manual runs: `gh workflow run pheobe-review.yml -f pr=<n> [-f sha=<commit>] [-f post_comment=true]`.
 4. The workflow has to be on the default branch first: the tooling is read from the base ref.
 

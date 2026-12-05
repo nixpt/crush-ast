@@ -155,6 +155,9 @@ jobs:
        contains(github.event.pull_request.labels.*.name, 'pheobe-review'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # The only job that reads the model key. The key is an environment secret of `pheobe`, whose required
+    # reviewer must approve each run, so a branch that edits this file still gets no key without that approval.
+    environment: pheobe
     # Job level, so a skipped job (another label, no label) cannot cancel a running review. One run per PR
     # at a time: a push while a review runs queues ONE follow-up (newer ones replace it); the running one
     # is not cancelled, so a stream of pushes cannot start parallel runs that each spend tokens.
