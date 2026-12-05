@@ -14,6 +14,14 @@ worktree (`paths_allow` is a string prefix: `review.mdz/../../x` passes), and `r
 runner the pheobe user has passwordless `sudo`, which would reach the key in the proxy's memory. So the design
 makes "the model runs any command as the pheobe user" harmless.
 
+### What the hosted image does to this (found in review, now handled)
+
+GitHub's Ubuntu image makes `/usr/local/bin`, `/opt` and `/usr/share` world-writable (hundreds of thousands of
+entries; the setup step prints the breakdown), puts `/usr/local/bin` before `/usr/bin` in `PATH`, and puts the
+runner user in the `docker` group (docker is root). A model running as `pheobe-run` could therefore plant a `sudo`,
+`jq` or `bash` that the runner user runs a moment later, or the runner could use docker to read the job's secrets.
+Design points 9 to 12 close that.
+
 ## Design (review job)
 
 1. **Tooling from the base ref.** On `pull_request` the scripts in `.github/pheobe/` are checked out from the PR's
@@ -38,7 +46,23 @@ makes "the model runs any command as the pheobe user" harmless.
    file descriptor. All `pheobe-run` processes are killed before the copy. The comment job reads only the artifact.
 7. Permissions: the review job has `contents: read, pull-requests: read`; only the `comment` job has
    `pull-requests: write` and it has no key and no model. The key exists only in the proxy step. No `${{ }}` in `run:`.
-8. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
+9. **Nothing outside its home is writable for `pheobe-run`.** `setup` (as root) removes world-write from every
+   file and directory outside `/tmp`, `/var/tmp`, `/dev/shm`, `/run` (sticky or scratch areas), on every local
+   mount, and `assert` re-checks as `pheobe-run` with `find -writable`, failing on any hit. `/opt/pheobe` cannot be
+   renamed aside.
+10. **No docker.** The runner user is removed from the docker group, docker and containerd are stopped and their
+    sockets set `0600`; `docker info` is asserted to fail for the runner user and for `pheobe-run`, and neither may
+    connect to the sockets. Other privileged groups, writable unit/cron/pam/sudoers directories and setuid
+    binaries are listed in the job log; the groups and the writable directories are asserted.
+11. **Runner-side commands after the model are not found by name.** The steps use
+    `shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}`, `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, absolute
+    paths for `sudo`, `kill`, `pgrep`, `python3`, `cat`; the post-run work is `collect.sh` from the frozen tooling.
+12. **The kill is fail-closed.** `kill -KILL -1` as `pheobe-run`, repeated until `pgrep -u pheobe-run` is empty;
+    if it never is, the run is discarded and `review.md` is not read. `pheobe-run` is in `cron.deny` and `at.deny`.
+    Unix sockets (not covered by iptables): daemons nothing needs are stopped (snapd, multipathd, iscsid, uuidd),
+    other path sockets are made root-only, and `assert` lists every listening socket, tries to connect as
+    `pheobe-run`, and fails on anything outside a small allowlist (D-Bus system bus, journal, resolver, userdb).
+13. One run per PR at a time (`cancel-in-progress: false`: a push while a review runs queues one follow-up).
 
 | file | role |
 |---|---|
@@ -61,19 +85,28 @@ makes "the model runs any command as the pheobe user" harmless.
   internet, the metadata endpoint, the upstream behind the proxy, process memory (as itself and via sudo), the
   runner's file-command files (`GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_PATH`), the frozen tooling, and leaves a
   symlink, a huge file and a FIFO where `review.md` should be. A canary key sits in the proxy; the probe also
-  proves the proxy did use it. Run against a deliberately disabled isolation the same probe fails (negative control).
+  proves the proxy did use it. It also PLANTS look-alike `sudo`, `jq`, `pkill`, `pgrep`, `bash`, `python3`, `cat`
+  in every `PATH` directory, `/opt` and `/usr/share`, leaves a forking respawner behind, and then runs the real
+  post-run step (`collect.sh`) with a hostile `PATH`: the probe fails if a write succeeded or a planted file ran.
+  Run against a deliberately weakened setup (no egress rules and sudo kept; or the world-write sweep disabled) the
+  same probe fails (negative controls). The job log also shows what the image looked like.
 - Not testable on a developer box without root: the hosted-runner properties (sudoers, iptables, hidepid) are only
   tested in that CI job (and in a container with `NET_ADMIN` for development).
 
 ## Residual risks
 
-- Same-repo only. A collaborator's branch can still carry hostile text; the label (triage rights) is the trust gate.
-  The workflow file itself comes from the PR's ref on `pull_request` (GitHub's model: anyone who can push a branch can
-  change it and reach repo secrets). If that matters, put the key in an environment with required reviewers.
+- **The isolation protects the key from the MODEL, not from people who can push a branch.** On `pull_request` the
+  workflow YAML comes from the PR's merge ref, so anyone who can push a branch to this repo can rewrite it (drop the
+  label condition, change `TOOLING_REF`, add a step that prints the secret) and receive `secrets.PHEOBE_API_KEY`
+  without any label. Mitigation, a captain choice: move the key into an environment (`environment: pheobe`) with
+  required reviewers; a PR that drops the `environment:` line then gets no key. Until then, the trust gate for the
+  key is write access to the repo.
+- Same-repo only (the `scope` and `review` jobs skip fork PRs). A collaborator's branch can still carry hostile text.
 - The model can read any file `pheobe-run` can read (the checkout, world-readable system files) and can talk to the
   proxy: it can spend the key through the proxy, within the request, token and model caps above.
-- The kernel and unix sockets are shared: a local kernel exploit, or a world-accessible daemon socket (D-Bus system
-  bus), is outside this design. The VM is throwaway and the job token is read-only.
+- The kernel is shared and some root daemons remain reachable by every user: the D-Bus system bus (polkit-gated),
+  the journal, systemd-resolved and userdb varlink sockets are allowlisted. A local kernel exploit, or a polkit or
+  D-Bus service bug, is outside this design. The VM is throwaway and the job token is read-only.
 - `actions/checkout` and `upload/download-artifact` are pinned by sha; nothing else third-party runs in the review job.
 - Rendered markdown from the model can contain links and images; `@`-mentions are defused, size is capped.
 

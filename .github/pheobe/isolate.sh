@@ -152,12 +152,9 @@ assert)
     while read -r m; do
         as_pheobe find "$m" -xdev \( "${WRITABLE_PRUNE[@]}" \) -prune -o -writable ! -type l ! -type s -printf '%m %p\n' 2> /dev/null
     done < <(local_mounts) > "$wr"
-    hard=""; nsticky=0
-    while read -r m p; do
-        [ -n "$p" ] || continue
-        if (( (8#$m & 8#1000) != 0 )); then nsticky=$((nsticky + 1)); else hard+="$p"$'\n'; fi
-    done < "$wr"
-    hard="$(printf '%s' "$hard" | sed '/^$/d')"
+    # octal mode first: a leading 1/3/5/7 in a four-digit mode is the sticky bit (pheobe-run may fill such a dir, not replace others' files)
+    nsticky="$(awk 'length($1) == 4 && (substr($1, 1, 1) % 2) == 1 {n++} END {print n + 0}' "$wr")"
+    hard="$(awk '!(length($1) == 4 && (substr($1, 1, 1) % 2) == 1) {print substr($0, length($1) + 2)}' "$wr" | head -30)"
     if [ -n "$hard" ]; then bad "$PUSER can write outside its home and the scratch areas:"; printf '%s\n' "$hard" | head -30 | sed 's/^/    /' >&2; else ok "$PUSER can write nothing outside its home and /tmp /var/tmp /dev/shm /run (sticky dirs it may fill: $nsticky)"; fi
     rm -f "$wr"
     for p in /opt/pheobe /opt/pheobe/pheobe "$PBIN" /usr/local/bin /usr/bin /etc/passwd /etc/sudoers; do

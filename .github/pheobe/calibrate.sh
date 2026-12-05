@@ -6,7 +6,8 @@
 #   calibrate.sh <branch-with-the-workflow> [out-dir] [pr...]
 #
 # Needs: gh auth, the PHEOBE_API_KEY secret on the repo. workflow_dispatch runs
-# the workflow file as it exists on <branch>.
+# the workflow file as it exists on <branch>, but the review TOOLING is read from the default branch, so this
+# works only after the workflow is merged (before that, use a scratch branch with a push trigger).
 set -euo pipefail
 BRANCH="${1:?branch that holds pheobe-review.yml}"; OUT="${2:-calibration}"; shift 2 || true
 REPO="${REPO:-nixpt/crush-ast}"
