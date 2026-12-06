@@ -74,6 +74,9 @@ by the Crush VM.  It is the output of
 | `spawn`         | `{}`                                                      |
 | `yield`         | `{}`                                                      |
 | `await`         | `{ "handle": <string> }`                                  |
+| `scope_begin`   | `{}` — push a runtime scope frame (#176); `spawn` while it is innermost registers the child in it |
+| `scope_end`     | `{}` — join the innermost scope frame, push the children's results in spawn order; throw the first undelivered child failure after joining all children (#176) |
+| `scope_drain`   | `{}` — join the innermost scope frame and discard results and failures; used when unwinding a scope on `throw`/`return`/`break`/`continue` (#176) |
 | `len`           | `{}`                                                      |
 | `index`         | `{}`                                                      |
 | `make_range`    | `{}`                                                      |

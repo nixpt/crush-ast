@@ -148,6 +148,21 @@ pub const GET_FIELD: u8 = 0x73;
 pub const SPAWN: u8 = 0x80;
 pub const YIELD: u8 = 0x81;
 pub const AWAIT: u8 = 0x82;
+/// Push a runtime scope frame for `scope { ... }` (#176, dynamic membership):
+/// `spawn` while this frame is innermost registers the child in it, so tasks
+/// spawned by helper functions or lambdas called from inside the scope are
+/// joined by that scope. No operand.
+pub const SCOPE_BEGIN: u8 = 0x89;
+/// Join the innermost runtime scope frame (#176): block until every child in
+/// it finishes, collect their results into an array in spawn order, pop the
+/// frame, and push the array. If a child failed, throw the first such failure
+/// (spawn order) in the parent task after joining all children. No operand.
+pub const SCOPE_END: u8 = 0x8A;
+/// Join the innermost runtime scope frame and discard the results (#176):
+/// used when unwinding a scope on `throw`, `return`, `break`, or `continue`
+/// — children are still joined, but their results and failures are dropped
+/// (the in-flight throw/return wins). Pops the frame. No operand.
+pub const SCOPE_DRAIN: u8 = 0x8B;
 /// Push a function value (CRUSH-251): pops the captured values, pushes
 /// `Func { function, arity, captured }`.
 pub const MAKE_CLOSURE: u8 = 0x83;
@@ -355,6 +370,7 @@ pub fn operand_kind(opcode: u8) -> Option<OperandKind> {
     match opcode {
         NOP | POP | DUP | SWAP | ROT | PUSH_NULL | PRINT | RET | EXIT_TRY | THROW
         | STR_CONTAINS | STR_SPLIT | STR_REPLACE | STR_JOIN | MAKE_RANGE | YIELD | AWAIT | HALT
+        | SCOPE_BEGIN | SCOPE_END | SCOPE_DRAIN // #176: no operands
         | TYPEOF | ADD | SUB | MUL | DIV | MOD | NEG | EQ | LT | GT | NOT | NE | LE | GE | AND
         | OR | BITAND | BITOR | BITXOR | BITNOT | SHL | SHR | ARR_GET | ARR_SET | ARR_LEN
         | ARR_PUSH | ARR_POP | TUPLE_PUSH | LIST_PUSH | VECTOR_PUSH | SET_PUSH | MAP_KEYS => {

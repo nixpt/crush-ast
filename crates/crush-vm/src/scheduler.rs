@@ -490,6 +490,11 @@ pub(crate) enum StepAction {
     Finish(VmResult),
     /// Thread finished (RET on non-entry frame → pop; on entry → done).
     Done(Option<Value>),
+    /// Join the innermost runtime scope frame (#176): block until its
+    /// children finish, then collect their results (`drain: false`) or
+    /// discard them (`drain: true`, unwinding on `throw`/`return`/`break`/
+    /// `continue`). Handled in `run_from`, which owns the thread list.
+    ScopeJoin { drain: bool },
     /// Non-blocking host capability returned `HostCapPoll::Pending`: park this
     /// green thread until the operation completes.
     ParkCap {
@@ -499,6 +504,37 @@ pub(crate) enum StepAction {
         op: Box<dyn crate::host::PendingCapOp>,
         wake_at: Option<std::time::Instant>,
     },
+}
+
+/// Wake every thread waiting on `finished` (#176): `AWAIT` waiters get the
+/// finished task's return value pushed (as before); scope-join waiters
+/// ([`WaitState::Scope`]) are cleared WITHOUT a push — the scope op re-runs
+/// and collects the children's results itself.
+fn wake_waiters(threads: &mut [GreenThread], finished: usize, rv: Value) {
+    for (i, thread) in threads.iter_mut().enumerate() {
+        if i == finished {
+            continue;
+        }
+        if matches!(thread.wait, WaitState::Task(id) if id == finished as u64) {
+            thread.wait = WaitState::None;
+            thread.stack.push(rv.clone());
+        } else if matches!(thread.wait, WaitState::Scope(id) if id == finished as u64) {
+            thread.wait = WaitState::None;
+        }
+    }
+}
+
+/// Deliver a scope-registered child's captured failure in the parent task
+/// (#176) — the shared [`crate::vm::deliver_child_error`], taking the
+/// thread's state.
+fn deliver_child_error(thread: &mut GreenThread, err: VmError) -> Result<usize, VmError> {
+    crate::vm::deliver_child_error(
+        &mut thread.try_stack,
+        &mut thread.call_stack,
+        &mut thread.stack,
+        &mut thread.captures,
+        err,
+    )
 }
 
 /// Run a program with the cooperative green-thread scheduler.
@@ -671,6 +707,15 @@ fn run_from(
                         threads[current].stack.push(rv);
                     }
                 }
+                // #176: a scope join waits on its first unfinished child;
+                // wake it WITHOUT pushing a value — the scope op re-runs
+                // and collects the children's results itself.
+                WaitState::Scope(target) => {
+                    let target = *target as usize;
+                    if target >= threads.len() || threads[target].done {
+                        threads[current].wait = WaitState::None;
+                    }
+                }
                 WaitState::Cap { op, wake_at, .. } => match op.poll() {
                     crate::host::PendingPoll::Ready(res) => {
                         let WaitState::Cap {
@@ -835,16 +880,45 @@ fn run_from(
         let action = match action {
             Ok(action) => action,
             Err(err) => {
-                let thread = &mut threads[current];
-                let handler_ip = crate::vm::raise_fault_to_handler(
-                    err,
-                    &mut thread.try_stack,
-                    &mut thread.call_stack,
-                    &mut thread.stack,
-                    &mut thread.captures,
-                )?;
-                fault_caught_at = Some(handler_ip);
-                StepAction::Jump
+                let handler = {
+                    let thread = &mut threads[current];
+                    crate::vm::raise_fault_to_handler(
+                        err,
+                        &mut thread.try_stack,
+                        &mut thread.call_stack,
+                        &mut thread.stack,
+                        &mut thread.captures,
+                    )
+                };
+                match handler {
+                    Ok(handler_ip) => {
+                        fault_caught_at = Some(handler_ip);
+                        StepAction::Jump
+                    }
+                    Err(err) => {
+                        // #176: a `throw` or catchable fault in a
+                        // scope-registered child is captured for the
+                        // enclosing scope instead of aborting the run:
+                        // record it on the child, mark the child done,
+                        // wake its waiters with Null, and keep running.
+                        // The scope join throws the first undelivered
+                        // failure after joining all children. Uncatchable
+                        // faults (quotas, `sys.exit`, capability
+                        // refusals, …) still abort the run, as does any
+                        // fault in a task that is not in a scope.
+                        if (matches!(err, VmError::Uncaught(_)) || err.is_catchable())
+                            && threads[current].in_scope
+                        {
+                            threads[current].error = Some(err);
+                            threads[current].done = true;
+                            threads[current].return_value = None;
+                            wake_waiters(&mut threads, current, Value::Null);
+                            StepAction::Jump
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
             }
         };
         if let Some(handler_ip) = fault_caught_at {
@@ -875,7 +949,19 @@ fn run_from(
                 let entry = *func_entry
                     .get(fn_name.as_str())
                     .ok_or_else(|| VmError::UnknownFunction(fn_name.clone()))?;
-                threads.push(GreenThread::with_args(entry, args));
+                // #176: a spawn while a scope frame is open registers the
+                // child in the innermost frame, so the scope joins it even
+                // when the spawn happens in a helper function or lambda
+                // called from the scope.
+                let in_scope = if let Some(frame) = threads[current].scope_stack.last_mut() {
+                    frame.children.push(new_id);
+                    true
+                } else {
+                    false
+                };
+                let mut child = GreenThread::with_args(entry, args);
+                child.in_scope = in_scope;
+                threads.push(child);
                 threads[current].stack.push(Value::Handle(new_id));
             }
             StepAction::Finish(result) => {
@@ -903,14 +989,7 @@ fn run_from(
                 threads[current].return_value = ret_val;
                 // Capture return value before iterating to avoid aliasing.
                 let rv = threads[current].return_value.clone().unwrap_or(Value::Null);
-                for (i, thread) in threads.iter_mut().enumerate() {
-                    if i != current
-                        && matches!(thread.wait, WaitState::Task(id) if id == current as u64)
-                    {
-                        thread.wait = WaitState::None;
-                        thread.stack.push(rv.clone());
-                    }
-                }
+                wake_waiters(&mut threads, current, rv);
                 // Go-style semantics (per #174 review): main returning ends the
                 // program. Use `await` on a spawn handle when you need a task
                 // to complete. Output uses the shared buffer, so interleaved
@@ -924,6 +1003,69 @@ fn run_from(
                         stack: threads[0].stack.clone(),
                         return_value: threads[0].return_value.clone(),
                     });
+                }
+            }
+            StepAction::ScopeJoin { drain } => {
+                // #176: join the innermost runtime scope frame. The
+                // instruction re-runs until every child is done: it parks
+                // on the first unfinished child via a `Scope` wait, which
+                // wakes WITHOUT pushing a value, so `ip` stays on this
+                // instruction until the join completes.
+                if threads[current].scope_stack.is_empty() {
+                    return Err(VmError::Unsupported(
+                        "scope_end/scope_drain with no live scope frame".to_string(),
+                    ));
+                }
+                let children: Vec<u64> = threads[current]
+                    .scope_stack
+                    .last()
+                    .unwrap()
+                    .children
+                    .clone();
+                let unfinished = children
+                    .iter()
+                    .copied()
+                    .find(|&id| threads.get(id as usize).map(|t| !t.done).unwrap_or(false));
+                if let Some(child_id) = unfinished {
+                    threads[current].wait = WaitState::Scope(child_id);
+                } else {
+                    // All children done: pop the frame.
+                    threads[current].scope_stack.pop();
+                    if drain {
+                        // Discard results and failures: the in-flight
+                        // throw/return that is unwinding the scope wins.
+                        threads[current].ip = next_ip;
+                    } else {
+                        // Collect results in spawn order; remember the
+                        // first undelivered child failure (if any) to
+                        // throw after joining all children.
+                        let mut results = Vec::with_capacity(children.len());
+                        let mut first_err: Option<VmError> = None;
+                        for &child_id in &children {
+                            let Some(child) = threads.get_mut(child_id as usize) else {
+                                results.push(Value::Null);
+                                continue;
+                            };
+                            if first_err.is_none() {
+                                first_err = child.error.take();
+                            }
+                            results.push(child.return_value.clone().unwrap_or(Value::Null));
+                        }
+                        match first_err {
+                            Some(err) => {
+                                // Propagate the child's failure in this
+                                // task (the scope produces no value on
+                                // this path). With no handler the run
+                                // fails with the child's error.
+                                let handler_ip = deliver_child_error(&mut threads[current], err)?;
+                                threads[current].ip = handler_ip;
+                            }
+                            None => {
+                                threads[current].stack.push(Value::new_array(results));
+                                threads[current].ip = next_ip;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2451,6 +2593,26 @@ fn execute_one(
             // Not a handle: `await v` returns `v` itself (JS semantics, issue
             // #251) — pop it and push it straight back, unchanged.
             push!(handle);
+        }
+        // #176: runtime scope frames for `scope { ... }`.
+        SCOPE_BEGIN => {
+            // Push a frame; `spawn` while it is innermost registers the
+            // child in it (dynamic membership — a helper or lambda called
+            // from the scope joins it too).
+            thread.scope_stack.push(crate::vm::ScopeFrame {
+                children: Vec::new(),
+            });
+        }
+        SCOPE_END => {
+            // Join the innermost frame, collecting results. The scheduler
+            // (`StepAction::ScopeJoin`) owns the thread list, so it does
+            // the join; this arm just requests it.
+            return Ok(StepAction::ScopeJoin { drain: false });
+        }
+        SCOPE_DRAIN => {
+            // Join the innermost frame, discarding results and failures
+            // (unwinding on `throw`/`return`/`break`/`continue`).
+            return Ok(StepAction::ScopeJoin { drain: true });
         }
         HALT => {
             return Ok(StepAction::Finish(VmResult {

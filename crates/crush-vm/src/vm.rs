@@ -935,11 +935,57 @@ pub fn raise_fault_to_handler<F>(
     Err(err)
 }
 
+/// Deliver a scope-registered child's captured failure in the parent task
+/// (#176): the nearest `try` handler catches it as `Value::Error(<text>)`;
+/// with no handler the run fails with the child's original error. Returns
+/// the handler ip to jump to, or `Err` when the run must fail. Shared by the
+/// scheduler and PortableVm (one implementation, both engines call into it).
+///
+/// A child's `throw` is a [`VmError::Uncaught`], which
+/// [`VmError::is_catchable`] excludes, so it cannot go through
+/// [`raise_fault_to_handler`] — it is delivered like a `throw` instead
+/// (same `escaping_throw` check for inline-lowered polyglot blocks, same
+/// unwind). Catchable VM faults go through `raise_fault_to_handler`.
+pub fn deliver_child_error<F>(
+    try_stack: &mut Vec<TryHandler>,
+    call_stack: &mut Vec<F>,
+    stack: &mut Vec<Value>,
+    captures: &mut Vec<crate::block_capture::OutputCapture>,
+    err: VmError,
+) -> Result<usize, VmError> {
+    match err {
+        VmError::Uncaught(text) => {
+            let handler_depth = try_stack.last().map(|h| h.call_depth);
+            if let Some(block_failed) = crate::block_capture::escaping_throw(
+                captures,
+                handler_depth,
+                &Value::Error(text.clone()),
+            ) {
+                return Err(block_failed);
+            }
+            if let Some(handler) = try_stack.pop() {
+                call_stack.truncate(handler.call_depth);
+                stack.truncate(handler.stack_len);
+                stack.push(Value::Error(text));
+                Ok(handler.handler_ip)
+            } else {
+                Err(VmError::Uncaught(text))
+            }
+        }
+        err => raise_fault_to_handler(err, try_stack, call_stack, stack, captures),
+    }
+}
+
 /// Why a green thread is currently parked in the scheduler.
 pub enum WaitState {
     None,
     /// Parked in `AWAIT` waiting for green thread `id` to finish.
     Task(u64),
+    /// Parked in `SCOPE_END`/`SCOPE_DRAIN` waiting for green thread `id`
+    /// (the first unfinished child of the innermost scope frame) to finish
+    /// (#176). Unlike [`WaitState::Task`], waking this wait pushes NOTHING:
+    /// the scope op re-runs and collects the children's results itself.
+    Scope(u64),
     /// Parked on a non-blocking host capability (`HostCap::start_async`).
     Cap {
         cap_name: String,
@@ -954,6 +1000,17 @@ impl WaitState {
     pub fn is_none(&self) -> bool {
         matches!(self, WaitState::None)
     }
+}
+
+/// One live `scope { ... }` frame on a task's runtime scope stack (#176).
+/// `spawn` while this frame is innermost registers the child here, so tasks
+/// spawned by helper functions or lambdas called from inside the scope are
+/// joined by that scope. Frames are strictly nested: only the innermost
+/// frame receives registrations.
+#[derive(Debug)]
+pub struct ScopeFrame {
+    /// Child task handles in spawn order.
+    pub children: Vec<u64>,
 }
 
 /// Per-thread execution state for the green-thread scheduler.
@@ -971,6 +1028,21 @@ pub struct GreenThread {
     pub out_len: usize,
     /// Open `lang.capture_begin`s of inline-lowered polyglot blocks (#312).
     pub captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176): one frame per live
+    /// scope on this task. A child task starts with an empty stack — its own
+    /// spawns are its own, not its parent scope's.
+    pub scope_stack: Vec<ScopeFrame>,
+    /// True when this task was spawned while its spawner had a scope frame
+    /// open (#176): its unhandled catchable faults are captured for the
+    /// enclosing scope instead of aborting the run.
+    pub in_scope: bool,
+    /// A catchable fault this task died with, captured for its enclosing
+    /// scope (#176). Taken (`.take()`) by the scope join that throws it, so
+    /// it is delivered exactly once. A direct `await` on a failed child
+    /// does NOT take it (it yields `Null`, as for any dead task); the scope
+    /// join still throws it at exit. `None` for a task that finished
+    /// normally (or whose failure was already delivered).
+    pub error: Option<VmError>,
 }
 
 impl GreenThread {
@@ -992,6 +1064,9 @@ impl GreenThread {
             out_parts: Vec::new(),
             out_len: 0,
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            in_scope: false,
+            error: None,
         }
     }
 
@@ -1014,6 +1089,9 @@ impl GreenThread {
             out_parts: Vec::new(),
             out_len: 0,
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            in_scope: false,
+            error: None,
         }
     }
 }
