@@ -107,6 +107,9 @@ struct TaskCtx {
     ip: usize,
     try_stack: Vec<crate::vm::TryHandler>,
     captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176); per task, like
+    /// `try_stack`/`captures`.
+    scope_stack: Vec<crate::vm::ScopeFrame>,
 }
 
 /// One cooperative green task (#161).
@@ -119,6 +122,19 @@ struct GreenTask {
     result: Option<Value>,
     /// Handle id this task is blocked on in `AWAIT`.
     waiting_for: Option<usize>,
+    /// True when this task is parked in `SCOPE_END`/`SCOPE_DRAIN` (#176):
+    /// waking it pushes NOTHING — the scope op re-runs and collects the
+    /// children's results itself.
+    waiting_scope: bool,
+    /// True when this task was spawned while its spawner had a scope frame
+    /// open (#176): its unhandled catchable faults are captured for the
+    /// enclosing scope instead of aborting the run.
+    in_scope: bool,
+    /// A catchable fault this task died with, captured for its enclosing
+    /// scope (#176). Taken (`.take()`) by the scope join that throws it, so
+    /// it is delivered exactly once. `None` for a task that finished
+    /// normally (or whose failure was already delivered).
+    error: Option<VmError>,
 }
 
 /// Portable bytecode interpreter.
@@ -181,6 +197,9 @@ pub struct PortableVm {
     /// Open `lang.capture_begin`s of inline-lowered polyglot blocks (#312),
     /// innermost last; per task, like `try_stack`.
     captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176), innermost last; per
+    /// task, like `try_stack`/`captures` — saved into `TaskCtx` on switch.
+    scope_stack: Vec<crate::vm::ScopeFrame>,
     /// Green tasks (#161), indexed by handle id; `tasks[0]` is main. Empty
     /// until the first `SPAWN`, so programs that never spawn pay nothing.
     /// The running task's context lives in `stack` / `call_stack` / `ip` /
@@ -298,6 +317,7 @@ impl PortableVm {
             privileged_allowed: false,
             try_stack: Vec::new(),
             captures: Vec::new(),
+            scope_stack: Vec::new(),
             tasks: Vec::new(),
             current_task: 0,
             slice_remaining: TASK_SLICE,
@@ -752,14 +772,36 @@ impl PortableVm {
         // a caught `Value::Error` instead of aborting the run — the same unwind
         // a `THROW` would do (shared with the scheduler).
         if let Err(err) = self.execute_instruction(opcode, next_ip) {
-            let handler_ip = crate::vm::raise_fault_to_handler(
+            match crate::vm::raise_fault_to_handler(
                 err,
                 &mut self.try_stack,
                 &mut self.call_stack,
                 &mut self.stack,
                 &mut self.captures,
-            )?;
-            self.jump_to(handler_ip);
+            ) {
+                Ok(handler_ip) => self.jump_to(handler_ip),
+                Err(err) => {
+                    // #176: a `throw` or catchable fault in a scope-registered
+                    // child is captured for the enclosing scope instead of
+                    // aborting the run: record it on the child, mark the child
+                    // done, wake its waiters with Null, and keep running. The
+                    // scope join throws the first undelivered failure after
+                    // joining all children. Uncatchable faults (quotas,
+                    // `sys.exit`, capability refusals, …) still abort the run,
+                    // as does any fault in a task that is not in a scope.
+                    if (matches!(err, VmError::Uncaught(_)) || err.is_catchable())
+                        && self
+                            .tasks
+                            .get(self.current_task)
+                            .map(|t| t.in_scope)
+                            .unwrap_or(false)
+                    {
+                        self.finish_task_with_error(err);
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
         }
         if let Some(args) = self.lang_yield.take() {
             // A deferred `@lang` block: this EXEC_LANG runs again once the
@@ -2217,6 +2259,16 @@ impl PortableVm {
                             self.tasks.push(GreenTask::default()); // main, running
                         }
                         let id = self.tasks.len();
+                        // #176: a spawn while a scope frame is open registers
+                        // the child in the innermost frame, so the scope
+                        // joins it even when the spawn happens in a helper
+                        // function or lambda called from the scope.
+                        let in_scope = if let Some(frame) = self.scope_stack.last_mut() {
+                            frame.children.push(id as u64);
+                            true
+                        } else {
+                            false
+                        };
                         self.tasks.push(GreenTask {
                             ctx: Some(TaskCtx {
                                 stack: args,
@@ -2224,7 +2276,9 @@ impl PortableVm {
                                 ip: entry,
                                 try_stack: Vec::new(),
                                 captures: Vec::new(),
+                                scope_stack: Vec::new(),
                             }),
+                            in_scope,
                             ..GreenTask::default()
                         });
                         self.push(Value::Handle(id as u64));
@@ -2269,6 +2323,17 @@ impl PortableVm {
                     other => self.push(other),
                 }
             }
+            // #176: runtime scope frames for `scope { ... }`.
+            SCOPE_BEGIN => {
+                // Push a frame; `spawn` while it is innermost registers the
+                // child in it (dynamic membership — a helper or lambda
+                // called from the scope joins it too).
+                self.scope_stack.push(crate::vm::ScopeFrame {
+                    children: Vec::new(),
+                });
+            }
+            SCOPE_END => self.scope_join(false)?,
+            SCOPE_DRAIN => self.scope_join(true)?,
             // HALT in a spawned task ends only that task (owner decision
             // 2026-10-15), like the scheduler; main's HALT ends the program.
             HALT if self.current_task != 0 => {
@@ -2755,21 +2820,109 @@ impl PortableVm {
         Ok(())
     }
 
+    /// Join the innermost runtime scope frame (#176): block until its
+    /// children finish, then collect their results (`drain: false`) or
+    /// discard them (`drain: true`, unwinding on `throw`/`return`/`break`/
+    /// `continue`). Parks on the first unfinished child by jumping to the
+    /// current ip without advancing, so the instruction re-runs when woken
+    /// (a scope wait pushes nothing on wake).
+    fn scope_join(&mut self, drain: bool) -> Result<(), VmError> {
+        if self.scope_stack.is_empty() {
+            return Err(VmError::Unsupported(
+                "scope_end/scope_drain with no live scope frame".to_string(),
+            ));
+        }
+        let children: Vec<u64> = self.scope_stack.last().unwrap().children.clone();
+        let unfinished = children.iter().copied().find(|&id| {
+            self.tasks
+                .get(id as usize)
+                .map(|t| !t.done)
+                .unwrap_or(false)
+        });
+        if let Some(child_id) = unfinished {
+            let me = self.current_task;
+            self.tasks[me].waiting_for = Some(child_id as usize);
+            self.tasks[me].waiting_scope = true;
+            self.jump_to(self.ip);
+            self.switch_requested = true;
+            return Ok(());
+        }
+        // All children done: pop the frame.
+        self.scope_stack.pop();
+        if drain {
+            // Discard results and failures: the in-flight throw/return that
+            // is unwinding the scope wins.
+            return Ok(());
+        }
+        // Collect results in spawn order; remember the first undelivered
+        // child failure (if any) to throw after joining all children.
+        let mut results = Vec::with_capacity(children.len());
+        let mut first_err: Option<VmError> = None;
+        for &child_id in &children {
+            let Some(child) = self.tasks.get_mut(child_id as usize) else {
+                results.push(Value::Null);
+                continue;
+            };
+            if first_err.is_none() {
+                first_err = child.error.take();
+            }
+            results.push(child.result.clone().unwrap_or(Value::Null));
+        }
+        match first_err {
+            Some(err) => {
+                // Propagate the child's failure in this task (the scope
+                // produces no value on this path). With no handler the run
+                // fails with the child's error.
+                let handler_ip = crate::vm::deliver_child_error(
+                    &mut self.try_stack,
+                    &mut self.call_stack,
+                    &mut self.stack,
+                    &mut self.captures,
+                    err,
+                )?;
+                self.jump_to(handler_ip);
+            }
+            None => self.push(Value::new_array(results)),
+        }
+        Ok(())
+    }
+
     /// The running task finished with `result`: record it, wake its waiters,
     /// and switch away.
     fn finish_task(&mut self, result: Value) {
+        self.finish_task_inner(Some(result), None);
+    }
+
+    /// The running task died with a catchable fault while registered in a
+    /// scope (#176): record the failure for the enclosing scope, wake its
+    /// waiters with `Null` (as for any dead task), and switch away. The
+    /// scope join throws the first undelivered failure after joining all
+    /// children.
+    fn finish_task_with_error(&mut self, err: VmError) {
+        self.finish_task_inner(None, Some(err));
+    }
+
+    /// Mark the running task finished: record `result` (or a captured
+    /// `error`), wake its waiters, and switch away.
+    fn finish_task_inner(&mut self, result: Option<Value>, error: Option<VmError>) {
         let me = self.current_task;
         for (i, t) in self.tasks.iter_mut().enumerate() {
             if i != me && t.waiting_for == Some(me) {
                 t.waiting_for = None;
-                if let Some(ctx) = t.ctx.as_mut() {
-                    ctx.stack.push(result.clone());
+                // #176: a scope join re-runs its instruction and collects
+                // the children's results itself — wake it without pushing.
+                if !t.waiting_scope
+                    && let Some(ctx) = t.ctx.as_mut()
+                {
+                    ctx.stack.push(result.clone().unwrap_or(Value::Null));
                 }
+                t.waiting_scope = false;
             }
         }
         let task = &mut self.tasks[me];
         task.done = true;
-        task.result = Some(result);
+        task.result = result;
+        task.error = error;
         self.switch_requested = true;
     }
 
@@ -2806,6 +2959,7 @@ impl PortableVm {
             ip: self.ip,
             try_stack: std::mem::take(&mut self.try_stack),
             captures: std::mem::take(&mut self.captures),
+            scope_stack: std::mem::take(&mut self.scope_stack),
         };
         if !self.tasks[cur].done {
             self.tasks[cur].ctx = Some(parked);
@@ -2816,6 +2970,7 @@ impl PortableVm {
         self.ip = ctx.ip;
         self.try_stack = ctx.try_stack;
         self.captures = ctx.captures;
+        self.scope_stack = ctx.scope_stack;
         self.current_task = next;
     }
 

@@ -1888,6 +1888,10 @@ pub fn casm_to_vm_named(
                 }
                 "yield" => "YIELD".to_string(),
                 "await" => "AWAIT".to_string(),
+                // #176: runtime scope frames — no operands, no capability gate.
+                "scope_begin" => "SCOPE_BEGIN".to_string(),
+                "scope_end" => "SCOPE_END".to_string(),
+                "scope_drain" => "SCOPE_DRAIN".to_string(),
                 "throw" => "THROW".to_string(),
                 "enter_try" => {
                     let target = instr.args["target"]

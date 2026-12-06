@@ -122,6 +122,9 @@ fn probe(op: &OpCode) -> (usize, Instruction) {
         OpCode::Spawn => (43, ins("spawn", json!({"argc": 0}))),
         OpCode::Yield => (44, ins("yield", none())),
         OpCode::Await { .. } => (45, ins("await", json!({"handle": "h"}))),
+        OpCode::ScopeBegin => (122, ins("scope_begin", none())),
+        OpCode::ScopeEnd => (123, ins("scope_end", none())),
+        OpCode::ScopeDrain => (124, ins("scope_drain", none())),
         OpCode::EnterTry => (46, ins("enter_try", json!({"target": 1}))),
         OpCode::ExitTry => (47, ins("exit_try", none())),
         OpCode::Throw => (48, ins("throw", none())),
@@ -223,7 +226,7 @@ fn probe(op: &OpCode) -> (usize, Instruction) {
 
 /// One value per variant. Keep in step with `probe` (the ordinal check below
 /// fails if a variant is missing here or duplicated).
-const VARIANT_COUNT: usize = 122;
+const VARIANT_COUNT: usize = 125;
 
 fn all_opcodes() -> Vec<OpCode> {
     let v = || json!({});
@@ -276,6 +279,9 @@ fn all_opcodes() -> Vec<OpCode> {
         OpCode::Await {
             handle: String::new(),
         },
+        OpCode::ScopeBegin,
+        OpCode::ScopeEnd,
+        OpCode::ScopeDrain,
         OpCode::EnterTry,
         OpCode::ExitTry,
         OpCode::Throw,

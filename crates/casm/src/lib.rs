@@ -130,6 +130,18 @@ pub enum OpCode {
     Await {
         handle: String,
     }, // Await async operation (event_id from handle)
+    /// Push a runtime scope frame for `scope { ... }` (#176, dynamic
+    /// membership): `spawn` while this frame is innermost registers the
+    /// child in it.
+    ScopeBegin,
+    /// Join the innermost runtime scope frame (#176): block until every
+    /// child in it finishes, push their results in spawn order, and throw
+    /// the first undelivered child failure after joining all children.
+    ScopeEnd,
+    /// Join the innermost runtime scope frame and discard results and
+    /// failures (#176): used when unwinding a scope on `throw`/`return`/
+    /// `break`/`continue`.
+    ScopeDrain,
     EnterTry,
     ExitTry,
     Throw,
@@ -455,6 +467,9 @@ impl Instruction {
             "continue" => Ok(OpCode::Continue),
             "spawn" => Ok(OpCode::Spawn),
             "yield" => Ok(OpCode::Yield),
+            "scope_begin" => Ok(OpCode::ScopeBegin),
+            "scope_end" => Ok(OpCode::ScopeEnd),
+            "scope_drain" => Ok(OpCode::ScopeDrain),
             "enter_try" => Ok(OpCode::EnterTry),
             "exit_try" => Ok(OpCode::ExitTry),
             "throw" => Ok(OpCode::Throw),
@@ -742,12 +757,27 @@ impl Program {
     /// A `make_closure` by itself (a function value used without `spawn`) is a
     /// distinct, already-refused feature (CRUSH-251), so it is deliberately
     /// not reported here.
+    ///
+    /// The `scope_begin`/`scope_end`/`scope_drain` ops (#176) are green-task
+    /// ops too: a scope program needs the scheduler's runtime scope stack
+    /// even when no `spawn` is lexically inside it (a helper called from the
+    /// scope may spawn), so they are refused alongside `spawn`.
     pub fn green_task_op(&self) -> Option<&'static str> {
-        self.functions
-            .values()
-            .flat_map(|f| &f.body)
-            .any(|i| i.op == "spawn")
-            .then_some("spawn")
+        // `spawn` is the canonical green-task construct: name it whenever it
+        // is present, so refusals keep saying "spawn" (#161, green_tasks_loud).
+        // A scope program with no lexical `spawn` (a helper called from the
+        // scope may spawn) is still refused, naming the first scope op found.
+        let mut scope_op: Option<&'static str> = None;
+        for instr in self.functions.values().flat_map(|f| &f.body) {
+            match instr.op.as_str() {
+                "spawn" => return Some("spawn"),
+                "scope_begin" => scope_op = scope_op.or(Some("scope_begin")),
+                "scope_end" => scope_op = scope_op.or(Some("scope_end")),
+                "scope_drain" => scope_op = scope_op.or(Some("scope_drain")),
+                _ => {}
+            }
+        }
+        scope_op
     }
 
     /// `Err(message)` when this program `spawn`s a green task, naming `spawn`

@@ -16,6 +16,7 @@ add its entry after yours.
 
 - **Behaviour change** — `len(s)`, `str.len(s)`, `str.index_of`, `str.substring`, and `str.pad_left`/`str.pad_right` now use Unicode character (scalar value) units consistently across VM, JIT, AOT (Rust/C), and stdlib (#632, CRUSH-467, ruling 3); use `str.byte_len(s)` for UTF-8 byte length.
 - feat(parser): native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence, matching CPython on the #425 cases (CRUSH-378)
+- feat(vm): structured concurrency is complete — `scope { ... }` now joins tasks spawned by helper functions and lambdas called from inside the scope (dynamic runtime scope stack: `SCOPE_BEGIN`/`SCOPE_END`/`SCOPE_DRAIN`), and a child task's unhandled `throw`/fault propagates to the enclosing scope and its surrounding `try`/`catch` after all children are joined (#176)
 
 ## [0.13.0] - 2026-12-03
 
