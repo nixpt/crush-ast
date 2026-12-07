@@ -59,7 +59,7 @@ default-members = ["crates/crush-errors", "crates/crush-cast", "crates/crush-cos
 # OUT of the main graph should not be in that graph; excluding it also keeps
 # `cargo test --workspace` free of any libpython requirement. See
 # crates/crush-vm-py/README.md, CRUSH-16, and CRUSH-WORKSPACE-TEST-1.
-exclude = ["crates/crush-web", "crates/crush-vm-py"]
+exclude = ["crates/crush-web", "crates/crush-vm-py", "crates/noonoo-crush-py"]
 
 [workspace.package]
 version = "0.13.0"
