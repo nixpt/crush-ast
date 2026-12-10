@@ -1,0 +1,15 @@
+[package]
+name         = "crush-visuals-debug-bridge"
+version.workspace = true
+edition      = "2024"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/nixpt/crush-ast"
+homepage     = "https://github.com/nixpt/crush-ast"
+rust-version = "1.95.0"
+description  = "Bridge between crush-debugger's VmDriver events and the crush-visuals ExecutionTrace / VisualGraph formats."
+
+[dependencies]
+crush-visuals-core = { path = "../crush-visuals-core", version = "0.13.0" }
+crush-debugger     = { workspace = true }
+serde_json         = { workspace = true }
+uuid               = { workspace = true }
