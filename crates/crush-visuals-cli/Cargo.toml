@@ -1,0 +1,35 @@
+[package]
+name = "crush-visuals"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "crush-visuals"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+crush-visuals-core = { path = "../crush-visuals-core" }
+# ROADMAP step 2 — wires `crush-frontend` into the CLI's `graph` and
+# `dot` subcommands. Pulls in the heavy crush-ast transitive deps,
+# but those land once per target dir and stay cached.
+crush-visuals-source-bridge = { path = "../crush-visuals-source-bridge" }
+# ROADMAP step 3 — drives the interactive HTML Mind Map the
+# `serve` subcommand emits. No eframe deps yet (eframe is
+# post-MVP); the renderer is a self-contained HTML+SVG+JS
+# document that's headless-testable.
+crush-visuals-egui = { path = "../crush-visuals-egui" }
+# VISUALS-5 (2026-07-09): wire the `trace` subcommand to the bridge's
+# `DebuggerTraceAdapter`. The adapter lives in
+# crates/crush-visuals-debug-bridge and renders an `ExecutionTrace`
+# as a VmBoard `VisualGraph` (one node per VM step, control-flow
+# edges between consecutive events, breakpoint markers). The bridge
+# is the only seam (per AGENTS.md "VmDriver is the only seam" invariant)
+# — the CLI does NOT import crush-debugger directly.
+crush-visuals-debug-bridge = { path = "../crush-visuals-debug-bridge" }

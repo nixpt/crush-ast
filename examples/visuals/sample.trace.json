@@ -1,0 +1,12 @@
+{
+  "program": "examples/sample.crush",
+  "events": [
+    { "t_ms": 0, "fiber": "main", "kind": "enter_node", "node_id": "read", "values": {} },
+    { "t_ms": 8, "fiber": "main", "kind": "exit_node", "node_id": "read", "values": { "users": 42 } },
+    { "t_ms": 14, "fiber": "main", "kind": "enter_node", "node_id": "filter", "values": {} },
+    { "t_ms": 22, "fiber": "main", "kind": "exit_node", "node_id": "filter", "values": { "users": 31 } },
+    { "t_ms": 31, "fiber": "main", "kind": "spawn", "node_id": "spawn", "values": { "fiber": "update_cache" } },
+    { "t_ms": 42, "fiber": "sync_remote", "kind": "await", "node_id": "await", "values": {} },
+    { "t_ms": 55, "fiber": "main", "kind": "capability_check", "node_id": "save", "values": { "cap": "fs.write", "allowed": true } }
+  ]
+}

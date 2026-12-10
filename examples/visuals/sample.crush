@@ -1,0 +1,33 @@
+// examples/sample.crush — exercises the parser's actual grammar.
+//
+// The grammar (crush-frontend/src/parser/) recognises:
+//   - `fn name(p: T) { body }` for function definitions (block body)
+//   - `let name = expr` for variable declarations
+//   - `if cond { then } else { else }` for branches (block bodies)
+//   - `for x in iter { ... }` / `while cond { ... }` for loops
+//   - `return expr` to exit a function
+//   - `spawn fn(args)` and `await expr` for fibers
+//   - `a |> b` is desugared by the parser to `b(a)` (Call expression)
+//
+// Earlier versions of this example used a script-style `let users =
+// read_users() |> filter(active)|> ...` syntax that the parser does
+// not yet accept. This rewrite uses the supported grammar.
+fn read_users() {
+    return []
+}
+
+fn active(user: Int) {
+    return user
+}
+
+fn main() {
+    let users = read_users()
+    let filtered = users
+    if filtered == 0 {
+        return []
+    }
+    for u in filtered {
+        let v = active(u)
+    }
+    return filtered
+}

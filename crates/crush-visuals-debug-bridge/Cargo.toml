@@ -1,0 +1,17 @@
+[package]
+name = "crush-visuals-debug-bridge"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bridge between crush-debugger's VmDriver events and the crush-visuals-core ExecutionTrace / VisualGraph formats."
+
+[dependencies]
+crush-visuals-core = { path = "../crush-visuals-core" }
+# Published crates.io crush-ast crates (0.8.x); no sibling checkout needed.
+crush-debugger = { version = "0.8.0" }
+crush-vm = { version = "0.8.0" }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
