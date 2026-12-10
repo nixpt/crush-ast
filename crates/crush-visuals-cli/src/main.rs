@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use crush_visuals_core::adapters::SourceAdapter;
-use crush_visuals_core::*;
-use crush_visuals_source_bridge::CrushSourceAdapter;
-use crush_visuals_debug_bridge::DebuggerTraceAdapter;
 use crush_visuals_core::adapters::TraceAdapter;
+use crush_visuals_core::*;
+use crush_visuals_debug_bridge::DebuggerTraceAdapter;
+use crush_visuals_source_bridge::CrushSourceAdapter;
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
@@ -145,11 +145,13 @@ fn main() -> Result<()> {
             });
             fs::write(&out_path, html)
                 .with_context(|| format!("failed to write {}", out_path.display()))?;
-            let abs = out_path
-                .canonicalize()
-                .unwrap_or_else(|_| out_path.clone());
+            let abs = out_path.canonicalize().unwrap_or_else(|_| out_path.clone());
             println!("wrote {}", out_path.display());
-            println!("open the file directly (file://{}) in a browser, or run `python3 -m http.server {port}` in the same directory and visit http://127.0.0.1:{port}/{}", abs.display(), out_path.file_name().and_then(|n| n.to_str()).unwrap_or("."));
+            println!(
+                "open the file directly (file://{}) in a browser, or run `python3 -m http.server {port}` in the same directory and visit http://127.0.0.1:{port}/{}",
+                abs.display(),
+                out_path.file_name().and_then(|n| n.to_str()).unwrap_or(".")
+            );
         }
     }
     Ok(())
@@ -189,11 +191,18 @@ fn ensure_source_view_supported(view: &VisualView) -> Result<()> {
 fn to_dot(graph: &VisualGraph) -> String {
     let mut out = String::from("digraph crush_visuals {\n  rankdir=LR;\n");
     for n in &graph.nodes {
-        out.push_str(&format!("  \"{}\" [label=\"{}\"];\n", n.id, n.label.replace('"', "\\\"")));
+        out.push_str(&format!(
+            "  \"{}\" [label=\"{}\"];\n",
+            n.id,
+            n.label.replace('"', "\\\"")
+        ));
     }
     for e in &graph.edges {
         let label = e.label.as_deref().unwrap_or("");
-        out.push_str(&format!("  \"{}\" -> \"{}\" [label=\"{}\"];\n", e.from.node, e.to.node, label));
+        out.push_str(&format!(
+            "  \"{}\" -> \"{}\" [label=\"{}\"];\n",
+            e.from.node, e.to.node, label
+        ));
     }
     out.push_str("}\n");
     out

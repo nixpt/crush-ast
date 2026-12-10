@@ -42,9 +42,9 @@ use std::time::Instant;
 
 use crush_debugger::{BreakpointId, VmDriver, VmError};
 use crush_visuals_core::{
-    adapters::{anyhow_like::Result, TraceAdapter},
-    EdgeKind, Endpoint, ExecutionTrace, NodeKind, NodeState, TraceEvent, TraceKind,
-    VisualEdge, VisualGraph, VisualNode, VisualView,
+    EdgeKind, Endpoint, ExecutionTrace, NodeKind, NodeState, TraceEvent, TraceKind, VisualEdge,
+    VisualGraph, VisualNode, VisualView,
+    adapters::{TraceAdapter, anyhow_like::Result},
 };
 
 /// Wraps `&mut D: VmDriver` and accumulates a `Vec<TraceEvent>` as
@@ -74,9 +74,7 @@ impl<'d, D: VmDriver> TraceRecorder<'d, D> {
     /// Drive one VM step and record the resulting `TraceEvent`.
     /// Returns the underlying `StepOutcome` so callers can decide
     /// whether to break out of a step loop on a yield.
-    pub fn record_step(
-        &mut self,
-    ) -> std::result::Result<crush_debugger::StepOutcome, VmError> {
+    pub fn record_step(&mut self) -> std::result::Result<crush_debugger::StepOutcome, VmError> {
         let outcome = self.driver.step()?;
         // Always stamp a VmStep event here; the Breakpoint marker is
         // emitted separately by `record_breakpoint_hit` so a single
@@ -100,10 +98,7 @@ impl<'d, D: VmDriver> TraceRecorder<'d, D> {
             kind: TraceKind::Breakpoint,
             node_id: Some(format!("bp#{}", bp_id.0)),
             instruction: None,
-            values: BTreeMap::from([(
-                "breakpoint_id".into(),
-                serde_json::json!(bp_id.0),
-            )]),
+            values: BTreeMap::from([("breakpoint_id".into(), serde_json::json!(bp_id.0))]),
         });
     }
 
@@ -154,11 +149,7 @@ fn step_event(
 pub struct DebuggerTraceAdapter;
 
 impl TraceAdapter for DebuggerTraceAdapter {
-    fn trace_to_graph(
-        &self,
-        trace: &ExecutionTrace,
-        view: VisualView,
-    ) -> Result<VisualGraph> {
+    fn trace_to_graph(&self, trace: &ExecutionTrace, view: VisualView) -> Result<VisualGraph> {
         let view = match view {
             VisualView::Hybrid => VisualView::VmBoard,
             other => other,
@@ -206,8 +197,14 @@ impl TraceAdapter for DebuggerTraceAdapter {
             if let Some(from) = &prev_id {
                 edges.push(VisualEdge {
                     id: format!("e{i}"),
-                    from: Endpoint { node: from.clone(), port: None },
-                    to: Endpoint { node: id.clone(), port: None },
+                    from: Endpoint {
+                        node: from.clone(),
+                        port: None,
+                    },
+                    to: Endpoint {
+                        node: id.clone(),
+                        port: None,
+                    },
                     kind: EdgeKind::Control,
                     label: None,
                     state: Default::default(),
@@ -235,9 +232,11 @@ impl TraceAdapter for DebuggerTraceAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crush_debugger::{BreakpointId, BreakpointSet, Location, StepOutcome, VmState, VmRunResult};
-    use std::path::PathBuf;
+    use crush_debugger::{
+        BreakpointId, BreakpointSet, Location, StepOutcome, VmRunResult, VmState,
+    };
     use std::mem;
+    use std::path::PathBuf;
 
     /// Deterministic `VmDriver` for tests: replays a fixed `Vec` of
     /// `StepOutcome`s; `run_until_breakpoint_or_done` swaps out its
@@ -285,9 +284,7 @@ mod tests {
             Ok(o)
         }
 
-        fn run_until_breakpoint_or_done(
-            &mut self,
-        ) -> std::result::Result<VmRunResult, VmError> {
+        fn run_until_breakpoint_or_done(&mut self) -> std::result::Result<VmRunResult, VmError> {
             // Single-call consume-once: first call returns the stored
             // result, subsequent calls degrade to `Done`. Tests use a
             // fresh `MockVmDriver` per case so this is invisible.
@@ -310,14 +307,20 @@ mod tests {
     #[test]
     fn recorder_records_each_step_and_breakpoint_stamp() {
         let outflow = vec![
-            StepOutcome { yielded: false, instruction_count: 1 },
-            StepOutcome { yielded: false, instruction_count: 2 },
-            StepOutcome { yielded: true, instruction_count: 3 },
+            StepOutcome {
+                yielded: false,
+                instruction_count: 1,
+            },
+            StepOutcome {
+                yielded: false,
+                instruction_count: 2,
+            },
+            StepOutcome {
+                yielded: true,
+                instruction_count: 3,
+            },
         ];
-        let mut driver = MockVmDriver::new(
-            outflow,
-            VmRunResult::HitBreakpoint(BreakpointId(7)),
-        );
+        let mut driver = MockVmDriver::new(outflow, VmRunResult::HitBreakpoint(BreakpointId(7)));
         let mut recorder = TraceRecorder::new(&mut driver);
         recorder.record_step().unwrap();
         recorder.record_step().unwrap();
@@ -396,10 +399,7 @@ mod tests {
             yielded: true,
             instruction_count: 1,
         }];
-        let mut driver = MockVmDriver::new(
-            outflow,
-            VmRunResult::HitBreakpoint(BreakpointId(2)),
-        );
+        let mut driver = MockVmDriver::new(outflow, VmRunResult::HitBreakpoint(BreakpointId(2)));
         let mut recorder = TraceRecorder::new(&mut driver);
         recorder.record_step().unwrap();
         recorder.record_breakpoint_hit(BreakpointId(2));

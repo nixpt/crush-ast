@@ -62,7 +62,12 @@ pub fn render_html(graph: &VisualGraph) -> String {
         "<body><header><h1>{title}</h1><p class=\"meta\">view: <code>{view_label}</code> · {node_count} nodes · {edge_count} edges</p><input id=\"filter\" placeholder=\"filter by label...\" autocomplete=\"off\" spellcheck=\"false\"/></header>",
     ).unwrap();
     writeln!(out, "<main>{svg}</main>").unwrap();
-    writeln!(out, "<script>{script}</script>", script = interactivity_script()).unwrap();
+    writeln!(
+        out,
+        "<script>{script}</script>",
+        script = interactivity_script()
+    )
+    .unwrap();
     writeln!(out, "</body></html>").unwrap();
     out
 }
@@ -80,7 +85,8 @@ fn view_label(graph: &VisualGraph) -> &'static str {
         VisualView::CapabilityTree => "capability_tree",
         VisualView::Timeline => "timeline",
     }
-}fn html_style() -> &'static str {
+}
+fn html_style() -> &'static str {
     // .dim / .collapsed: blur+opacity dim — mustang `Effect::blur`
     //   + color-adjust equivalent. .hidden: click-to-collapse hides
     //   the subtree (kept around for the click handler); .highlight:
@@ -204,8 +210,8 @@ fn html_escape(s: &str) -> String {
 mod tests {
     use super::*;
     use crush_visuals_core::{
-        EdgeKind, EdgeState, Endpoint, NodeKind, NodeState, VisualEdge,
-        VisualGraph, VisualNode, VisualView,
+        EdgeKind, EdgeState, Endpoint, NodeKind, NodeState, VisualEdge, VisualGraph, VisualNode,
+        VisualView,
     };
 
     fn fixture_graph() -> VisualGraph {
@@ -220,8 +226,14 @@ mod tests {
         };
         let e = |from: &str, to: &str| VisualEdge {
             id: format!("{from}->{to}"),
-            from: Endpoint { node: from.to_string(), port: None },
-            to: Endpoint { node: to.to_string(), port: None },
+            from: Endpoint {
+                node: from.to_string(),
+                port: None,
+            },
+            to: Endpoint {
+                node: to.to_string(),
+                port: None,
+            },
             kind: EdgeKind::AstChild,
             label: None,
             state: EdgeState::default(),
@@ -431,10 +443,7 @@ mod tests {
     #[test]
     fn html_js_mutates_hover_region_rect_on_mouseenter() {
         let s = render_html(&fixture_graph());
-        assert!(
-            s.contains("mouseenter"),
-            "pointer-over handler expected"
-        );
+        assert!(s.contains("mouseenter"), "pointer-over handler expected");
         assert!(
             s.contains("mouseleave"),
             "pointer-leave handler expected (we re-clean the highlight on exit)"

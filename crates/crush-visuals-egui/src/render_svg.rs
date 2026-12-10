@@ -11,7 +11,7 @@
 //! parent → child index from the DOM without re-walking the
 //! graph in JavaScript.
 
-use crate::layout::{mind_map_layout, viewport_size, NODE_HEIGHT, NODE_WIDTH};
+use crate::layout::{NODE_HEIGHT, NODE_WIDTH, mind_map_layout, viewport_size};
 use crush_visuals_core::{EdgeKind, NodeKind, VisualGraph};
 use std::fmt::Write;
 
@@ -60,7 +60,9 @@ pub fn render_svg(graph: &VisualGraph) -> String {
 
     // Nodes on top.
     for n in &graph.nodes {
-        let Some(&(x, y)) = positions.get(&n.id) else { continue };
+        let Some(&(x, y)) = positions.get(&n.id) else {
+            continue;
+        };
         let fill = fill_for_kind(&n.kind);
         let stroke = stroke_for_kind_fill(&n.kind);
         let label = html_escape(&n.label);
@@ -139,22 +141,22 @@ fn edge_end(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> (f64, f64) {
 
 fn fill_for_kind(kind: &NodeKind) -> &'static str {
     match kind {
-        NodeKind::Program => "#fde68a",        // amber
-        NodeKind::Function => "#bfdbfe",       // sky
-        NodeKind::Scope => "#f5f5f4",          // stone
-        NodeKind::Let => "#d9f99d",            // lime (var decls)
-        NodeKind::Call | NodeKind::Capability => "#fbcfe8", // pink
-        NodeKind::Pipeline => "#fda4af",       // rose
-        NodeKind::Condition | NodeKind::Match => "#fed7aa", // orange
-        NodeKind::Loop => "#c4b5fd",           // violet
-        NodeKind::SpawnFiber => "#a5f3fc",     // cyan
-        NodeKind::Await => "#a5f3fc",          // cyan
-        NodeKind::BinaryOp | NodeKind::UnaryOp => "#e9d5ff",   // purple-tint
-        NodeKind::Literal => "#e5e7eb",        // gray
-        NodeKind::Identifier => "#e5e7eb",     // gray
-        NodeKind::Io => "#fde68a",             // amber
-        NodeKind::Struct => "#fef08a",         // yellow
-        _ => "#e5e7eb",                        // generic gray
+        NodeKind::Program => "#fde68a",                      // amber
+        NodeKind::Function => "#bfdbfe",                     // sky
+        NodeKind::Scope => "#f5f5f4",                        // stone
+        NodeKind::Let => "#d9f99d",                          // lime (var decls)
+        NodeKind::Call | NodeKind::Capability => "#fbcfe8",  // pink
+        NodeKind::Pipeline => "#fda4af",                     // rose
+        NodeKind::Condition | NodeKind::Match => "#fed7aa",  // orange
+        NodeKind::Loop => "#c4b5fd",                         // violet
+        NodeKind::SpawnFiber => "#a5f3fc",                   // cyan
+        NodeKind::Await => "#a5f3fc",                        // cyan
+        NodeKind::BinaryOp | NodeKind::UnaryOp => "#e9d5ff", // purple-tint
+        NodeKind::Literal => "#e5e7eb",                      // gray
+        NodeKind::Identifier => "#e5e7eb",                   // gray
+        NodeKind::Io => "#fde68a",                           // amber
+        NodeKind::Struct => "#fef08a",                       // yellow
+        _ => "#e5e7eb",                                      // generic gray
     }
 }
 
@@ -243,12 +245,13 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}#[cfg(test)]
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use crush_visuals_core::{
-        EdgeKind, EdgeState, Endpoint, NodeKind, NodeState, VisualEdge,
-        VisualGraph, VisualNode, VisualView,
+        EdgeKind, EdgeState, Endpoint, NodeKind, NodeState, VisualEdge, VisualGraph, VisualNode,
+        VisualView,
     };
 
     /// Compact fixture reused from the layout module's tests.
@@ -264,8 +267,14 @@ mod tests {
         };
         let e = |from: &str, to: &str| VisualEdge {
             id: format!("{from}->{to}"),
-            from: Endpoint { node: from.to_string(), port: None },
-            to: Endpoint { node: to.to_string(), port: None },
+            from: Endpoint {
+                node: from.to_string(),
+                port: None,
+            },
+            to: Endpoint {
+                node: to.to_string(),
+                port: None,
+            },
             kind: EdgeKind::AstChild,
             label: None,
             state: EdgeState::default(),
@@ -365,8 +374,14 @@ mod tests {
         // Add a Data edge between two statements.
         g.edges.push(VisualEdge {
             id: "data-flow".into(),
-            from: Endpoint { node: "stmt:alpha:0".into(), port: None },
-            to: Endpoint { node: "stmt:beta:0".into(), port: None },
+            from: Endpoint {
+                node: "stmt:alpha:0".into(),
+                port: None,
+            },
+            to: Endpoint {
+                node: "stmt:beta:0".into(),
+                port: None,
+            },
             kind: EdgeKind::Data,
             label: None,
             state: EdgeState::default(),

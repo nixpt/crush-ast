@@ -8,7 +8,9 @@ pub trait Lens {
 pub struct IdentityLens(pub VisualView);
 
 impl Lens for IdentityLens {
-    fn view(&self) -> VisualView { self.0.clone() }
+    fn view(&self) -> VisualView {
+        self.0.clone()
+    }
     fn apply(&self, graph: &VisualGraph) -> VisualGraph {
         let mut g = graph.clone();
         g.view = self.0.clone();

@@ -5,7 +5,11 @@ pub trait SourceAdapter {
 }
 
 pub trait TraceAdapter {
-    fn trace_to_graph(&self, trace: &ExecutionTrace, view: VisualView) -> anyhow_like::Result<VisualGraph>;
+    fn trace_to_graph(
+        &self,
+        trace: &ExecutionTrace,
+        view: VisualView,
+    ) -> anyhow_like::Result<VisualGraph>;
 }
 
 // Temporary local result type keeps core decoupled from anyhow.

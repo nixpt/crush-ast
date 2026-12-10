@@ -30,8 +30,8 @@
 //! layout / SVG / HTML modules stay.
 
 pub mod layout;
-pub mod render_svg;
 pub mod render_html;
+pub mod render_svg;
 
 // Re-exports for downstream callers (CLI, future eframe binding).
 pub use layout::mind_map_layout;

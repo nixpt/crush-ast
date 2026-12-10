@@ -46,9 +46,8 @@ use std::collections::BTreeMap;
 use crush_cast::{Expression, Function, Program, Statement};
 use crush_frontend::parse_source;
 use crush_visuals_core::{
-    adapters::{anyhow_like::Result, SourceAdapter},
-    EdgeKind, Endpoint, NodeKind, NodeState, VisualEdge, VisualGraph, VisualNode,
-    VisualView,
+    EdgeKind, Endpoint, NodeKind, NodeState, VisualEdge, VisualGraph, VisualNode, VisualView,
+    adapters::{SourceAdapter, anyhow_like::Result},
 };
 
 /// The single [`SourceAdapter`] that converts Crush source code
@@ -58,11 +57,7 @@ use crush_visuals_core::{
 pub struct CrushSourceAdapter;
 
 impl SourceAdapter for CrushSourceAdapter {
-    fn parse_to_graph(
-        &self,
-        source: &str,
-        view: VisualView,
-    ) -> Result<VisualGraph> {
+    fn parse_to_graph(&self, source: &str, view: VisualView) -> Result<VisualGraph> {
         let program = parse_source(source).map_err(parse_err)?;
         build_graph(&program, view)
     }
@@ -103,7 +98,11 @@ fn build_graph(program: &Program, view: VisualView) -> Result<VisualGraph> {
 
     Ok(VisualGraph {
         id: uuid::Uuid::new_v4().to_string(),
-        title: format!("Source graph: {} ({} functions)", program.entry, sorted.len()),
+        title: format!(
+            "Source graph: {} ({} functions)",
+            program.entry,
+            sorted.len()
+        ),
         // Hybrid rewrites to AstMindMap because the adapter
         // doesn't yet compose multiple views. Future work can
         // overlay Dataflow edges in a second pass and tag the
@@ -138,8 +137,14 @@ fn walk_function(
     });
     edges.push(VisualEdge {
         id: format!("e:{parent_id}->{fn_id}"),
-        from: Endpoint { node: parent_id.to_string(), port: None },
-        to: Endpoint { node: fn_id.clone(), port: None },
+        from: Endpoint {
+            node: parent_id.to_string(),
+            port: None,
+        },
+        to: Endpoint {
+            node: fn_id.clone(),
+            port: None,
+        },
         kind: EdgeKind::AstChild,
         label: None,
         state: Default::default(),
@@ -157,8 +162,14 @@ fn walk_function(
     });
     edges.push(VisualEdge {
         id: format!("e:{fn_id}->{scope_id}"),
-        from: Endpoint { node: fn_id.clone(), port: None },
-        to: Endpoint { node: scope_id.clone(), port: None },
+        from: Endpoint {
+            node: fn_id.clone(),
+            port: None,
+        },
+        to: Endpoint {
+            node: scope_id.clone(),
+            port: None,
+        },
         kind: EdgeKind::AstChild,
         label: Some("body".into()),
         state: Default::default(),
@@ -168,8 +179,14 @@ fn walk_function(
         let stmt_node = make_stmt_node(name, i, stmt);
         edges.push(VisualEdge {
             id: format!("e:{scope_id}->{}", stmt_node.id),
-            from: Endpoint { node: scope_id.clone(), port: None },
-            to: Endpoint { node: stmt_node.id.clone(), port: None },
+            from: Endpoint {
+                node: scope_id.clone(),
+                port: None,
+            },
+            to: Endpoint {
+                node: stmt_node.id.clone(),
+                port: None,
+            },
             kind: EdgeKind::AstChild,
             label: None,
             state: Default::default(),
@@ -201,18 +218,15 @@ fn make_stmt_node(fn_name: &str, index: usize, stmt: &Statement) -> VisualNode {
 
 fn statement_kind_label(stmt: &Statement) -> (NodeKind, String) {
     match stmt {
-        Statement::VarDecl { name, value, .. } => (
-            expression_to_node_kind(value),
-            format!("let {name}"),
-        ),
-        Statement::Export { name, value, .. } => (
-            expression_to_node_kind(value),
-            format!("export {name}"),
-        ),
-        Statement::ExprStmt { expr, .. } => (
-            expression_to_node_kind(expr),
-            expression_short_label(expr),
-        ),
+        Statement::VarDecl { name, value, .. } => {
+            (expression_to_node_kind(value), format!("let {name}"))
+        }
+        Statement::Export { name, value, .. } => {
+            (expression_to_node_kind(value), format!("export {name}"))
+        }
+        Statement::ExprStmt { expr, .. } => {
+            (expression_to_node_kind(expr), expression_short_label(expr))
+        }
         Statement::If { .. } => (NodeKind::Condition, "if".into()),
         Statement::While { .. } => (NodeKind::Loop, "while".into()),
         Statement::For { .. } => (NodeKind::Loop, "for".into()),
@@ -226,7 +240,12 @@ fn statement_kind_label(stmt: &Statement) -> (NodeKind, String) {
         // `impl [Trait for] Type { .. }`: a type-attached group of
         // functions. Rendered as a Function node (its methods are what
         // the block contributes); the count keeps it informative.
-        Statement::ImplBlock { type_name, trait_name, methods, .. } => (
+        Statement::ImplBlock {
+            type_name,
+            trait_name,
+            methods,
+            ..
+        } => (
             NodeKind::Function,
             match trait_name {
                 Some(t) => format!("impl {t} for {type_name} ({} methods)", methods.len()),
@@ -244,10 +263,7 @@ fn statement_kind_label(stmt: &Statement) -> (NodeKind, String) {
         Statement::DomMutate { .. } => (NodeKind::Io, "dom mutate".into()),
         Statement::DomEventListener { .. } => (NodeKind::Io, "dom listener".into()),
         Statement::AI { .. } => (NodeKind::Unknown, "ai".into()),
-        Statement::Assign { value, .. } => (
-            expression_to_node_kind(value),
-            "assign".into(),
-        ),
+        Statement::Assign { value, .. } => (expression_to_node_kind(value), "assign".into()),
     }
 }
 
@@ -263,9 +279,9 @@ fn expression_to_node_kind(expr: &Expression) -> NodeKind {
         Expression::Await { .. } => NodeKind::Await,
         Expression::BinaryOp { .. } => NodeKind::BinaryOp,
         Expression::UnaryOp { .. } => NodeKind::UnaryOp,
-        Expression::Var { .. }
-        | Expression::GetField { .. }
-        | Expression::Index { .. } => NodeKind::Identifier,
+        Expression::Var { .. } | Expression::GetField { .. } | Expression::Index { .. } => {
+            NodeKind::Identifier
+        }
         Expression::Lambda { .. } => NodeKind::Function,
         Expression::Match { .. } => NodeKind::Match,
         Expression::IntLiteral { .. }
@@ -273,9 +289,7 @@ fn expression_to_node_kind(expr: &Expression) -> NodeKind {
         | Expression::StringLiteral { .. }
         | Expression::BoolLiteral { .. }
         | Expression::NullLiteral { .. } => NodeKind::Literal,
-        Expression::ArrayLiteral { .. } | Expression::ObjectLiteral { .. } => {
-            NodeKind::Literal
-        }
+        Expression::ArrayLiteral { .. } | Expression::ObjectLiteral { .. } => NodeKind::Literal,
         Expression::TupleLiteral { .. }
         | Expression::ListLiteral { .. }
         | Expression::VectorLiteral { .. }
@@ -310,18 +324,13 @@ fn expression_short_label(expr: &Expression) -> String {
     }
 }
 
-fn stitch_dataflow_edges(
-    sorted: &[(&String, &Function)],
-    edges: &mut Vec<VisualEdge>,
-) {
+fn stitch_dataflow_edges(sorted: &[(&String, &Function)], edges: &mut Vec<VisualEdge>) {
     let mut prev_expr_stmt_id: Option<String> = None;
     for (name, func) in sorted {
         for (i, stmt) in func.body.iter().enumerate() {
             let is_expr_carrying = matches!(
                 stmt,
-                Statement::VarDecl { .. }
-                    | Statement::Export { .. }
-                    | Statement::ExprStmt { .. }
+                Statement::VarDecl { .. } | Statement::Export { .. } | Statement::ExprStmt { .. }
             );
             if !is_expr_carrying {
                 continue;
@@ -331,8 +340,14 @@ fn stitch_dataflow_edges(
                 if prev != &cur {
                     edges.push(VisualEdge {
                         id: format!("e:data:{prev}->{cur}"),
-                        from: Endpoint { node: prev.clone(), port: None },
-                        to: Endpoint { node: cur.clone(), port: None },
+                        from: Endpoint {
+                            node: prev.clone(),
+                            port: None,
+                        },
+                        to: Endpoint {
+                            node: cur.clone(),
+                            port: None,
+                        },
                         kind: EdgeKind::Data,
                         label: None,
                         state: Default::default(),
@@ -353,8 +368,7 @@ mod tests {
     /// `examples/sample.crush` is bundled with the workspace and
     /// uses fn-block syntax. See `examples/sample.crush` for
     /// details on what is supported by the parser.
-    const SAMPLE_CRUSH: &str =
-        include_str!("../../../examples/sample.crush");
+    const SAMPLE_CRUSH: &str = include_str!("../../../examples/sample.crush");
 
     /// Synthetic input that exercises the AST/Dataflow walkers
     /// end-to-end against the parser's actual grammar:
@@ -465,7 +479,9 @@ fn connect() {\n\
             "dataflow view should surface Call nodes (covers desugared `|>` and direct calls)"
         );
         assert!(
-            g.nodes.iter().any(|n| matches!(n.kind, NodeKind::SpawnFiber)),
+            g.nodes
+                .iter()
+                .any(|n| matches!(n.kind, NodeKind::SpawnFiber)),
             "dataflow view should surface SpawnFiber nodes from `spawn worker()`"
         );
         assert!(
@@ -518,10 +534,7 @@ fn connect() {\n\
     fn parse_error_surfaces_via_box_dyn_error() {
         let adapter = CrushSourceAdapter;
         // `def` is not a parser keyword; this should fail.
-        let res = adapter.parse_to_graph(
-            "def main() { return 0 }",
-            VisualView::AstMindMap,
-        );
+        let res = adapter.parse_to_graph("def main() { return 0 }", VisualView::AstMindMap);
         let err = res.expect_err("expected parse failure");
         let s = err.to_string();
         assert!(
@@ -545,11 +558,7 @@ fn connect() {\n\
             .join("..")
             .join("examples")
             .join("sample.crush");
-        assert!(
-            p.exists(),
-            "expected workspace example at {}",
-            p.display()
-        );
+        assert!(p.exists(), "expected workspace example at {}", p.display());
     }
 
     /// Direct unit test of [`expression_to_node_kind`] for the
@@ -562,8 +571,10 @@ fn connect() {\n\
     /// suite).
     #[test]
     fn expression_to_node_kind_maps_pipeline_spawn_await_directly() {
-        let sample_pipe =
-            Expression::Pipeline { segments: vec![], meta: Default::default() };
+        let sample_pipe = Expression::Pipeline {
+            segments: vec![],
+            meta: Default::default(),
+        };
         let p_spawn = Expression::Spawn {
             function: "x".into(),
             args: vec![],
@@ -576,8 +587,14 @@ fn connect() {\n\
             }),
             meta: Default::default(),
         };
-        assert!(matches!(expression_to_node_kind(&sample_pipe), NodeKind::Pipeline));
-        assert!(matches!(expression_to_node_kind(&p_spawn), NodeKind::SpawnFiber));
+        assert!(matches!(
+            expression_to_node_kind(&sample_pipe),
+            NodeKind::Pipeline
+        ));
+        assert!(matches!(
+            expression_to_node_kind(&p_spawn),
+            NodeKind::SpawnFiber
+        ));
         assert!(matches!(expression_to_node_kind(&p_await), NodeKind::Await));
     }
 
@@ -585,7 +602,10 @@ fn connect() {\n\
     /// is a struct node, `impl`/`trait` blocks are type-level nodes.
     #[test]
     fn crush_08_variants_map_to_node_kinds_and_labels() {
-        let var = |n: &str| Expression::Var { name: n.into(), meta: Default::default() };
+        let var = |n: &str| Expression::Var {
+            name: n.into(),
+            meta: Default::default(),
+        };
         let mc = Expression::MethodCall {
             target: Box::new(var("p")),
             method: "area".into(),

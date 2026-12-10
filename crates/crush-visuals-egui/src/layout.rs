@@ -138,9 +138,7 @@ pub fn mind_map_layout(graph: &VisualGraph) -> BTreeMap<String, (f64, f64)> {
 /// Smallest bounding box that contains every positioned node,
 /// expressed as (width, height) in SVG user units. Used by the
 /// renderer to size the SVG `viewBox`.
-pub fn viewport_size(
-    positions: &BTreeMap<String, (f64, f64)>,
-) -> (f64, f64) {
+pub fn viewport_size(positions: &BTreeMap<String, (f64, f64)>) -> (f64, f64) {
     let max_x = positions
         .values()
         .map(|(x, _)| x + NODE_WIDTH)
@@ -156,8 +154,8 @@ pub fn viewport_size(
 mod tests {
     use super::*;
     use crush_visuals_core::{
-        EdgeKind, EdgeState, Endpoint, NodeKind, NodeState, VisualEdge,
-        VisualGraph, VisualNode, VisualView,
+        EdgeKind, EdgeState, Endpoint, NodeKind, NodeState, VisualEdge, VisualGraph, VisualNode,
+        VisualView,
     };
 
     /// Helper builds a 2-function stub graph shaped like what
@@ -176,8 +174,14 @@ mod tests {
         };
         let e = |id: &str, from: &str, to: &str| VisualEdge {
             id: id.to_string(),
-            from: Endpoint { node: from.to_string(), port: None },
-            to: Endpoint { node: to.to_string(), port: None },
+            from: Endpoint {
+                node: from.to_string(),
+                port: None,
+            },
+            to: Endpoint {
+                node: to.to_string(),
+                port: None,
+            },
             kind: EdgeKind::AstChild,
             label: None,
             state: EdgeState::default(),
