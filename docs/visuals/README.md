@@ -12,29 +12,30 @@ Hybrid visual debugger and explorer for Crush.
 - **Timeline** for time-travel debugging
 - **Capability Tree** for permission inspection
 
-This repo is designed as a standalone visual layer that can later be embedded inside `crush-debugger`, Exosphere, Vortex, or a web/desktop GUI.
+It lives in the crush-ast workspace (it was the separate `crush-visuals` repo until it was folded in), so it builds against the current CAST and VM: a new language construct that the visual layer doesn't handle fails the build in the same change that adds it. It can still be embedded in `crush-debugger`, Exosphere, Vortex, or a web/desktop GUI.
 
-## MVP goals
+## Use
+
+From the crush-ast root:
 
 ```text
-crush-visuals graph examples/sample.crush --view hybrid --out graph.json
-crush-visuals dot examples/sample.crush --out graph.dot
-crush-visuals serve examples/sample.crush
-crush-visuals trace examples/sample.trace.json --out timeline.json
+cargo build -p crush-visuals
+crush-visuals graph examples/visuals/sample.crush --view hybrid --out graph.json
+crush-visuals dot   examples/visuals/sample.crush --out graph.dot
+crush-visuals serve examples/visuals/sample.crush        # self-contained HTML Mind Map
+crush-visuals trace examples/visuals/sample.trace.json --out timeline.json
 ```
 
 ## Workspace layout
 
 ```text
-crush-visuals/
-├─ crates/
-│  ├─ crush-visuals-core/   # graph model, adapters, layout hints
-│  ├─ crush-visuals-cli/    # CLI frontend
-│  └─ crush-visuals-egui/   # desktop GUI prototype
-├─ schemas/                 # JSON schemas for graph + trace formats
-├─ examples/                # sample Crush programs and traces
-├─ docs/                    # design specs
-└─ assets/                  # mockups and visual references
+crates/crush-visuals-core/           graph model, adapters, layout hints
+crates/crush-visuals-source-bridge/  Crush source -> VisualGraph, via crush-frontend and the CAST tree
+crates/crush-visuals-debug-bridge/   crush-debugger events -> ExecutionTrace / VisualGraph
+crates/crush-visuals-egui/           self-contained HTML/SVG renderer (no GUI toolkit despite the name)
+crates/crush-visuals-cli/            the `crush-visuals` binary: graph, dot, serve, trace
+docs/visuals/                        this README, design specs, JSON schemas, mockups
+examples/visuals/                    sample Crush program and traces
 ```
 
 ## Visual model
@@ -64,4 +65,4 @@ Timeline lens     -> time travel debugger
 
 ## Status
 
-Initial scaffold. Core schema, CLI, examples, and docs are included. Parser/runtime integration is intentionally stubbed behind adapter traits.
+All four commands work. `graph`, `dot` and `serve` parse real Crush through crush-frontend and walk the CAST tree; `trace` renders a crush-debugger execution trace. The views beyond the AST mind map and dataflow (runtime city, PCB, capability tree) are still design: see [ROADMAP.md](ROADMAP.md) and [VISUAL_MODEL.md](VISUAL_MODEL.md).

@@ -1,9 +1,12 @@
 [package]
-name = "crush-visuals"
-version = "0.1.0"
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+name         = "crush-visuals"
+version.workspace = true
+edition      = "2024"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/nixpt/crush-ast"
+homepage     = "https://github.com/nixpt/crush-ast"
+rust-version = "1.95.0"
+description  = "Visual debugger and explorer for Crush: graph, dot, serve and trace views of source, CAST and VM execution."
 
 [[bin]]
 name = "crush-visuals"
@@ -14,22 +17,21 @@ anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-uuid.workspace = true
-crush-visuals-core = { path = "../crush-visuals-core" }
+crush-visuals-core = { path = "../crush-visuals-core", version = "0.13.0" }
 # ROADMAP step 2 — wires `crush-frontend` into the CLI's `graph` and
 # `dot` subcommands. Pulls in the heavy crush-ast transitive deps,
 # but those land once per target dir and stay cached.
-crush-visuals-source-bridge = { path = "../crush-visuals-source-bridge" }
+crush-visuals-source-bridge = { path = "../crush-visuals-source-bridge", version = "0.13.0" }
 # ROADMAP step 3 — drives the interactive HTML Mind Map the
 # `serve` subcommand emits. No eframe deps yet (eframe is
 # post-MVP); the renderer is a self-contained HTML+SVG+JS
 # document that's headless-testable.
-crush-visuals-egui = { path = "../crush-visuals-egui" }
+crush-visuals-egui = { path = "../crush-visuals-egui", version = "0.13.0" }
 # VISUALS-5 (2026-07-09): wire the `trace` subcommand to the bridge's
 # `DebuggerTraceAdapter`. The adapter lives in
 # crates/crush-visuals-debug-bridge and renders an `ExecutionTrace`
 # as a VmBoard `VisualGraph` (one node per VM step, control-flow
 # edges between consecutive events, breakpoint markers). The bridge
-# is the only seam (per AGENTS.md "VmDriver is the only seam" invariant)
+# is the only seam ("VmDriver is the only seam")
 # — the CLI does NOT import crush-debugger directly.
-crush-visuals-debug-bridge = { path = "../crush-visuals-debug-bridge" }
+crush-visuals-debug-bridge = { path = "../crush-visuals-debug-bridge", version = "0.13.0" }

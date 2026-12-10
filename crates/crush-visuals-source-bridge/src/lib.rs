@@ -274,7 +274,10 @@ fn expression_to_node_kind(expr: &Expression) -> NodeKind {
         // as a plain `Call`.
         Expression::Call { .. }
         | Expression::CapabilityCall { .. }
-        | Expression::MethodCall { .. } => NodeKind::Call,
+        | Expression::MethodCall { .. }
+        | Expression::CallValue { .. } => NodeKind::Call,
+        // A structured-concurrency block that joins the tasks spawned in it.
+        Expression::Scope { .. } => NodeKind::Scope,
         Expression::Spawn { .. } => NodeKind::SpawnFiber,
         Expression::Await { .. } => NodeKind::Await,
         Expression::BinaryOp { .. } => NodeKind::BinaryOp,
@@ -314,6 +317,9 @@ fn expression_short_label(expr: &Expression) -> String {
         Expression::Call { function, .. } => function.clone(),
         Expression::CapabilityCall { name, .. } => name.clone(),
         Expression::MethodCall { method, .. } => format!(".{method}()"),
+        // The callee is an expression, not a name: show the shape.
+        Expression::CallValue { args, .. } => format!("call({} args)", args.len()),
+        Expression::Scope { body, .. } => format!("scope ({} statements)", body.len()),
         Expression::Construct { kind, .. } => format!("new {kind}"),
         Expression::NewStruct { name, .. } => format!("new {name}"),
         Expression::Spawn { function, .. } => format!("spawn {}", function),
@@ -336,23 +342,23 @@ fn stitch_dataflow_edges(sorted: &[(&String, &Function)], edges: &mut Vec<Visual
                 continue;
             }
             let cur = format!("stmt:{name}:{i}");
-            if let Some(prev) = &prev_expr_stmt_id {
-                if prev != &cur {
-                    edges.push(VisualEdge {
-                        id: format!("e:data:{prev}->{cur}"),
-                        from: Endpoint {
-                            node: prev.clone(),
-                            port: None,
-                        },
-                        to: Endpoint {
-                            node: cur.clone(),
-                            port: None,
-                        },
-                        kind: EdgeKind::Data,
-                        label: None,
-                        state: Default::default(),
-                    });
-                }
+            if let Some(prev) = &prev_expr_stmt_id
+                && prev != &cur
+            {
+                edges.push(VisualEdge {
+                    id: format!("e:data:{prev}->{cur}"),
+                    from: Endpoint {
+                        node: prev.clone(),
+                        port: None,
+                    },
+                    to: Endpoint {
+                        node: cur.clone(),
+                        port: None,
+                    },
+                    kind: EdgeKind::Data,
+                    label: None,
+                    state: Default::default(),
+                });
             }
             prev_expr_stmt_id = Some(cur);
         }
@@ -365,10 +371,10 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    /// `examples/sample.crush` is bundled with the workspace and
-    /// uses fn-block syntax. See `examples/sample.crush` for
+    /// `examples/visuals/sample.crush` is bundled with the workspace and
+    /// uses fn-block syntax. See `examples/visuals/sample.crush` for
     /// details on what is supported by the parser.
-    const SAMPLE_CRUSH: &str = include_str!("../../../examples/sample.crush");
+    const SAMPLE_CRUSH: &str = include_str!("../../../examples/visuals/sample.crush");
 
     /// Synthetic input that exercises the AST/Dataflow walkers
     /// end-to-end against the parser's actual grammar:
@@ -545,18 +551,19 @@ fn connect() {\n\
 
     /// Guard: the workspace example lives where the `include_str!`
     /// macro expects. Path calculation matches the macro (3 levels
-    /// up from `src/lib.rs` → `crush-visuals/examples/`).
+    /// up from `src/lib.rs` → `examples/visuals/` at the workspace root).
     #[test]
     fn sample_crush_macro_resolves_against_workspace() {
         // CARGO_MANIFEST_DIR is the crate root
-        // (`crush-visuals/crates/crush-visuals-source-bridge/`).
-        // Two `..` get us to `crush-visuals/`; the include_str!
+        // (`crates/crush-visuals-source-bridge/`).
+        // Two `..` get us to the workspace root; the include_str!
         // path uses three `..` measured from `src/lib.rs` (which
         // adds one more level vs. the crate root).
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("examples")
+            .join("visuals")
             .join("sample.crush");
         assert!(p.exists(), "expected workspace example at {}", p.display());
     }
@@ -639,5 +646,28 @@ fn connect() {\n\
         let (k, l) = statement_kind_label(&tr);
         assert!(matches!(k, NodeKind::Struct));
         assert_eq!(l, "trait Shape (0 methods)");
+    }
+
+    /// CAST additions after 0.8: calling a function value is a call
+    /// node; a `scope` block is a scope node.
+    #[test]
+    fn call_value_and_scope_map_to_node_kinds_and_labels() {
+        let var = |n: &str| Expression::Var {
+            name: n.into(),
+            meta: Default::default(),
+        };
+        let cv = Expression::CallValue {
+            callee: Box::new(var("f")),
+            args: vec![var("a"), var("b")],
+            meta: Default::default(),
+        };
+        let sc = Expression::Scope {
+            body: vec![],
+            meta: Default::default(),
+        };
+        assert!(matches!(expression_to_node_kind(&cv), NodeKind::Call));
+        assert!(matches!(expression_to_node_kind(&sc), NodeKind::Scope));
+        assert_eq!(expression_short_label(&cv), "call(2 args)");
+        assert_eq!(expression_short_label(&sc), "scope (0 statements)");
     }
 }

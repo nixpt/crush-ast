@@ -6,7 +6,6 @@ use crush_visuals_core::*;
 use crush_visuals_debug_bridge::DebuggerTraceAdapter;
 use crush_visuals_source_bridge::CrushSourceAdapter;
 use std::{fs, path::PathBuf};
-use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(name = "crush-visuals")]

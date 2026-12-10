@@ -1,12 +1,13 @@
 [package]
-name = "crush-visuals-core"
-version = "0.1.0"
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+name         = "crush-visuals-core"
+version.workspace = true
+edition      = "2024"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/nixpt/crush-ast"
+homepage     = "https://github.com/nixpt/crush-ast"
+rust-version = "1.95.0"
+description  = "The VisualGraph model behind crush-visuals: nodes, edges, groups, timelines and layout hints for Crush's visual debugger."
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-uuid.workspace = true
+serde      = { workspace = true }
+serde_json = { workspace = true }
