@@ -1,4 +1,4 @@
-// examples/sample.crush — exercises the parser's actual grammar.
+// examples/visuals/sample.crush — exercises the parser's actual grammar.
 //
 // The grammar (crush-frontend/src/parser/) recognises:
 //   - `fn name(p: T) { body }` for function definitions (block body)
@@ -23,7 +23,7 @@ fn active(user: Int) {
 fn main() {
     let users = read_users()
     let filtered = users
-    if filtered == 0 {
+    if len(filtered) == 0 {
         return []
     }
     for u in filtered {
