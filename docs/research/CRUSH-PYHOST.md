@@ -512,7 +512,7 @@ release may admit them. Treat the cyclic/deep-array crashers as unexercised, not
 [read]: `crush-lang-rust` has no `build.rs`, no `std::fs`/`std::env`/`std::process` use in
 `src/` outside the `rust_walker` binary (which reads one file named on its command line and is
 not linked into the wheel), no `include!` handling, and does not evaluate macros; syn parses
-but does not expand. A proc-macro dependency exists only as `serde_derive` at build time.
+but does not expand. Proc-macro crates in the dependency tree (e.g. `serde_derive`) run at build time only.
 The walker therefore has no build-time evaluation of user code. Adversarial review of the
 walker (a hostile source that makes the parser or lowering panic, recurse without bound, or
 allocate without bound) was not done: I only ran 46 benign and rejected snippets, not a fuzzer.
