@@ -77,6 +77,8 @@ gpu = ["dep:crush-ptx", "dep:cudarc"]
 # `crushc`/`crush-diff` keep working exactly as before; crush-web is the
 # only consumer that opts out.
 native-plugins = ["crush-vm/native-plugins"]
+# CRUSH-696: contain `@lang` polyglot blocks with zandbox (forwarded to crush-vm).
+zandbox-polyglot = ["crush-vm/zandbox-polyglot"]
 # @python{} free-variable analysis (marshaling prep in compile.rs) and inline
 # lowering (`PolyglotMode::Lower`, CRUSH-272), via crush-lang-python
 # (rustpython-parser, pure Rust). Builds for wasm32: crush-lang-python takes

@@ -2128,7 +2128,13 @@ impl PortableVm {
                         },
                         None => {
                             let outputs = crate::lang_exec::declared_outputs(&spec);
+                            let grants = crate::lang_exec::effective_grants(
+                                self.host_caps.as_ref(),
+                                &|n| self.declared_caps.contains(n),
+                                &self.quotas,
+                            );
                             let request = crate::lang_exec::PolyglotRequest {
+                                grants: &grants,
                                 lang,
                                 code: code_str,
                                 vars: &env_vars,
@@ -2604,9 +2610,7 @@ impl PortableVm {
                 }
                 "make_range" => crate::make_range::make_range_values(&args).map(Some),
                 "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
-                | "map_get" => {
-                    crate::receiver_builtins::call_cap(cap, &args).map(Some)
-                }
+                | "map_get" => crate::receiver_builtins::call_cap(cap, &args).map(Some),
                 _ => Err(VmError::UnknownCap(cap.to_string())),
             };
         }

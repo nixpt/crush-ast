@@ -76,6 +76,12 @@ pub struct PolyglotRequest<'a> {
     pub deadline_ms: u64,
     /// The `.crush` source line of the block, when the compiler recorded it.
     pub crush_line: Option<u32>,
+    /// The capabilities the program holds for this run: registered by the
+    /// embedder in its [`HostCaps`](crate::HostCaps), declared in the
+    /// program's manifest, and inside `Quotas::allowed_caps` (CRUSH-696). An
+    /// executor that confines the block (the `zandbox-polyglot` one) derives
+    /// its sandbox from this list.
+    pub grants: &'a [String],
 }
 
 /// Why an executor could not produce a block's output.
@@ -175,7 +181,14 @@ pub struct SubprocessExecutor;
 
 impl PolyglotExecutor for SubprocessExecutor {
     fn execute(&self, request: &PolyglotRequest<'_>) -> Result<String, PolyglotError> {
-        crate::scheduler::run_exec_lang_stdout(
+        // CRUSH-696: with `zandbox-polyglot` the default is a contained run
+        // with a deny-by-default profile (an embedder wanting an fs root or a
+        // cgroup parent installs a `ZandboxExecutor` instead). Never a
+        // fallback to a bare `Command`.
+        #[cfg(feature = "zandbox-polyglot")]
+        return crate::zandbox_exec::run_contained(&Default::default(), request);
+        #[cfg(not(feature = "zandbox-polyglot"))]
+        return crate::scheduler::run_exec_lang_stdout(
             request.lang,
             request.code,
             request.deps,
@@ -184,7 +197,7 @@ impl PolyglotExecutor for SubprocessExecutor {
             request.gate,
             request.deadline_ms,
         )
-        .map_err(PolyglotError::Vm)
+        .map_err(PolyglotError::Vm);
     }
 }
 
@@ -202,6 +215,26 @@ pub(crate) fn run_block(
 }
 
 /// The names an `exec_lang` spec declares as outputs (`out_0`..), in order.
+/// The capabilities a program holds for a polyglot block: those the embedder
+/// registered, the program declared, and `quotas` allows. Sorted, deduplicated.
+pub(crate) fn effective_grants(
+    host_caps: Option<&crate::HostCaps>,
+    declared: &dyn Fn(&str) -> bool,
+    quotas: &crate::Quotas,
+) -> Vec<String> {
+    let mut grants: Vec<String> = host_caps
+        .map(|h| {
+            h.names()
+                .filter(|n| declared(n) && quotas.cap_allowed(n))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    grants.sort();
+    grants.dedup();
+    grants
+}
+
 pub(crate) fn declared_outputs(
     spec: &std::collections::HashMap<String, serde_json::Value>,
 ) -> Vec<String> {
