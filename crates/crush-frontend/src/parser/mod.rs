@@ -2271,6 +2271,29 @@ impl Parser {
                 }
             } else {
                 // Binary operator
+                // `a += 1` / `a &= 10`: compound assignment is not
+                // supported. The lexer produces `<op>` then `=` and the
+                // RHS parse would die with the generic "unexpected token
+                // in expression: `=`". Catch it here, where the operator
+                // and the left side are known, and say what to write
+                // instead (#655 nit 2; pins #450).
+                if matches!(self.peek(), Token::Assign(_))
+                    && matches!(
+                        op,
+                        "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | "&&" | "||"
+                    )
+                {
+                    let (line, col) = self.get_location(self.peek());
+                    let msg = match &left {
+                        Expression::Var { name, .. } => format!(
+                            "compound assignment isn't supported; write `{name} = {name} {op} ...`"
+                        ),
+                        _ => format!("compound assignment isn't supported; write `x = x {op} ...`"),
+                    };
+                    self.errors
+                        .push(ParseError::UnexpectedToken { line, col, msg });
+                    return Err(());
+                }
                 let right = self.parse_expression_with_precedence(next_min_prec)?;
                 Expression::BinaryOp {
                     operator: op.to_string(),

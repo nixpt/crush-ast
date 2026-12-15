@@ -1,0 +1,19 @@
+[package]
+name         = "crush-visuals-source-bridge"
+version.workspace = true
+edition      = "2024"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/nixpt/crush-ast"
+homepage     = "https://github.com/nixpt/crush-ast"
+rust-version = "1.95.0"
+description  = "Turns Crush source into a crush-visuals VisualGraph through crush-frontend and the CAST tree, for the AST Mind Map and Dataflow views."
+
+[dependencies]
+crush-visuals-core = { path = "../crush-visuals-core", version = "0.13.0" }
+# The bridge walks the CAST tree in `build_graph`, so it names crush-cast
+# directly. Living in this workspace, a new CAST variant breaks this crate's
+# build in the same PR that adds it, instead of months later downstream.
+crush-frontend = { workspace = true }
+crush-cast     = { workspace = true }
+serde_json     = { workspace = true }
+uuid           = { workspace = true }
