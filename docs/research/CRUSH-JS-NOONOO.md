@@ -99,7 +99,7 @@ Can it drop it: yes, if the host registers noonoo-backed caps. The prototype did
 
 What it is: a scratch crate, `jsmix-proto`, that depends on `crush-lang-js`, `crush-frontend`, `crush-lang-sdk`, `crush-vm` (this checkout) and `noonoo-dom`, `-html`, `-query`, `-headless` (path deps into the local noonoo checkout). It parses an HTML file into a noonoo `Document`, registers nine `dom.*` `HostCap`s over a `Mutex<Document>` and a handle table, lowers the JS file with the boa lowering, compiles, runs, and prints the script's output and the final tree as noonoo's headless JSON. The only change to crush-ast is nine rows in `lower/builtins.rs` (`row("dom.query", Exactly(1), Cap("dom.query"))` and so on), the same pattern as the existing `xip.invoke` row; it is a patch, not in this PR.
 
-Source: `/workspace/notes/crush-jsmix/` (`proto/`, `proto-builtins.patch`, the scripts). All runs on CPU, no GPU, nothing executed outside the VM.
+The prototype (a scratch host crate, a 9-row `lower/builtins.rs` patch and the test scripts) is kept outside this repo. All runs on CPU, no GPU, nothing executed outside the VM.
 
 Script and result [ran]:
 

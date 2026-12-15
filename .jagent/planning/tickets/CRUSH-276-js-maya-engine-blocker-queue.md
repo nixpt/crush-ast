@@ -97,7 +97,7 @@ The original 2026-10-20 audit's method is not recorded in this ticket, so "walks
 - **First blocker** = the first refusal the walker reports. The boa walker's error carries `line, column`; the swc walker's error has no span, so a swc line number is given only where the construct is findable by pattern (`constructor`, `extends`, `>>>`) and the rest show no line.
 - Not measured: running the program (`crush-run`) and comparing it with node. "Walks" is not "runs faithfully".
 - A file's *first* blocker hides every later one, so the counts below are head-of-line counts, not a census of constructs.
-- The release binaries in `/workspace/bin/release` (0.13.0) are not usable for this: `crush run x.js` answers `unsupported file extension: js`. The harness is built from `main`.
+- The crush 0.13.0 release binaries are not usable for this: `crush run x.js` answers `unsupported file extension: js`. The harness is built from `main`.
 
 Harness (`crates/crush-lang-js/examples/jsmix.rs`, built with `cargo build -p crush-lang-js --example jsmix`; not committed):
 
