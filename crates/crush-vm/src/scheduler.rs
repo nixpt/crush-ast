@@ -154,6 +154,7 @@ pub(crate) fn sandbox_setup_error(
 }
 
 /// Outcome of a wall-clock-bounded subprocess run.
+#[cfg_attr(feature = "zandbox-polyglot", allow(dead_code))]
 pub(crate) enum CommandOutcome {
     Output(std::process::Output),
     TimedOut,
@@ -174,6 +175,7 @@ pub(crate) enum CommandOutcome {
 /// this function, so it can still be killed here on timeout — only the
 /// pipe handles (`ChildStdout`/`ChildStderr`, plain `Send` OS handles, not
 /// `Value`) cross the thread boundary.
+#[cfg_attr(feature = "zandbox-polyglot", allow(dead_code))]
 pub(crate) fn run_with_wall_clock_limit(
     mut cmd: std::process::Command,
     limit_ms: u64,
@@ -399,6 +401,7 @@ pub(crate) fn exec_lang_outputs(
 /// Returns the block's raw stdout (sentinel line included). Since CRUSH-271
 /// this is the body of [`crate::lang_exec::SubprocessExecutor`], the default
 /// executor both engines fall back to when the embedder sets none.
+#[cfg_attr(feature = "zandbox-polyglot", allow(dead_code))]
 pub(crate) fn run_exec_lang_stdout(
     lang: &str,
     code_str: &str,
@@ -2231,7 +2234,10 @@ fn execute_one(
             // built-in `SubprocessExecutor`. Every green task shares this
             // `host_caps`, so spawned tasks use the same executor.
             let outputs = crate::lang_exec::declared_outputs(&spec);
+            let grants =
+                crate::lang_exec::effective_grants(host_caps, &|n| declared.contains(n), quotas);
             let request = crate::lang_exec::PolyglotRequest {
+                grants: &grants,
                 lang,
                 code: code_str,
                 vars: &env_vars,
@@ -3085,9 +3091,7 @@ fn dispatch_cap(
             }
             "make_range" => crate::make_range::make_range_values(&args).map(Some),
             "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
-            | "map_get" => {
-                crate::receiver_builtins::call_cap(cap, &args).map(Some)
-            }
+            | "map_get" => crate::receiver_builtins::call_cap(cap, &args).map(Some),
             _ => Err(VmError::UnknownCap(cap.to_string())),
         };
     }

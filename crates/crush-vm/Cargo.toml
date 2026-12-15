@@ -70,6 +70,11 @@ crush-ffi = { version = "0.13.0", path = "../crush-ffi", optional = true }
 # "buckets".
 buckets = { package = "crush-buckets", path = "../../../buckets", version = "0.1.0", optional = true }
 
+# CRUSH-ZANDBOX: process containment for `@lang` blocks, derived from the
+# program's own grants. Direct dependency on zandbox 0.2 (NOT via buckets,
+# which still pins the 0.1 line affected by GHSA-3f3h-pqxc-9g5q).
+zandbox = { version = "0.2.0", optional = true }
+
 # CRUSH-165: the tamper-evident execution transcript's SHA-256 chain. Optional,
 # behind `transcript`. Same version `casm` already depends on, so turning the
 # feature on adds no crate to the build graph.
@@ -87,6 +92,10 @@ native-plugins = ["dep:libloading", "dep:crush-ffi"]
 # buckets dependency directly, because EXEC_LANG's actual spawn point lives
 # here and crush-lang-sdk depends on crush-vm, not the reverse.
 sandboxed-polyglot = ["dep:buckets"]
+# CRUSH-ZANDBOX: contain polyglot blocks with zandbox (Linux namespaces,
+# landlock, seccomp, cgroup v2), with a profile derived from the grants. Fails
+# closed. Independent of `sandboxed-polyglot` (buckets).
+zandbox-polyglot = ["dep:zandbox"]
 # CRUSH-165: hash-chain every executed CVM1 instruction and capability call
 # (scheduler VM + PortableVm) into a SHA-256 transcript digest. Off by
 # default; zero code at the hook sites when off. Encoding: `src/transcript.rs`.

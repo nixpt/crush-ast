@@ -6,6 +6,10 @@
 // CRUSH-20: the 4th, buckets-sandboxed EXEC_LANG execution path.
 #[cfg(feature = "sandboxed-polyglot")]
 mod bucket_exec;
+#[cfg(all(feature = "zandbox-polyglot", target_os = "linux"))]
+pub mod zandbox_exec;
+#[cfg(all(feature = "zandbox-polyglot", not(target_os = "linux")))]
+compile_error!("the `zandbox-polyglot` feature needs Linux (zandbox is Linux only)");
 
 #[cfg(test)]
 mod tests;
@@ -84,6 +88,10 @@ pub use vm::{
 /// Whether this build runs `@lang[deps]` blocks in a buckets-provisioned bwrap
 /// sandbox (cargo feature `sandboxed-polyglot`). Lets host tooling report it.
 pub const SANDBOXED_POLYGLOT: bool = cfg!(feature = "sandboxed-polyglot");
+
+/// Whether this build contains `@lang` blocks with zandbox by default (cargo
+/// feature `zandbox-polyglot`, CRUSH-696).
+pub const ZANDBOX_POLYGLOT: bool = cfg!(feature = "zandbox-polyglot");
 
 #[cfg(feature = "native-plugins")]
 pub use vm::{CrushResultExt, run_casm_json, run_fastvm, run_fastvm_with_caps};
