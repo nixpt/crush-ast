@@ -1368,6 +1368,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn scope_ops_are_green_task_ops_even_without_spawn() {
+        // #176: a scope program needs the scheduler's runtime scope stack
+        // even with no lexical `spawn` (a helper may spawn), so every
+        // scope op is refused by name on engines without green tasks.
+        let instr = |op: &str| Instruction {
+            op: op.to_string(),
+            lang: None,
+            meta: None,
+            args: serde_json::json!({}),
+        };
+        for op in ["scope_begin", "scope_end", "scope_drain"] {
+            let mut program = Program::new();
+            program.functions.insert(
+                "main".to_string(),
+                Function {
+                    params: vec![],
+                    locals: vec![],
+                    type_hints: None,
+                    body: vec![instr(op)],
+                },
+            );
+            assert_eq!(program.green_task_op(), Some(op));
+            let msg = program.refuse_green_task("the test backend").unwrap_err();
+            assert!(msg.contains(op), "{msg}");
+        }
+    }
+
     // VER-02 CASM version-gate tests live in `tests/ver02_version_gate.rs`
     // (an integration test) so they exercise only the public API.
 }

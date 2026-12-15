@@ -462,7 +462,7 @@ fn main() {
 }
 "#;
     let out = run_both_output(src);
-    assert_eq!(out, "caught\nerror(child-boom)\n");
+    assert_eq!(out, "caught\nchild-boom\n");
 }
 
 #[test]
@@ -491,7 +491,7 @@ fn main() {
 }
 "#;
     let out = run_both_output(src);
-    assert_eq!(out, "error(first)\n");
+    assert_eq!(out, "first\n");
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn main() {
 }
 "#;
     let out = run_both_output(src);
-    assert_eq!(out, "slow-done\nerror(first)\n");
+    assert_eq!(out, "slow-done\nfirst\n");
 }
 
 #[test]
@@ -546,10 +546,8 @@ fn main() {
 }
 "#;
     let out = run_both_output(src);
-    // The body's `throw "body-boom"` re-throws through the scope's handler,
-    // so the catch sees the raw thrown string (as for any direct `throw`) —
-    // not `error(...)`, which is only how a *child's* captured failure
-    // arrives (its thrown value is lost to `VmError::Uncaught`'s text).
+    // Both a body throw and a child's throw reach the catch as the raw
+    // thrown value; here the body's throw wins over the child's.
     assert_eq!(out, "child-ran\nbody-boom\n");
 }
 
@@ -605,7 +603,7 @@ fn main() {
 }
 "#;
     let out = run_both_output(src);
-    assert_eq!(out, "null\ncaught\nerror(child-boom)\n");
+    assert_eq!(out, "null\ncaught\nchild-boom\n");
 }
 
 #[test]
@@ -637,4 +635,116 @@ fn main() {
         portable_err.to_string().contains("child-boom"),
         "portable VM error should name the child's throw, got: {portable_err}"
     );
+}
+
+#[test]
+fn scope_child_throw_keeps_original_map_value() {
+    // A child's `throw {code: 7}` reaches the catch after scope end as the
+    // same map, not `Value::Error(text)`.
+    let src = r#"
+fn boom() {
+    yield
+    throw {code: 7, msg: "bad"}
+}
+
+fn main() {
+    try {
+        scope {
+            spawn boom()
+        }
+        print("unreached")
+    } catch e {
+        print(e.code == 7)
+        print(e.code)
+        print(e.msg)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "true\n7\nbad\n");
+}
+
+#[test]
+fn scope_child_throw_keeps_string_value() {
+    let src = r#"
+fn boom() {
+    yield
+    throw "plain"
+}
+
+fn main() {
+    try {
+        scope {
+            spawn boom()
+        }
+    } catch e {
+        print(e)
+        print(e == "plain")
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "plain\ntrue\n");
+}
+
+#[test]
+fn scope_first_thrown_value_in_spawn_order_wins_even_if_later_throws_first() {
+    // `second` (spawned later) throws without yielding; `first` throws after
+    // a yield. Spawn order, not completion order, decides: first's map wins.
+    let src = r#"
+fn first() {
+    yield
+    yield
+    throw {who: "first"}
+}
+
+fn second() {
+    throw {who: "second"}
+}
+
+fn main() {
+    try {
+        scope {
+            spawn first()
+            spawn second()
+        }
+    } catch e {
+        print(e.who)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "first\n");
+}
+
+#[test]
+fn scope_uncaught_child_map_throw_fails_both_engines() {
+    // With no handler the run fails with the (text form of the) child's
+    // throw; the original value only survives where a `catch` can bind it.
+    let src = r#"
+fn boom() {
+    yield
+    throw {code: 7}
+}
+
+fn main() {
+    scope {
+        spawn boom()
+    }
+}
+"#;
+    let casm = crush_frontend::compile_crush_source(src).expect("compile");
+    let prog = crush_lang_sdk::compile::casm_to_vm(&casm).expect("casm_to_vm");
+    assert!(crush_vm::run(&prog, &Quotas::default()).is_err());
+    assert!(PortableVm::new(prog).run().is_err());
+}
+
+#[test]
+fn scope_without_spawn_is_refused_on_fastvm() {
+    // No lexical `spawn`, but the scope ops still need the scheduler's
+    // runtime scope stack: refused by name, not run as a silent no-op.
+    let casm = crush_frontend::compile_crush_source("fn main() {\n  let r = scope { }\n}\n")
+        .expect("compile");
+    let err = crush_vm::run_fastvm(&casm).expect_err("FastVM must refuse a scope program");
+    assert!(err.to_string().contains("scope_"), "{err}");
 }

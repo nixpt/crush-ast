@@ -952,21 +952,23 @@ pub fn deliver_child_error<F>(
     stack: &mut Vec<Value>,
     captures: &mut Vec<crate::block_capture::OutputCapture>,
     err: VmError,
+    thrown: Option<Value>,
 ) -> Result<usize, VmError> {
     match err {
         VmError::Uncaught(text) => {
+            // Keep the child's ORIGINAL thrown value when known; fall back to
+            // the text form only if it was not captured.
+            let value = thrown.unwrap_or_else(|| Value::Error(text.clone()));
             let handler_depth = try_stack.last().map(|h| h.call_depth);
-            if let Some(block_failed) = crate::block_capture::escaping_throw(
-                captures,
-                handler_depth,
-                &Value::Error(text.clone()),
-            ) {
+            if let Some(block_failed) =
+                crate::block_capture::escaping_throw(captures, handler_depth, &value)
+            {
                 return Err(block_failed);
             }
             if let Some(handler) = try_stack.pop() {
                 call_stack.truncate(handler.call_depth);
                 stack.truncate(handler.stack_len);
-                stack.push(Value::Error(text));
+                stack.push(value);
                 Ok(handler.handler_ip)
             } else {
                 Err(VmError::Uncaught(text))
@@ -1043,6 +1045,14 @@ pub struct GreenThread {
     /// join still throws it at exit. `None` for a task that finished
     /// normally (or whose failure was already delivered).
     pub error: Option<VmError>,
+    /// The ORIGINAL value of an unhandled `throw` in this task, stashed by
+    /// `THROW` just before it returns [`VmError::Uncaught`] (whose payload is
+    /// only text). Taken when the fault is captured for the enclosing scope
+    /// so the scope end rethrows the same value, not `Value::Error(text)`.
+    pub last_thrown: Option<Value>,
+    /// The original thrown value of the captured `error` (#176), when the
+    /// child died by `throw`. Delivered, then cleared, by the scope join.
+    pub error_value: Option<Value>,
 }
 
 impl GreenThread {
@@ -1067,6 +1077,8 @@ impl GreenThread {
             scope_stack: Vec::new(),
             in_scope: false,
             error: None,
+            last_thrown: None,
+            error_value: None,
         }
     }
 
@@ -1092,6 +1104,8 @@ impl GreenThread {
             scope_stack: Vec::new(),
             in_scope: false,
             error: None,
+            last_thrown: None,
+            error_value: None,
         }
     }
 }

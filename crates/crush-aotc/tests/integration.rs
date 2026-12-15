@@ -382,6 +382,19 @@ fn green_tasks_are_refused_by_name() {
     assert!(!err.contains("make_closure"), "{err}");
 }
 
+/// issue #176: a `scope { ... }` with no lexical `spawn` is still refused by
+/// name (the scope ops need the scheduler's runtime scope stack).
+#[test]
+fn scope_without_spawn_is_refused_by_name() {
+    let program = crush_frontend::compile_crush_source("fn main() {\n  let r = scope { }\n}\n")
+        .expect("frontend");
+    let err = AotcCompiler::new(AotcOpts::default())
+        .compile(&program)
+        .expect_err("refused")
+        .to_string();
+    assert!(err.contains("scope_"), "{err}");
+}
+
 #[test]
 fn lone_yield_and_await_compile_not_refuse() {
     for source in [

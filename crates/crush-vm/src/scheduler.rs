@@ -527,13 +527,18 @@ fn wake_waiters(threads: &mut [GreenThread], finished: usize, rv: Value) {
 /// Deliver a scope-registered child's captured failure in the parent task
 /// (#176) — the shared [`crate::vm::deliver_child_error`], taking the
 /// thread's state.
-fn deliver_child_error(thread: &mut GreenThread, err: VmError) -> Result<usize, VmError> {
+fn deliver_child_error(
+    thread: &mut GreenThread,
+    err: VmError,
+    thrown: Option<Value>,
+) -> Result<usize, VmError> {
     crate::vm::deliver_child_error(
         &mut thread.try_stack,
         &mut thread.call_stack,
         &mut thread.stack,
         &mut thread.captures,
         err,
+        thrown,
     )
 }
 
@@ -909,6 +914,12 @@ fn run_from(
                         if (matches!(err, VmError::Uncaught(_)) || err.is_catchable())
                             && threads[current].in_scope
                         {
+                            let thrown = if matches!(err, VmError::Uncaught(_)) {
+                                threads[current].last_thrown.take()
+                            } else {
+                                None
+                            };
+                            threads[current].error_value = thrown;
                             threads[current].error = Some(err);
                             threads[current].done = true;
                             threads[current].return_value = None;
@@ -1040,24 +1051,27 @@ fn run_from(
                         // first undelivered child failure (if any) to
                         // throw after joining all children.
                         let mut results = Vec::with_capacity(children.len());
-                        let mut first_err: Option<VmError> = None;
+                        let mut first_err: Option<(VmError, Option<Value>)> = None;
                         for &child_id in &children {
                             let Some(child) = threads.get_mut(child_id as usize) else {
                                 results.push(Value::Null);
                                 continue;
                             };
-                            if first_err.is_none() {
-                                first_err = child.error.take();
+                            if first_err.is_none()
+                                && let Some(e) = child.error.take()
+                            {
+                                first_err = Some((e, child.error_value.take()));
                             }
                             results.push(child.return_value.clone().unwrap_or(Value::Null));
                         }
                         match first_err {
-                            Some(err) => {
+                            Some((err, thrown)) => {
                                 // Propagate the child's failure in this
                                 // task (the scope produces no value on
                                 // this path). With no handler the run
                                 // fails with the child's error.
-                                let handler_ip = deliver_child_error(&mut threads[current], err)?;
+                                let handler_ip =
+                                    deliver_child_error(&mut threads[current], err, thrown)?;
                                 threads[current].ip = handler_ip;
                             }
                             None => {
@@ -2338,7 +2352,11 @@ fn execute_one(
                 push!(err_val);
                 return Ok(StepAction::Jump);
             }
-            return Err(VmError::Uncaught(err_val.as_text()));
+            let text = err_val.as_text();
+            // Stash the original value so a scope-registered child's throw
+            // reaches the scope end unchanged (#176).
+            thread.last_thrown = Some(err_val);
+            return Err(VmError::Uncaught(text));
         }
         STR_CONTAINS | STR_STARTS_WITH | STR_ENDS_WITH => {
             let needle = pop!();

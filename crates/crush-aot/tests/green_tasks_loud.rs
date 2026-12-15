@@ -95,3 +95,17 @@ fn scope_with_spawn_is_refused_on_aot_rust_c_and_fastvm() {
     let ef = crush_vm::fastvm::lower_program(&p).expect_err("fastvm must refuse scope+spawn");
     assert!(ef.to_string().contains("spawn"), "{ef}");
 }
+
+/// Issue #176: a `scope { }` with no lexical `spawn` is still refused by name
+/// on AOT Rust, AOT C and FastVM (the scope ops need the scheduler's runtime
+/// scope stack; a helper called from the scope may spawn).
+#[test]
+fn scope_without_spawn_is_refused_on_aot_rust_c_and_fastvm() {
+    let p = casm("fn main() {\n  let r = scope { }\n}\n");
+    let er = crush_aot::codegen::gen_rust_source(&p).expect_err("aot rust must refuse scope");
+    assert!(er.ops.iter().any(|o| o.contains("scope_")), "{:?}", er.ops);
+    let ec = crush_aot::codegen_c::gen_c_source(&p).expect_err("aot c must refuse scope");
+    assert!(ec.ops.iter().any(|o| o.contains("scope_")), "{:?}", ec.ops);
+    let ef = crush_vm::fastvm::lower_program(&p).expect_err("fastvm must refuse scope");
+    assert!(ef.to_string().contains("scope_"), "{ef}");
+}

@@ -135,6 +135,9 @@ struct GreenTask {
     /// it is delivered exactly once. `None` for a task that finished
     /// normally (or whose failure was already delivered).
     error: Option<VmError>,
+    /// Original thrown value of `error` when the child died by `throw`
+    /// (#176), so the scope end rethrows it unchanged.
+    error_value: Option<Value>,
 }
 
 /// Portable bytecode interpreter.
@@ -200,6 +203,9 @@ pub struct PortableVm {
     /// Runtime scope stack for `scope { ... }` (#176), innermost last; per
     /// task, like `try_stack`/`captures` — saved into `TaskCtx` on switch.
     scope_stack: Vec<crate::vm::ScopeFrame>,
+    /// Original value of the last unhandled `THROW`, stashed just before
+    /// `VmError::Uncaught` (text only) is returned (#176).
+    last_thrown: Option<Value>,
     /// Green tasks (#161), indexed by handle id; `tasks[0]` is main. Empty
     /// until the first `SPAWN`, so programs that never spawn pay nothing.
     /// The running task's context lives in `stack` / `call_stack` / `ip` /
@@ -318,6 +324,7 @@ impl PortableVm {
             try_stack: Vec::new(),
             captures: Vec::new(),
             scope_stack: Vec::new(),
+            last_thrown: None,
             tasks: Vec::new(),
             current_task: 0,
             slice_remaining: TASK_SLICE,
@@ -796,7 +803,12 @@ impl PortableVm {
                             .map(|t| t.in_scope)
                             .unwrap_or(false)
                     {
-                        self.finish_task_with_error(err);
+                        let thrown = if matches!(err, VmError::Uncaught(_)) {
+                            self.last_thrown.take()
+                        } else {
+                            None
+                        };
+                        self.finish_task_with_error(err, thrown);
                     } else {
                         return Err(err);
                     }
@@ -1918,7 +1930,9 @@ impl PortableVm {
                     self.push(err_val);
                     return Ok(());
                 }
-                return Err(VmError::Uncaught(value_to_text(&err_val)));
+                let text = value_to_text(&err_val);
+                self.last_thrown = Some(err_val);
+                return Err(VmError::Uncaught(text));
             }
             STR_CONTAINS | STR_STARTS_WITH | STR_ENDS_WITH => {
                 let needle = self.pop()?;
@@ -2857,19 +2871,21 @@ impl PortableVm {
         // Collect results in spawn order; remember the first undelivered
         // child failure (if any) to throw after joining all children.
         let mut results = Vec::with_capacity(children.len());
-        let mut first_err: Option<VmError> = None;
+        let mut first_err: Option<(VmError, Option<Value>)> = None;
         for &child_id in &children {
             let Some(child) = self.tasks.get_mut(child_id as usize) else {
                 results.push(Value::Null);
                 continue;
             };
-            if first_err.is_none() {
-                first_err = child.error.take();
+            if first_err.is_none()
+                && let Some(e) = child.error.take()
+            {
+                first_err = Some((e, child.error_value.take()));
             }
             results.push(child.result.clone().unwrap_or(Value::Null));
         }
         match first_err {
-            Some(err) => {
+            Some((err, thrown)) => {
                 // Propagate the child's failure in this task (the scope
                 // produces no value on this path). With no handler the run
                 // fails with the child's error.
@@ -2879,6 +2895,7 @@ impl PortableVm {
                     &mut self.stack,
                     &mut self.captures,
                     err,
+                    thrown,
                 )?;
                 self.jump_to(handler_ip);
             }
@@ -2890,7 +2907,7 @@ impl PortableVm {
     /// The running task finished with `result`: record it, wake its waiters,
     /// and switch away.
     fn finish_task(&mut self, result: Value) {
-        self.finish_task_inner(Some(result), None);
+        self.finish_task_inner(Some(result), None, None);
     }
 
     /// The running task died with a catchable fault while registered in a
@@ -2898,13 +2915,18 @@ impl PortableVm {
     /// waiters with `Null` (as for any dead task), and switch away. The
     /// scope join throws the first undelivered failure after joining all
     /// children.
-    fn finish_task_with_error(&mut self, err: VmError) {
-        self.finish_task_inner(None, Some(err));
+    fn finish_task_with_error(&mut self, err: VmError, thrown: Option<Value>) {
+        self.finish_task_inner(None, Some(err), thrown);
     }
 
     /// Mark the running task finished: record `result` (or a captured
     /// `error`), wake its waiters, and switch away.
-    fn finish_task_inner(&mut self, result: Option<Value>, error: Option<VmError>) {
+    fn finish_task_inner(
+        &mut self,
+        result: Option<Value>,
+        error: Option<VmError>,
+        error_value: Option<Value>,
+    ) {
         let me = self.current_task;
         for (i, t) in self.tasks.iter_mut().enumerate() {
             if i != me && t.waiting_for == Some(me) {
@@ -2923,6 +2945,7 @@ impl PortableVm {
         task.done = true;
         task.result = result;
         task.error = error;
+        task.error_value = error_value;
         self.switch_requested = true;
     }
 
