@@ -306,6 +306,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crush-lang-rust"
+version = "0.13.0"
+dependencies = [
+ "anyhow",
+ "crush-cast",
+ "crush-walker-core",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "crush-lang-sdk"
 version = "0.13.0"
 dependencies = [
@@ -319,6 +333,7 @@ dependencies = [
  "crush-frontend",
  "crush-index",
  "crush-lang-python",
+ "crush-lang-rust",
  "crush-vm",
  "crush-walker-core",
  "flate2",

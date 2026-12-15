@@ -52,7 +52,7 @@ crush-vm = { path = "../crush-vm", version = "0.13.0", default-features = false 
 # supported version (3.13)") — see .jagent/planning/archive/TASKS-2026-10-14.md.
 # CRUSH-PYHOST prototype: compile-from-source and the SDK's real host caps.
 # default-features off: no net/tcp/term/repl; just the compiler + @python prep.
-crush-lang-sdk = { path = "../crush-lang-sdk", version = "0.13.0", default-features = false, features = ["polyglot-python", "stdlib"] }
+crush-lang-sdk = { path = "../crush-lang-sdk", version = "0.13.0", default-features = false, features = ["polyglot-python", "polyglot-rust", "stdlib"] }
 crush-frontend = { path = "../crush-frontend", version = "0.13.0" }
 pyo3 = { version = "0.23", features = ["abi3", "abi3-py311"] }
 

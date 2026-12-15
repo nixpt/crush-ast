@@ -356,6 +356,17 @@ fn compile_source<'py>(py: Python<'py>, source: &str, polyglot_lower: bool) -> P
     Ok(PyBytes::new_bound(py, &program.to_blob()))
 }
 
+/// CRUSH-PYHOST stage 2: compile source in a WALKED language (`"rust"`/`"rs"`,
+/// `"python"`/`"py"`) to a CVM1 blob through the in-process walker adapters
+/// (syn / rustpython-parser -> CAST -> CASM -> CVM1). No subprocess, no rustc,
+/// no interpreter: the result runs inside the VM under its caps and quotas.
+#[pyfunction]
+fn compile_walked<'py>(py: Python<'py>, language: &str, source: &str) -> PyResult<Bound<'py, PyBytes>> {
+    let program = ::crush_lang_sdk::compile::compile_source(language, source)
+        .map_err(|e| PyValueError::new_err(format!("compile error: {e:#}")))?;
+    Ok(PyBytes::new_bound(py, &program.to_blob()))
+}
+
 /// Compile a `.crush` FILE, resolving its imports against the file's own
 /// directory and `lib_paths` (each `-L DIR`). `CRUSH_PATH` is deliberately NOT
 /// consulted: import resolution comes from the caller, not the environment.
@@ -501,6 +512,7 @@ fn crush_vm_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_blob, m)?)?;
     m.add_function(wrap_pyfunction!(compile_source, m)?)?;
     m.add_function(wrap_pyfunction!(compile_file, m)?)?;
+    m.add_function(wrap_pyfunction!(compile_walked, m)?)?;
     m.add_function(wrap_pyfunction!(blob_caps, m)?)?;
     m.add_function(wrap_pyfunction!(run_capsule, m)?)?;
     Ok(())

@@ -413,3 +413,161 @@ Python), a persistent notebook-style shared namespace, an out-of-band handle tab
 
 Not covered by CI: `crates/crush-vm-py` is excluded from the workspace and no workflow builds it, so
 none of this is gated by public CI; I ran it locally (`maturin develop --release`) only.
+
+## 8. Stage 2: Rust through the walker path (`compile_walked("rust", src)`)
+
+Question: instead of running host code, can the wheel lower Rust source to CAST/CVM1 with
+the in-process `crush-lang-rust` walker and run it inside the VM, under its caps and quotas?
+Everything marked [tested] was run on this branch (`tests/test_walked_rust.py`, 12 tests, plus
+`tests/research/rust_*.py`); [read] is code reading only.
+
+### 8.1 What was built
+
+`crush_vm.compile_walked(language, source) -> bytes` calls
+`crush_lang_sdk::compile::compile_source` (feature `polyglot-rust` on the SDK dependency):
+syn parse, CAST lowering, `compile_cast_owned`, CVM1 blob. It runs in-process; there is no
+`rust_walker` subprocess and no rustc [read: `source_adapter_registry()` registers
+`RustAdapter` directly; the `SubprocessWalker("rust", ..., "rust_walker")` in
+`crush-frontend` is a different path and is not used by the wheel]. Then
+`run_blob(blob, allowed_caps=..., max_steps=...)` as for any blob. `compile_walked` also accepts
+`"python"` (the Python walker is already linked) but only Rust was evaluated.
+
+Build [tested]: `maturin develop --release` and `maturin build --release` succeed as abi3
+(`cp311-abi3`). Wheel size (release, default maturin profile):
+
+| wheel | size |
+|---|---|
+| stage 0: original `crush_vm` | 1.02 MB |
+| stage 1: + SDK (`polyglot-python`, stdlib) | 5.72 MB |
+| stage 2: + `crush-lang-rust` (syn, proc-macro2, quote) | 7.32 MB (+1.6 MB) |
+
+manylinux: maturin tagged the local build `manylinux_2_39` (the build host's glibc). A portable
+`manylinux_2_28` wheel needs a build in the manylinux container (or `--zig`); I did not do that
+[not tested]. `syn`/`proc-macro2`/`quote` are plain Rust crates (no build script in
+`crush-lang-rust`, no C dependency of its own), so I expect no new manylinux obstacle beyond
+stage 1, but that is reasoning.
+
+### 8.2 Rust subset (46 snippets, `tests/research/rust_corpus.py`) [tested]
+
+14 compile and run correctly, 1 compiles and fails at run time, 31 are rejected at compile
+time with a clear message.
+
+| Feature | Result |
+|---|---|
+| fn, args, return, recursion (`fib`) | pass |
+| `let`/`let mut`, arithmetic, `+=` | pass |
+| `if/else`, `while`, `for i in 0..n`, `loop`/`break` | pass |
+| `match` on ints with `_` | pass |
+| closures capturing a local (`\|x\| x * k`) | pass |
+| array literal and index; `f64` math; `u8::wrapping_add`; lifetimes in signatures | pass |
+| `println!` with `{}` | pass |
+| `struct`, `impl`, methods | reject: `unsupported Rust top-level item` |
+| `enum`, `match` on variants, `Option`/`Some`/`None` patterns | reject (`unsupported Rust top-level item` / `unsupported match pattern: Some (v)`) |
+| `?`, `Result` | reject: `unsupported Rust expression` |
+| `Vec::new`, `vec!`, `.iter().map/sum/collect`, `for x in vec` | reject (call cannot be resolved / method not supported / `by-value transfer ... needs move/copy analysis`) |
+| `HashMap` (`use`), `Rc`/`RefCell` | reject: `unsupported Rust top-level item` |
+| `String::new`, `push_str`, `format!` with a `String` receiver | reject (`Rust call String :: new cannot be resolved`) |
+| `trait`, `impl Trait`, `Box<dyn T>` | reject: `unsupported Rust top-level item` |
+| generics (`fn id<T>(x: T)`) | reject: `by-value transfer of x needs move/copy analysis` |
+| tuples, `const`, `mod`, block expressions with `let`, `&mut` params | reject |
+| `macro_rules!`, `panic!`, `unsafe`, `extern "C"` | reject |
+| `&str` methods (`"Hello".len()`) | compiles; RUN fails: `CVM1 trap: UnknownCap("str.byte_len")` |
+
+Error shape for rejects: `compile error: rust$@CAST: <what> at LINE:COL: <reason>`; e.g.
+`unsupported Rust top-level item `struct P {...}` at 1:1; Rust imports and crate items ...`,
+and for a path call `Rust call `std :: fs :: read_to_string` cannot be resolved by the Crush
+walker; Rust modules/crates must be exposed through an explicit Crush capability/plugin`.
+The subset is "scalars, functions, control flow, closures, arrays": a teaching/transpile
+subset, not Rust. Programs using structs, enums, `Vec`, `String` or generics (that is, most
+real Rust) do not compile. The one failure that is not a clean compile-time reject is the
+`str.byte_len` run-time trap: the walker emits a call the VM does not know.
+
+### 8.3 Confinement
+
+[tested] (`tests/research/rust_caps.py`, `rust_quota_lab.py`, `test_walked_rust.py`):
+
+| Probe | Result |
+|---|---|
+| `println!` with `allowed_caps=[]` | `CapDenied("io.print")` |
+| `println!` with `allowed_caps=["io.print"]` | runs; `blob_caps` declares only `io.print` |
+| `std::fs::*`, `std::env::*`, `std::process::Command`, `std::thread`, `std::io::stdin` | compile-time reject (path calls cannot be resolved) |
+| method-call spellings `fs.read(..)`, `sys.exit(..)`, `env.get(..)`, `io.read_line()` | compile-time reject (`method .read() ... not supported`) |
+| `include_str!`, `env!`, `panic!`, `macro_rules!` | compile-time reject (`macro invocation not supported`) |
+| `unsafe { }`, `extern "C" { }` | compile-time reject |
+| `ai_synthesize(..)` / `ai_semantic_match(..)` (frontend builtins reachable by bare name) | run: `CapDenied("ai_native.synthesize: ... not granted")` |
+| `loop { i += 1 }`, `max_steps=100000` | `StepQuota(100000)` |
+| recursion depth 100000 | `CallDepthQuota(256)` |
+| `s = s + s` x40 and `format!("{}{}", s, s)` x40 | **process abort**: `memory allocation of 536870912 bytes failed` (rc -6, under a 3 GiB address-space limit) |
+
+So walked Rust is confined by the same gates as native Crush for caps, steps and call
+depth, and it does hit the stage-1 allocator abort (string doubling; the VM has no memory
+quota, section 3.5). Not reproducible from Rust, because the walker rejects the source before
+it runs: `make_range`/`range` huge ranges, cyclic arrays via `arr_set`, and 1M-deep nesting all
+failed on `by-value transfer of x needs move/copy analysis` or a Debug-provenance error, so I
+could not test those crashers in the Rust form [tested: rejected]. That is a limit of the
+walker today, not evidence of safety; the same VM operations are reachable from Crush source,
+and from a Rust program that happens to use only the supported subset the next walker
+release may admit them. Treat the cyclic/deep-array crashers as unexercised, not as fixed.
+
+[read]: `crush-lang-rust` has no `build.rs`, no `std::fs`/`std::env`/`std::process` use in
+`src/` outside the `rust_walker` binary (which reads one file named on its command line and is
+not linked into the wheel), no `include!` handling, and does not evaluate macros; syn parses
+but does not expand. A proc-macro dependency exists only as `serde_derive` at build time.
+The walker therefore has no build-time evaluation of user code. Adversarial review of the
+walker (a hostile source that makes the parser or lowering panic, recurse without bound, or
+allocate without bound) was not done: I only ran 46 benign and rejected snippets, not a fuzzer.
+A deeply nested expression (`((((...))))`) hitting the syn recursion limit or a stack overflow
+in lowering is the first thing to try [not tested].
+
+### 8.4 Speed (N=21 runs per cell, medians, CPython 3.14, CPU, release wheel) [tested]
+
+`tests/research/rust_bench.py`. "Crush" is the same algorithm written in native Crush source and
+compiled with `compile_source`; both run through `run_blob`. Compile time is separate
+(`compile_walked` of the fib program: 0.25 ms median).
+
+| Workload | walked Rust in VM | native Crush in VM | CPython |
+|---|---|---|---|
+| fib(20) | 8.16 ms | 6.74 ms | 0.49 ms |
+| loop sum to 100000 | 40.25 ms | 32.62 ms | 3.07 ms |
+| string build, 2000 x `s + "x"` | 1.07 ms | 0.92 ms | 0.10 ms |
+
+Walked Rust is about 1.2x slower than native Crush (extra instructions from Rust-semantics
+lowering) and about 10-17x slower than CPython. Same results from all three. This is
+interpreter speed, not Rust speed.
+
+### 8.5 "With rust": what exists for real rustc
+
+[read, plus one run] In this tree `@rust` is accepted by the Crush parser and gated by
+`polyglot.rust`, but `crush-vm`'s `resolve_lang_binary` knows only python/python3/py,
+javascript/js/node and bash/sh (`scheduler.rs`, around line 111). Compiling and running a
+`@rust { println!("hi"); }` block gives `UnknownCap("no executor registered for language 'rust'")` [tested].
+So there is no real-rustc path to document; I did not build one. `cargo_cap.rs` is a
+`cargo` capability, not a `@rust` executor. For scale only: `rustc -O` on a hello-world
+file took 0.32 s cold and about 0.05 s warm on this box (3 runs, a rustc 1.100 toolchain);
+any rustc-backed `@rust` would be host code like `@python` (the program runs natively with
+the user's privileges) and would need a toolchain at run time, which the wheel cannot assume.
+
+### 8.6 Recommendation (for review, not a safety claim)
+
+1. Walked Rust is the better confinement story than in-process `@python`: nothing runs
+   outside the VM, the three gates (caps, steps, call depth) held in every test, and every
+   host-reaching construct I tried is rejected at compile time rather than run. Unlike
+   host `@python` it needs no "host" opt-in.
+2. It is not a useful Rust today. The accepted subset has no structs, enums, `Vec`, `String`
+   or generics. Shipping it as "Rust support" would mislead; as "an experimental
+   Rust-syntax front end for scalar code" it is accurate. Rust being in the first PyPI release
+   buys little and adds 1.6 MB and a syn dependency to the audited surface.
+3. It does not remove the stage-1 hazards that are in the VM itself (no memory quota; abort
+   on string doubling). Those apply to any blob, so they gate the release regardless of
+   language.
+4. Suggested stance: keep `compile_walked` out of the first release (or behind an
+   explicitly experimental name), ship native Crush plus the stage-1 `polyglot_python="off"`
+   default, and revisit Rust when the subset grows and when a hostile-source fuzz of the
+   walker (parser recursion, lowering panics, memory) has been run.
+
+Open questions for the reviewer: (a) does `syn` parsing of a hostile source (deep nesting,
+huge literals) panic, overflow the stack or allocate without bound before any VM quota
+applies; (b) is `compile_walked` itself a trust boundary the caller must bound (compile time
+and memory are not covered by `max_steps`); (c) `str.byte_len` shows the walker can emit calls
+the VM does not define: is there a lowering-vs-catalog check anywhere; (d) the three crashers I
+could not express in Rust may become reachable as the subset grows.
