@@ -463,16 +463,30 @@ fn run_capsule<'py>(
             grants
         )));
     }
-    match rt.run(&program) {
-        Ok(res) => result_dict(py, &res),
+    // Streaming, so what the program printed before a `sys.exit` or a trap is
+    // not lost (the non-streaming `run` drops it).
+    let (mut out, mut err) = (String::new(), String::new());
+    let res = rt.run_streaming_split(
+        &program,
+        &mut |p: &str| out.push_str(p),
+        &mut |p: &str| err.push_str(p),
+    );
+    match res {
+        Ok(res) => {
+            let d = result_dict(py, &res)?;
+            d.set_item("output", out)?;
+            d.set_item("stderr", err)?;
+            Ok(d)
+        }
         Err(::crush_lang_sdk::RuntimeError::Vm(::crush_vm::VmError::Exit(code))) => {
             let d = PyDict::new_bound(py);
-            d.set_item("output", "")?;
+            d.set_item("output", out)?;
+            d.set_item("stderr", err)?;
             d.set_item("exit_code", code)?;
             d.set_item("halted", true)?;
             Ok(d)
         }
-        Err(e) => Err(PyRuntimeError::new_err(format!("CVM1 trap: {e:?}"))),
+        Err(e) => Err(PyRuntimeError::new_err(format!("CVM1 trap: {e:?} (output so far: {out:?})"))),
     }
 }
 

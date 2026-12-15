@@ -81,16 +81,18 @@ impl Watchdog {
                     // Re-check under the GIL: the block may have just ended.
                     if !*s2.0.lock().unwrap() {
                         *f2.lock().unwrap() = true;
-                        pyo3::ffi::PyThreadState_SetAsyncExc(
-                            tid,
-                            pyo3::ffi::PyExc_TimeoutError,
-                        );
+                        pyo3::ffi::PyThreadState_SetAsyncExc(tid, pyo3::ffi::PyExc_TimeoutError);
                     }
                     let _ = py;
                 });
             }
         });
-        Watchdog { state, fired, handle: Some(handle), tid }
+        Watchdog {
+            state,
+            fired,
+            handle: Some(handle),
+            tid,
+        }
     }
 
     /// Stop the watchdog; returns true when it had fired. Must be called with
@@ -118,7 +120,9 @@ impl Watchdog {
 
 fn format_exc(py: Python<'_>, err: &PyErr) -> String {
     let fallback = || err.to_string();
-    let Ok(tb) = py.import("traceback") else { return fallback() };
+    let Ok(tb) = py.import("traceback") else {
+        return fallback();
+    };
     let value = err.value(py);
     match tb.call_method1("format_exception", (value,)) {
         Ok(lines) => lines
@@ -155,7 +159,9 @@ impl HostPythonExecutor {
             Namespace::SharedCopy(d) => d.bind(py).copy().map_err(fail)?,
         };
         globals.set_item("__builtins__", &builtins).map_err(fail)?;
-        globals.set_item("__name__", "__crush_polyglot__").map_err(fail)?;
+        globals
+            .set_item("__name__", "__crush_polyglot__")
+            .map_err(fail)?;
 
         // Inputs. Direct binding when the first line is the known prologue.
         const PROLOGUE_HEAD: &str = "import json as __crush_json";
@@ -164,7 +170,9 @@ impl HostPythonExecutor {
         let mut env_restore: Vec<(String, Option<String>)> = Vec::new();
         let code: String = if direct {
             for (name, value) in req.vars {
-                let decoded = json.call_method1("loads", (value.as_str(),)).map_err(fail)?;
+                let decoded = json
+                    .call_method1("loads", (value.as_str(),))
+                    .map_err(fail)?;
                 globals.set_item(name, decoded).map_err(fail)?;
             }
             format!("{PROLOGUE_HEAD}\n{rest}")
@@ -255,7 +263,10 @@ impl HostPythonExecutor {
                     Ok(stdout)
                 } else {
                     let msg = if stderr.trim().is_empty() {
-                        format!("exit status {}", code.map(|c| c.to_string()).unwrap_or_default())
+                        format!(
+                            "exit status {}",
+                            code.map(|c| c.to_string()).unwrap_or_default()
+                        )
                     } else {
                         stderr
                     };

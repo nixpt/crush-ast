@@ -216,6 +216,24 @@ def test_block_can_do_anything_the_host_can():
     assert p.returncode == 42 and "survived" not in p.stdout, (p.returncode, p.stdout, p.stderr)
 
 
+def test_other_threads_prints_land_in_the_block_output():
+    """DEMONSTRATION: stdout capture swaps process-global sys.stdout, so any
+    other Python thread printing while a block runs is captured into the
+    block's visible output (and could print the result sentinel)."""
+    import threading
+
+    def chatter():
+        time.sleep(0.1)
+        print("UNRELATED-HOST-THREAD-LOG-LINE")
+
+    th = threading.Thread(target=chatter)
+    th.start()
+    src = "fn main() {\n    @python -> y {\n        import time\n        time.sleep(0.4)\n        y = 1\n    }\n    print(y)\n}"
+    out = run(src, polyglot_python="host")["output"]
+    th.join()
+    assert "UNRELATED-HOST-THREAD-LOG-LINE" in out, out
+
+
 def test_capsule_runs_under_declared_caps_only():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
