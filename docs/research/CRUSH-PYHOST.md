@@ -651,11 +651,13 @@ From `crush-cosm`, `crush-frontend`, `casm`, `crush-vm/cosm_rt.rs`:
 | syntax error | n/a | correct rejection |
 | *(not in the 46, but needed once structs exist)* operator overloading, `#[derive(PartialEq, PartialOrd, Debug, Clone, Copy)]` | **COSM slice** | `Clone`/`Copy` map to `CloneExplicit`/`Copy`; `PartialEq`/`Ord`/`Add`/`Debug` need kind hooks that the VM refuses today (K2) |
 
-Reading the table: 13 snippets of the 31 need COSM (struct, trait, dyn, enum, Option, Result,
-`?`, `Rc`, plus `&mut` on struct receivers); 12 are plain lowering/stdlib gaps; the host-reaching
-ones (7) stay loud on purpose. So most of the day-to-day Rust a script wants (Vec/String/
-HashMap/tuples/iterators/consts) is **not** COSM and can land first; the object-oriented core
-(structs, traits, enums, `Option`/`Result`) is the COSM slice.
+Reading the table, by snippet count: of the 31 compile-time rejects, 8 need COSM (struct, enum,
+`Option`, `Result`/`?`, trait, `dyn`/`Box`, `Rc`/`RefCell`, and `&mut` which is COSM-adjacent), 13
+are plain lowering/stdlib gaps (Vec, iterator adapters, `for x in v`, `String`, `HashMap`, generics
+first, tuples, `const`, block-with-`let`, `mod`, `macro_rules!`/`panic!`), 9 are host-reaching and
+stay loud on purpose, and 1 is the syntax error. So most of the day-to-day Rust a script wants
+(Vec/String/HashMap/tuples/iterators/consts) is **not** COSM and can land first; the
+object-oriented core (structs, traits, enums, `Option`/`Result`) is the COSM slice.
 
 ### 9.4 Estimate: the Rust COSM slice
 
