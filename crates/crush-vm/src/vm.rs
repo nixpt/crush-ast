@@ -953,7 +953,9 @@ pub fn deliver_child_error<F>(
     captures: &mut Vec<crate::block_capture::OutputCapture>,
     err: VmError,
     thrown: Option<Value>,
-) -> Result<usize, VmError> {
+) -> Result<usize, (VmError, Option<Value>)> {
+    // The error path carries the original thrown value too, so it survives
+    // any number of scope boundaries (the caller re-captures the pair).
     match err {
         VmError::Uncaught(text) => {
             // Keep the child's ORIGINAL thrown value when known; fall back to
@@ -963,7 +965,7 @@ pub fn deliver_child_error<F>(
             if let Some(block_failed) =
                 crate::block_capture::escaping_throw(captures, handler_depth, &value)
             {
-                return Err(block_failed);
+                return Err((block_failed, None));
             }
             if let Some(handler) = try_stack.pop() {
                 call_stack.truncate(handler.call_depth);
@@ -971,10 +973,11 @@ pub fn deliver_child_error<F>(
                 stack.push(value);
                 Ok(handler.handler_ip)
             } else {
-                Err(VmError::Uncaught(text))
+                Err((VmError::Uncaught(text), Some(value)))
             }
         }
-        err => raise_fault_to_handler(err, try_stack, call_stack, stack, captures),
+        err => raise_fault_to_handler(err, try_stack, call_stack, stack, captures)
+            .map_err(|e| (e, None)),
     }
 }
 

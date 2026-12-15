@@ -748,3 +748,159 @@ fn scope_without_spawn_is_refused_on_fastvm() {
     let err = crush_vm::run_fastvm(&casm).expect_err("FastVM must refuse a scope program");
     assert!(err.to_string().contains("scope_"), "{err}");
 }
+
+// ---- nested scope boundaries (review F1/F2): a scoped child whose OWN
+// nested scope fails is captured by the enclosing scope, with the original
+// thrown value intact, identically on both engines. A grandchild spawned
+// outside ANY scope still aborts the run (existing rule).
+
+#[test]
+fn nested_scope_fault_in_scoped_child_is_captured_by_outer_scope() {
+    let src = r#"
+fn g() {
+    yield
+    let z = 1 / 0
+    return z
+}
+fn c() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e)
+    }
+    print("end")
+}
+"#;
+    assert_eq!(run_both_output(src), "error(division by zero)\nend\n");
+}
+
+#[test]
+fn nested_scope_string_throw_in_scoped_child_is_captured_by_outer_scope() {
+    let src = r#"
+fn g() {
+    yield
+    throw "inner"
+}
+fn c() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e)
+    }
+    print("end")
+}
+"#;
+    assert_eq!(run_both_output(src), "inner\nend\n");
+}
+
+#[test]
+fn map_throw_survives_two_scope_boundaries() {
+    let src = r#"
+fn g() {
+    yield
+    throw {code: 7}
+}
+fn c() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e.code)
+    }
+}
+"#;
+    assert_eq!(run_both_output(src), "7\n");
+}
+
+#[test]
+fn map_throw_survives_three_scope_boundaries() {
+    let src = r#"
+fn g() {
+    yield
+    throw {code: 7, who: "g"}
+}
+fn b() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn c() {
+    yield
+    scope { spawn b() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e.code)
+        print(e.who)
+    }
+}
+"#;
+    assert_eq!(run_both_output(src), "7\ng\n");
+}
+
+#[test]
+fn nested_scope_failure_with_try_in_middle_is_caught_there() {
+    // The middle task catches the inner scope's failure itself, so the
+    // outer scope sees a normal result.
+    let src = r#"
+fn g() {
+    yield
+    throw {code: 9}
+}
+fn c() {
+    yield
+    try {
+        scope { spawn g() }
+    } catch e {
+        print(e.code)
+    }
+    return 5
+}
+fn main() {
+    let r = scope { spawn c() }
+    print(r[0])
+}
+"#;
+    assert_eq!(run_both_output(src), "9\n5\n");
+}
+
+#[test]
+fn grandchild_spawned_outside_any_scope_still_aborts_the_run() {
+    // `c` is scoped, but the task it spawns outside any scope is not: its
+    // unhandled throw aborts the run on both engines.
+    let src = r#"
+fn g() {
+    throw "loose"
+}
+fn c() {
+    spawn g()
+    yield
+    yield
+    return 1
+}
+fn main() {
+    scope { spawn c() }
+}
+"#;
+    let casm = crush_frontend::compile_crush_source(src).expect("compile");
+    let prog = crush_lang_sdk::compile::casm_to_vm(&casm).expect("casm_to_vm");
+    assert!(crush_vm::run(&prog, &Quotas::default()).is_err());
+    assert!(PortableVm::new(prog).run().is_err());
+}

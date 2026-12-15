@@ -531,7 +531,7 @@ fn deliver_child_error(
     thread: &mut GreenThread,
     err: VmError,
     thrown: Option<Value>,
-) -> Result<usize, VmError> {
+) -> Result<usize, (VmError, Option<Value>)> {
     crate::vm::deliver_child_error(
         &mut thread.try_stack,
         &mut thread.call_stack,
@@ -540,6 +540,32 @@ fn deliver_child_error(
         err,
         thrown,
     )
+}
+
+/// Capture an unhandled fault of `threads[current]` for its enclosing scope
+/// (#176), or return it when it must abort the run. Shared by the
+/// instruction-fault path and the scope-join delivery path, so a scoped
+/// child whose OWN nested scope fails is captured exactly like any other
+/// scoped child failure. Only a `throw` (`Uncaught`) or catchable fault in
+/// a task spawned while a scope frame was open is captured; uncatchable
+/// faults and faults in a task spawned outside any scope (including a
+/// grandchild spawned outside any scope) still abort the run.
+fn capture_child_fault(
+    threads: &mut [GreenThread],
+    current: usize,
+    err: VmError,
+    thrown: Option<Value>,
+) -> Result<(), VmError> {
+    if (matches!(err, VmError::Uncaught(_)) || err.is_catchable()) && threads[current].in_scope {
+        threads[current].error_value = thrown;
+        threads[current].error = Some(err);
+        threads[current].done = true;
+        threads[current].return_value = None;
+        wake_waiters(threads, current, Value::Null);
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// Run a program with the cooperative green-thread scheduler.
@@ -911,23 +937,13 @@ fn run_from(
                         // faults (quotas, `sys.exit`, capability
                         // refusals, …) still abort the run, as does any
                         // fault in a task that is not in a scope.
-                        if (matches!(err, VmError::Uncaught(_)) || err.is_catchable())
-                            && threads[current].in_scope
-                        {
-                            let thrown = if matches!(err, VmError::Uncaught(_)) {
-                                threads[current].last_thrown.take()
-                            } else {
-                                None
-                            };
-                            threads[current].error_value = thrown;
-                            threads[current].error = Some(err);
-                            threads[current].done = true;
-                            threads[current].return_value = None;
-                            wake_waiters(&mut threads, current, Value::Null);
-                            StepAction::Jump
+                        let thrown = if matches!(err, VmError::Uncaught(_)) {
+                            threads[current].last_thrown.take()
                         } else {
-                            return Err(err);
-                        }
+                            None
+                        };
+                        capture_child_fault(&mut threads, current, err, thrown)?;
+                        StepAction::Jump
                     }
                 }
             }
@@ -1070,9 +1086,17 @@ fn run_from(
                                 // task (the scope produces no value on
                                 // this path). With no handler the run
                                 // fails with the child's error.
-                                let handler_ip =
-                                    deliver_child_error(&mut threads[current], err, thrown)?;
-                                threads[current].ip = handler_ip;
+                                match deliver_child_error(&mut threads[current], err, thrown) {
+                                    Ok(handler_ip) => threads[current].ip = handler_ip,
+                                    // No handler here: route through the same
+                                    // capture path as an instruction fault, so
+                                    // an enclosing scope (this task being a
+                                    // scoped child) captures it, carrying the
+                                    // original thrown value.
+                                    Err((err, thrown)) => {
+                                        capture_child_fault(&mut threads, current, err, thrown)?
+                                    }
+                                }
                             }
                             None => {
                                 threads[current].stack.push(Value::new_array(results));

@@ -2889,15 +2889,23 @@ impl PortableVm {
                 // Propagate the child's failure in this task (the scope
                 // produces no value on this path). With no handler the run
                 // fails with the child's error.
-                let handler_ip = crate::vm::deliver_child_error(
+                match crate::vm::deliver_child_error(
                     &mut self.try_stack,
                     &mut self.call_stack,
                     &mut self.stack,
                     &mut self.captures,
                     err,
                     thrown,
-                )?;
-                self.jump_to(handler_ip);
+                ) {
+                    Ok(handler_ip) => self.jump_to(handler_ip),
+                    Err((err, thrown)) => {
+                        // Carry the original thrown value in the error
+                        // path: the caller's capture (an enclosing scope)
+                        // takes it from `last_thrown`, set right here.
+                        self.last_thrown = thrown;
+                        return Err(err);
+                    }
+                }
             }
             None => self.push(Value::new_array(results)),
         }
