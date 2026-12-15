@@ -292,15 +292,13 @@ fn main() {
     );
 }
 
-/// Pins the lexical v1 limit of `scope { ... }` (part of #176):
-/// only `spawn` calls written directly inside the `scope { ... }` block are
-/// joined. A `spawn` inside a helper function called by the scope is NOT
-/// recorded in the scope's result array.
-///
-/// NOTE: A future dynamic (runtime) scope-stack implementation MUST flip this
-/// test to assert `len(r) == 1` and `r[0] == 99`.
+/// The dynamic (runtime) scope stack (#176): a `spawn` inside a helper
+/// function called by the scope IS joined — the scope's result array holds
+/// the helper-spawned child's result. This flips the old lexical v1 limit
+/// (which asserted `len(r) == 0` here); membership is tracked at runtime, so
+/// the helper's spawn registers in the scope's frame.
 #[test]
-fn scope_lexical_limit_helper_spawn_not_joined_until_dynamic_scope() {
+fn scope_joins_helper_spawn_via_dynamic_scope() {
     let src = r#"
 fn slow() {
     yield
@@ -317,8 +315,592 @@ fn main() {
         launch()
     }
     print(len(r))
+    print(r[0])
 }
 "#;
     let out = run_both_output(src);
-    assert_eq!(out, "0\n");
+    assert_eq!(out, "1\n99\n");
+}
+
+#[test]
+fn scope_joins_lambda_spawn_via_dynamic_scope() {
+    let src = r#"
+fn worker(x) {
+    yield
+    return x * 10
+}
+
+fn main() {
+    let launch = |x| {
+        spawn worker(x)
+    }
+    let r = scope {
+        launch(7)
+    }
+    print(len(r))
+    print(r[0])
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "1\n70\n");
+}
+
+#[test]
+fn scope_joins_helper_chain_spawn() {
+    let src = r#"
+fn worker(x) {
+    yield
+    return x * 3
+}
+
+fn inner_launch(x) {
+    spawn worker(x)
+}
+
+fn outer_launch(x) {
+    inner_launch(x)
+}
+
+fn main() {
+    let r = scope {
+        outer_launch(5)
+    }
+    print(len(r))
+    print(r[0])
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "1\n15\n");
+}
+
+#[test]
+fn scope_joins_spawns_in_loop_inside_helper() {
+    let src = r#"
+fn worker(x) {
+    yield
+    return x * 2
+}
+
+fn launch_many() {
+    for i in 0..3 {
+        spawn worker(i)
+    }
+}
+
+fn main() {
+    let r = scope {
+        launch_many()
+    }
+    print(len(r))
+    for v in r {
+        print(v)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "3\n0\n2\n4\n");
+}
+
+#[test]
+fn scope_nested_dynamic_scopes_isolate() {
+    let src = r#"
+fn inner_work(x) {
+    yield
+    return x
+}
+
+fn helper() {
+    let inner = scope {
+        spawn inner_work(10)
+        spawn inner_work(20)
+    }
+    return inner
+}
+
+fn outer_work(x) {
+    yield
+    return x
+}
+
+fn main() {
+    let outer = scope {
+        spawn outer_work(1)
+        let inner = helper()
+        print(len(inner))
+        print(inner[0])
+        print(inner[1])
+        spawn outer_work(2)
+    }
+    print(len(outer))
+    print(outer[0])
+    print(outer[1])
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "2\n10\n20\n2\n1\n2\n");
+}
+
+#[test]
+fn scope_child_throw_propagates_to_surrounding_try() {
+    let src = r#"
+fn boom() {
+    yield
+    throw "child-boom"
+}
+
+fn main() {
+    try {
+        let r = scope {
+            spawn boom()
+        }
+        print("unreached")
+        print(len(r))
+    } catch e {
+        print("caught")
+        print(e)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "caught\nchild-boom\n");
+}
+
+#[test]
+fn scope_first_failure_in_spawn_order_wins() {
+    let src = r#"
+fn first() {
+    yield
+    throw "first"
+}
+
+fn second() {
+    yield
+    throw "second"
+}
+
+fn main() {
+    try {
+        scope {
+            spawn first()
+            spawn second()
+        }
+        print("unreached")
+    } catch e {
+        print(e)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "first\n");
+}
+
+#[test]
+fn scope_joins_other_children_before_propagating_failure() {
+    let src = r#"
+fn fast_fail() {
+    throw "first"
+}
+
+fn slow_ok() {
+    yield
+    yield
+    print("slow-done")
+    return 2
+}
+
+fn main() {
+    try {
+        scope {
+            spawn fast_fail()
+            spawn slow_ok()
+        }
+        print("unreached")
+    } catch e {
+        print(e)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "slow-done\nfirst\n");
+}
+
+#[test]
+fn scope_body_throw_wins_over_child_failure() {
+    let src = r#"
+fn child() {
+    yield
+    print("child-ran")
+    throw "child-boom"
+}
+
+fn main() {
+    try {
+        scope {
+            spawn child()
+            throw "body-boom"
+        }
+        print("unreached")
+    } catch e {
+        print(e)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    // Both a body throw and a child's throw reach the catch as the raw
+    // thrown value; here the body's throw wins over the child's.
+    assert_eq!(out, "child-ran\nbody-boom\n");
+}
+
+#[test]
+fn scope_child_vm_fault_propagates_to_surrounding_try() {
+    let src = r#"
+fn faulty() {
+    yield
+    let x = 1 / 0
+    return x
+}
+
+fn main() {
+    try {
+        scope {
+            spawn faulty()
+        }
+        print("unreached")
+    } catch e {
+        print(e)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "error(division by zero)\n");
+}
+
+#[test]
+fn scope_await_on_failed_child_yields_null_and_scope_still_throws() {
+    // A direct `await` on a failed child does NOT propagate the failure
+    // (plain `await` never propagates — it yields `Null`, as for any dead
+    // task). The scope join is the propagation point: it still throws the
+    // child's error at scope exit.
+    let src = r#"
+fn boom() {
+    yield
+    throw "child-boom"
+}
+
+fn main() {
+    try {
+        let r = scope {
+            let h = spawn boom()
+            let v = await h
+            print(v)
+        }
+        print("unreached")
+        print(len(r))
+    } catch e {
+        print("caught")
+        print(e)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "null\ncaught\nchild-boom\n");
+}
+
+#[test]
+fn scope_uncaught_child_throw_fails_the_run() {
+    let src = r#"
+fn boom() {
+    yield
+    throw "child-boom"
+}
+
+fn main() {
+    let r = scope {
+        spawn boom()
+    }
+    print(len(r))
+}
+"#;
+    let casm = crush_frontend::compile_crush_source(src).expect("compile");
+    let prog = crush_lang_sdk::compile::casm_to_vm(&casm).expect("casm_to_vm");
+    let sched_err = crush_vm::run(&prog, &Quotas::default()).expect_err("scheduler must fail");
+    let portable_err = PortableVm::new(prog)
+        .run()
+        .expect_err("portable VM must fail");
+    assert!(
+        sched_err.to_string().contains("child-boom"),
+        "scheduler error should name the child's throw, got: {sched_err}"
+    );
+    assert!(
+        portable_err.to_string().contains("child-boom"),
+        "portable VM error should name the child's throw, got: {portable_err}"
+    );
+}
+
+#[test]
+fn scope_child_throw_keeps_original_map_value() {
+    // A child's `throw {code: 7}` reaches the catch after scope end as the
+    // same map, not `Value::Error(text)`.
+    let src = r#"
+fn boom() {
+    yield
+    throw {code: 7, msg: "bad"}
+}
+
+fn main() {
+    try {
+        scope {
+            spawn boom()
+        }
+        print("unreached")
+    } catch e {
+        print(e.code == 7)
+        print(e.code)
+        print(e.msg)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "true\n7\nbad\n");
+}
+
+#[test]
+fn scope_child_throw_keeps_string_value() {
+    let src = r#"
+fn boom() {
+    yield
+    throw "plain"
+}
+
+fn main() {
+    try {
+        scope {
+            spawn boom()
+        }
+    } catch e {
+        print(e)
+        print(e == "plain")
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "plain\ntrue\n");
+}
+
+#[test]
+fn scope_first_thrown_value_in_spawn_order_wins_even_if_later_throws_first() {
+    // `second` (spawned later) throws without yielding; `first` throws after
+    // a yield. Spawn order, not completion order, decides: first's map wins.
+    let src = r#"
+fn first() {
+    yield
+    yield
+    throw {who: "first"}
+}
+
+fn second() {
+    throw {who: "second"}
+}
+
+fn main() {
+    try {
+        scope {
+            spawn first()
+            spawn second()
+        }
+    } catch e {
+        print(e.who)
+    }
+}
+"#;
+    let out = run_both_output(src);
+    assert_eq!(out, "first\n");
+}
+
+#[test]
+fn scope_uncaught_child_map_throw_fails_both_engines() {
+    // With no handler the run fails with the (text form of the) child's
+    // throw; the original value only survives where a `catch` can bind it.
+    let src = r#"
+fn boom() {
+    yield
+    throw {code: 7}
+}
+
+fn main() {
+    scope {
+        spawn boom()
+    }
+}
+"#;
+    let casm = crush_frontend::compile_crush_source(src).expect("compile");
+    let prog = crush_lang_sdk::compile::casm_to_vm(&casm).expect("casm_to_vm");
+    assert!(crush_vm::run(&prog, &Quotas::default()).is_err());
+    assert!(PortableVm::new(prog).run().is_err());
+}
+
+#[test]
+fn scope_without_spawn_is_refused_on_fastvm() {
+    // No lexical `spawn`, but the scope ops still need the scheduler's
+    // runtime scope stack: refused by name, not run as a silent no-op.
+    let casm = crush_frontend::compile_crush_source("fn main() {\n  let r = scope { }\n}\n")
+        .expect("compile");
+    let err = crush_vm::run_fastvm(&casm).expect_err("FastVM must refuse a scope program");
+    assert!(err.to_string().contains("scope_"), "{err}");
+}
+
+// ---- nested scope boundaries (review F1/F2): a scoped child whose OWN
+// nested scope fails is captured by the enclosing scope, with the original
+// thrown value intact, identically on both engines. A grandchild spawned
+// outside ANY scope still aborts the run (existing rule).
+
+#[test]
+fn nested_scope_fault_in_scoped_child_is_captured_by_outer_scope() {
+    let src = r#"
+fn g() {
+    yield
+    let z = 1 / 0
+    return z
+}
+fn c() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e)
+    }
+    print("end")
+}
+"#;
+    assert_eq!(run_both_output(src), "error(division by zero)\nend\n");
+}
+
+#[test]
+fn nested_scope_string_throw_in_scoped_child_is_captured_by_outer_scope() {
+    let src = r#"
+fn g() {
+    yield
+    throw "inner"
+}
+fn c() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e)
+    }
+    print("end")
+}
+"#;
+    assert_eq!(run_both_output(src), "inner\nend\n");
+}
+
+#[test]
+fn map_throw_survives_two_scope_boundaries() {
+    let src = r#"
+fn g() {
+    yield
+    throw {code: 7}
+}
+fn c() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e.code)
+    }
+}
+"#;
+    assert_eq!(run_both_output(src), "7\n");
+}
+
+#[test]
+fn map_throw_survives_three_scope_boundaries() {
+    let src = r#"
+fn g() {
+    yield
+    throw {code: 7, who: "g"}
+}
+fn b() {
+    yield
+    scope { spawn g() }
+    return 1
+}
+fn c() {
+    yield
+    scope { spawn b() }
+    return 1
+}
+fn main() {
+    try {
+        scope { spawn c() }
+    } catch e {
+        print(e.code)
+        print(e.who)
+    }
+}
+"#;
+    assert_eq!(run_both_output(src), "7\ng\n");
+}
+
+#[test]
+fn nested_scope_failure_with_try_in_middle_is_caught_there() {
+    // The middle task catches the inner scope's failure itself, so the
+    // outer scope sees a normal result.
+    let src = r#"
+fn g() {
+    yield
+    throw {code: 9}
+}
+fn c() {
+    yield
+    try {
+        scope { spawn g() }
+    } catch e {
+        print(e.code)
+    }
+    return 5
+}
+fn main() {
+    let r = scope { spawn c() }
+    print(r[0])
+}
+"#;
+    assert_eq!(run_both_output(src), "9\n5\n");
+}
+
+#[test]
+fn grandchild_spawned_outside_any_scope_still_aborts_the_run() {
+    // `c` is scoped, but the task it spawns outside any scope is not: its
+    // unhandled throw aborts the run on both engines.
+    let src = r#"
+fn g() {
+    throw "loose"
+}
+fn c() {
+    spawn g()
+    yield
+    yield
+    return 1
+}
+fn main() {
+    scope { spawn c() }
+}
+"#;
+    let casm = crush_frontend::compile_crush_source(src).expect("compile");
+    let prog = crush_lang_sdk::compile::casm_to_vm(&casm).expect("casm_to_vm");
+    assert!(crush_vm::run(&prog, &Quotas::default()).is_err());
+    assert!(PortableVm::new(prog).run().is_err());
 }
