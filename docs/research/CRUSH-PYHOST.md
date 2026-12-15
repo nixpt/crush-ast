@@ -471,7 +471,7 @@ time with a clear message.
 | generics (`fn id<T>(x: T)`) | reject: `by-value transfer of x needs move/copy analysis` |
 | tuples, `const`, `mod`, block expressions with `let`, `&mut` params | reject |
 | `macro_rules!`, `panic!`, `unsafe`, `extern "C"` | reject |
-| `&str` methods (`"Hello".len()`) | compiles; RUN fails: `CVM1 trap: UnknownCap("str.byte_len")` |
+| `&str` methods (`"Hello".len()`) | compiles; `run_blob` fails: `CVM1 trap: UnknownCap("str.byte_len")`; runs (prints 5) under `run_capsule`, which registers the SDK stdlib (corrected in section 9.1) |
 
 Error shape for rejects: `compile error: rust$@CAST: <what> at LINE:COL: <reason>`; e.g.
 `unsupported Rust top-level item `struct P {...}` at 1:1; Rust imports and crate items ...`,
@@ -480,7 +480,7 @@ walker; Rust modules/crates must be exposed through an explicit Crush capability
 The subset is "scalars, functions, control flow, closures, arrays": a teaching/transpile
 subset, not Rust. Programs using structs, enums, `Vec`, `String` or generics (that is, most
 real Rust) do not compile. The one failure that is not a clean compile-time reject is the
-`str.byte_len` run-time trap: the walker emits a call the VM does not know.
+`str.byte_len` run-time trap under bare `run_blob` (see section 9.1: the cap exists in the SDK stdlib but not in the bare VM).
 
 ### 8.3 Confinement
 
@@ -568,6 +568,126 @@ the user's privileges) and would need a toolchain at run time, which the wheel c
 Open questions for the reviewer: (a) does `syn` parsing of a hostile source (deep nesting,
 huge literals) panic, overflow the stack or allocate without bound before any VM quota
 applies; (b) is `compile_walked` itself a trust boundary the caller must bound (compile time
-and memory are not covered by `max_steps`); (c) `str.byte_len` shows the walker can emit calls
-the VM does not define: is there a lowering-vs-catalog check anywhere; (d) the three crashers I
+and memory are not covered by `max_steps`); (c) `str.byte_len` shows the walker can emit a cap that the engine in use
+does not register (section 9.1): is there a lowering-vs-engine-catalog check anywhere; (d) the three crashers I
 could not express in Rust may become reachable as the subset grows.
+
+## 9. Stage 3: what a Rust COSM slice would take
+
+Question from the stage-2 review: for each Rust feature the walker rejects, is it a gap in
+plain CAST/stdlib lowering, or does it need a Rust slice of COSM (the Crush Object Semantic
+Model: `KindDecl`/`InterfaceDecl`, `docs/design/object-model.md`)? Sources: the object-model
+doc, `CRUSH-277` (the JS slice), the `crush-cosm` schema, and [tested] probes of the stage-2
+wheel. Sizes are my judgement, in the style of CRUSH-277 (S/M/L), not measurements.
+
+### 9.1 Corrections to section 8 found while grounding this
+
+- **`str.byte_len`**: the walker lowers `s.len()` to `str.byte_len` on purpose (Rust `len` is
+  bytes; Crush `len` counts characters). The cap exists (`StrByteLenCap` in the SDK stdlib) but
+  the bare VM behind `run_blob` does not register it; `run_capsule` does and prints 5 [tested].
+  Section 8 said the walker emits a call "the VM does not define"; the accurate reading is "the
+  engine in use did not register it". Filed as CRUSH-685 (also asks whether walker output
+  should be checked against the engine's caps).
+- **Vec and String are partly there.** `vec![1,2,3]`, `.len()`, `v[i]`, `.push`, `for x in v.iter()`,
+  `.to_string()`, `format!("{}-{}", 1, 2)` and `{ 1 + 2 }` blocks all compile and run [tested,
+  `run_capsule`]. What failed in section 8 is narrower than the row labels: `Vec::new`/`String::new`/
+  `String::from` (path calls unresolved), iterator adapters (`.map`, `.sum`, `.collect`), `for x in v`
+  and `for x in &v` (the walker's move/borrow analysis in `values/mod.rs` refuses a by-value or
+  reference use), and tuples/`const`/range patterns/`if let`.
+- The walker already has an ownership pass (`values/mod.rs`, 696 lines: Kinds `Vec/Array/View/
+  Iter/Str/Copy`, `transfer_needs_proof`). A Rust COSM slice must reuse it rather than add a second
+  move checker.
+
+### 9.2 What COSM already provides (do not rebuild)
+
+From `crush-cosm`, `crush-frontend`, `casm`, `crush-vm/cosm_rt.rs`:
+
+- Schema for the Rust strategies: `Semantics::Value(Copy|Move|CloneExplicit)`, `Receiver::
+  ExplicitValue/ExplicitRef/ExplicitRefMut`, `Storage::Sealed{fields}`, `Construct::Literal`,
+  `Resolution::None/Single`, `InterfaceDecl` + `Conformance` (nominal), hooks (`op`, `eq`, `cmp`,
+  `str`, `clone`, ...), `Member::Static`.
+- Transport: `crush_cast::Program::cosm` exists (CRUSH-277 S1), and `compile_cast_with_cosm` merges
+  and validates a walker-supplied module.
+- VM: `CONSTRUCT`, `GET/SET/CALL_MEMBER`, `IS_KIND`, sealed-field enforcement (all engines),
+  `copy` emission after assign/pass/return when the program declares a `value(copy|move)` Kind
+  (`compiler.rs` `copies_values`), dotted calls routed to `call_member`.
+- Crush's own `struct`/`impl`/`trait` already lower to COSM (`cosm_lower`, `cosm_kind.rs`), but with a
+  fixed receiver (`ExplicitRef` for any `self`) and `home_lang: "crush"`; the Rust slice needs its
+  own producer to express `&mut self`, move, Clone and `home_lang: "rust"`.
+- Refused today on the scheduler/portable VMs at `CosmSupport::Kinds`
+  (`casm::kind_unsupported_strategies_on`): kind hooks `eq`, `hash`, `cmp`, `op:*`, `call`, `iter`
+  (so operator overloading and derived `PartialEq`/`PartialOrd` cannot run yet; this is K2, op
+  dispatch). FastVM/JIT/AOT refuse COSM wholesale. No sum type exists in the schema: an `enum`
+  would be one Kind per variant plus a nominal family, as the design doc says
+  ("a sum Kind with one Kind per variant"), which is a schema decision (see CRUSH-458, additive schema).
+
+### 9.3 Classification of the 31 rejected corpus snippets (+1 run-time failure)
+
+| Rejected feature (corpus row) | Class | Why |
+|---|---|---|
+| `struct` + inherent `impl` (struct+impl) | **COSM slice** | sealed `KindDecl`, `Value(Move)`, methods with `ExplicitRef`/`ExplicitRefMut` receivers, `Member::Static` for `Point::new` |
+| `&mut` parameter / `*x += 1` (`&mut ref param`) | **COSM-adjacent** | for scalars it is a reference-cell question (value model), for struct receivers it is `ExplicitRefMut`; scalar `&mut` needs its own decision, not Kinds |
+| `trait` + `impl Trait for T` | **COSM slice** | `InterfaceDecl` nominal + `Conformance` |
+| `impl Trait` / `Box<dyn T>` / `&dyn T` | **COSM slice** | dynamic call through the conformance table; `Box` is erased |
+| generics `fn id<T>(x: T)` | **plain gap, then COSM** | unbounded `T` is erased and fails only on the move/copy proof (value analysis); `T: Trait` bounds need the trait slice |
+| `enum` + `match` on variants | **COSM slice** (largest) | variant Kinds + family; `match` becomes Kind tests (`IS_KIND`/struct patterns) and payload slots |
+| `Option`/`Some`/`None` patterns | **COSM slice** | std enums defined in a prelude; same machinery as `enum` |
+| `Result`, `?` | **COSM slice** | std enum plus the `?` early-return desugar |
+| `if let` / `while let` (probe) | **COSM slice** | refutable pattern on a variant Kind |
+| `Rc`/`RefCell` | **COSM slice, last** | needs interior mutability and shared ownership on top of Move; defer, keep loud |
+| `Vec::new`, `Vec::with_capacity` | **plain gap** | path-call resolution to the existing array builtins; `vec!`, `push`, `len`, indexing already work |
+| `.iter().map/sum/collect/filter` | **plain gap** | iterator-adapter methods lowered to stdlib/loops; closures already work |
+| `for x in v`, `for x in &v` | **plain gap in the ownership pass** | by-value/ref iteration needs the `values/mod.rs` borrow rules extended (Vec of Copy first) |
+| `String::new`/`String::from`/`push_str`/`as_str`/`chars` | **plain gap** | Crush strings are immutable values; `String` as a mutable-looking owner needs lowering to rebinding (`s = s + x`) in the ownership pass, not a Kind |
+| `HashMap`, `use std::collections::HashMap` | **plain gap, partial** | Crush maps with string keys (`has_key`/`map_get`); non-string keys stay loud (same limit as CRUSH-615); the `use` must be accepted and resolved |
+| tuples, tuple return, `let (a, b)` | **plain gap** | lower to arrays/records with a tuple marker; needed before `Result`-style returns |
+| `const`, `static` | **plain gap** | top-level constant lowering |
+| `mod` / `m::f()` | **plain gap** | name flattening with a path-resolution table |
+| block expression with `let` (`let x = { let y = 1; y }`), shadowing | **plain gap** | block-value lowering (simple `{ 1 + 2 }` already works) |
+| range patterns / guards (`1..=3`, `x if ..`) | **plain gap** | match lowering |
+| `&str` methods (`len` etc.) | **plain gap (engine registry)** | CRUSH-685 |
+| `panic!`, `macro_rules!`, `include_str!`, `env!` | **plain gap / loud by design** | `panic!` maps to a VM error trap; the others should stay rejected |
+| `unsafe`, `extern "C"`, `std::fs/env/process/thread/io::stdin` | **loud by design** | these are the confinement boundary; do not implement without a capability design |
+| syntax error | n/a | correct rejection |
+| *(not in the 46, but needed once structs exist)* operator overloading, `#[derive(PartialEq, PartialOrd, Debug, Clone, Copy)]` | **COSM slice** | `Clone`/`Copy` map to `CloneExplicit`/`Copy`; `PartialEq`/`Ord`/`Add`/`Debug` need kind hooks that the VM refuses today (K2) |
+
+Reading the table: 13 snippets of the 31 need COSM (struct, trait, dyn, enum, Option, Result,
+`?`, `Rc`, plus `&mut` on struct receivers); 12 are plain lowering/stdlib gaps; the host-reaching
+ones (7) stay loud on purpose. So most of the day-to-day Rust a script wants (Vec/String/
+HashMap/tuples/iterators/consts) is **not** COSM and can land first; the object-oriented core
+(structs, traits, enums, `Option`/`Result`) is the COSM slice.
+
+### 9.4 Estimate: the Rust COSM slice
+
+Parallel track, no COSM (A-series): **A1** tuples, `const`/`static`, block-with-`let`, range/guard
+patterns, `mod`/`use` flattening (M); **A2** `Vec::new`, `String::from`, `push_str`, iterator
+adapters, `for x in &v` through an extended ownership pass (L, the ownership pass is the risk);
+**A3** `HashMap`/`HashSet` string-key subset (M); **CRUSH-685** (S). These can start now and do not
+block R-series, except A1 tuples (R5 needs them) and A2's ownership-pass extension (R2 reuses it).
+
+COSM slice, in order (R-series, modelled on CRUSH-277 S1-S5):
+
+| # | Ticket | Content | Size | Depends on |
+|---|---|---|---|---|
+| R1 | Rust KindDecl transport and gate | walker emits `Program::cosm`; `home_lang: "rust"`, sealed, `Value(Move/Copy)`, `Single/None`, `Construct::Literal`; merge with `cosm_lower`; shape tests, serde round trip of cosm-less programs unchanged | S-M | CRUSH-277 S1 (done) |
+| R2 | structs + inherent impls | `struct` -> KindDecl; `impl` methods (`&self`, `&mut self`, `self`) -> members with `ExplicitRef/RefMut/Value`; `Point::new`/`Self` -> `Member::Static`; struct literal, field get/set (`GET_SLOT` or sealed field ops); `copy` on assign/pass for `Move` kinds; loud use-after-move wired to the ownership pass; method calls through `call_member` | L | R1, A2 ownership extension |
+| R3 | Clone and Copy | `#[derive(Clone)]`/`.clone()` -> `CloneExplicit` + clone hook (deep copy); `#[derive(Clone, Copy)]` -> `Value(Copy)`; test `let b = a.clone(); b.x = 9` leaves `a` intact | S-M | R2 |
+| R4 | traits | `trait` -> `InterfaceDecl` nominal; `impl T for X` -> `Conformance`; default methods; `&dyn T`/`Box<dyn T>` dispatch through the conformance table; `T: Trait` bound erased with a conformance check; method-name clash rule from object-model 9.2 | L | R2, zorro-44 dispatch rule |
+| R5 | enums, `match`, `Option`/`Result`, `?` | decide the sum-type schema (variant Kinds + family; additive per CRUSH-458); variant construction, `match` on variants, `if let`/`while let`, std `Option`/`Result` prelude, `?` desugar; needs A1 tuples | L (largest) | R2, A1, a schema decision |
+| R6 | operators, equality, Debug | `impl Add/Mul`, derived `PartialEq/PartialOrd/Debug/Display` -> hooks `op`/`eq`/`cmp`/`str`; **blocked** while `kind_unsupported_strategies_on` refuses those hooks (K2 op dispatch) | M-L | R2, K2 |
+| R7 | corpus and parity | extend `rustc_corpus` with struct/trait/enum cases run against rustc output; pin the loud-reject list (unsafe/extern/macro_rules/`Rc`) | M | R2-R5 |
+
+Rough total: about 7 tickets, comparable to or somewhat larger than CRUSH-277 (L total over 5
+slices of S-M). I would size R-series at roughly 1.5-2x the JS slice because Rust adds value
+semantics, three receiver kinds and sum types, none of which the JS slice exercised; R5 and R6
+carry most of the uncertainty (the enum schema decision, and K2 hooks). Order: A-series in
+parallel from now; R1, R2, R3 first (structs usable, the object-oriented 80%); R4 traits and R5
+enums next (they are independent after R2 and can be parallel); R6 when K2 lands; R7 alongside.
+FastVM/JIT/AOT stay out: they refuse COSM wholesale, so walked Rust with structs would run
+on the scheduler and portable VM only, which is the wheel's engine.
+
+Security note for the slice: nothing in R1-R7 adds a host-reaching construct. `Rc/RefCell`,
+`unsafe`, `extern`, `std::*` stay loud. The new risk is resource shape, not capability: struct
+graphs and enum payloads add cycles and deep nesting to the VM's value space, the same
+`Rc`-cycle leak and deep-drop crashers as section 3.5 (no memory quota), so R2/R5 should add
+cyclic-print and deep-drop tests before the walker is allowed to build such values.
