@@ -1,6 +1,9 @@
 /target/
-# crush-web is its own workspace (excluded from the root one), so it has its own target dir.
+# crush-web, crush-vm-py and noonoo-crush-py are excluded from the workspace;
+# each has its own target dir that must not be tracked.
 /crates/crush-web/target/
+/crates/crush-vm-py/target/
+/crates/noonoo-crush-py/target/
 __pycache__/
 
 # dejavue: local-only artifacts

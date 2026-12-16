@@ -1,0 +1,48 @@
+# Deliberately excluded from the crush-ast workspace — same treatment as
+# `crush-vm-py` and `crush-web`:
+#   * This is a cdylib leaf. A crate-type that includes a non-rlib output loses
+#     cargo's `-C extra-filename=-<hash>` suffix. If it were a workspace member
+#     the host-graph / target-graph split could race on a shared rlib path
+#     (the same failure CRUSH-16 diagnosed for crush-vm). Excluding it keeps
+#     the workspace clean and means `cargo test --workspace` never pulls in
+#     pyo3 (which requires a libpython the runner may not have).
+#   * An empty [workspace] table is needed to stop Cargo's ancestor search
+#     from walking past this excluded package looking for the next root.
+[workspace]
+
+[package]
+name = "noonoo-crush-py"
+# Literal values — an excluded package cannot inherit from the root workspace.
+# Keep these in step with [workspace.package] in the root Cargo.toml by hand.
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95.0"
+description = "Python extension module (PyO3) running a CVM1 Crush program against a live noonoo DOM — builds the `noonoo_crush` wheel (CRUSH-618)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nixpt/crush-ast"
+homepage = "https://github.com/nixpt/crush-ast"
+readme = "README.md"
+keywords = ["crush", "noonoo", "dom", "python", "pyo3"]
+categories = ["compilers", "web-programming"]
+
+# cdylib ONLY — same reasoning as crush-vm-py; see the workspace comment above.
+[lib]
+name = "noonoo_crush"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+# pyo3: stable ABI so one wheel serves Python 3.11+.
+# Mirror the version crush-vm-py uses so the two wheels can be installed
+# side-by-side without pyo3 version conflicts.
+pyo3     = { version = "0.23", features = ["abi3", "abi3-py311"] }
+# crush-vm: the same crate crush-vm-py uses; HostCap/HostCaps/Value/run_with_caps
+# all come from here.
+crush-vm = "0.13"
+# noonoo: use the crates.io versions that match the noonoo workspace (0.21).
+noonoo-dom   = "0.21"
+noonoo-html  = "0.21"
+noonoo-query = "0.21"

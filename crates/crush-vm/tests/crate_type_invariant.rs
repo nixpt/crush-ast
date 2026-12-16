@@ -51,6 +51,7 @@ const ALLOWED_NON_RLIB_LEAVES: &[&str] = &[
     "crush-vm-capi",        // C ABI  -> libcrush_vm_capi.so
     "crush-python",         // PyO3   -> crush-cast bindings
     "crush-vm-py",          // PyO3   -> the `crush_vm` wheel
+    "noonoo-crush-py",      // PyO3   -> the `noonoo_crush` wheel (CRUSH-618)
     "crush-plugin-example", // FFI plugin sample loaded via libloading
     "crush-web",            // wasm32 target; excluded from the workspace anyway
 ];
