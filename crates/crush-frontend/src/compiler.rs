@@ -41,6 +41,10 @@ const RECEIVER_CAPABILITIES: &[&str] = &[
     // CRUSH-391's method form `xs.pop()` (cap_call "pop", lowered to the
     // element-only POP op).
     "pop",
+    // CRUSH-347's method forms `m.has_key(k)` / `m.map_get(k, d)` — same
+    // cap_call lowering as the call forms, receiver as the first argument.
+    "has_key",
+    "map_get",
 ];
 
 pub type CompileError = anyhow::Error;
@@ -107,12 +111,26 @@ pub struct Compiler {
     /// method resolves on the receiver's Kind, never as the global
     /// capability `m`.
     receiver_methods: std::collections::BTreeSet<String>,
+    /// Depth of active structured-concurrency scopes (`scope { ... }`, part
+    /// of issue #176) lexically enclosing the code being compiled. This is
+    /// only a *compile-time* count, used to emit the right number of
+    /// `exit_try` + `scope_drain` pairs when `return`/`break`/`continue`
+    /// unwinds out of scopes. Membership itself is dynamic: the runtime
+    /// keeps a per-task scope stack (`SCOPE_BEGIN`/`SCOPE_END`/`SCOPE_DRAIN`),
+    /// so a `spawn` executed while a frame is innermost registers the child
+    /// in it — including spawns in a helper function or lambda called from
+    /// inside the scope. Reset to 0 while compiling a lambda body: the
+    /// lambda is a separate function, and its `return` must not drain the
+    /// enclosing function's scopes (those belong to the caller, which is
+    /// still inside the scope when the lambda returns).
+    task_scope_depth: usize,
 }
 
 struct LoopInfo {
     continue_target: usize,
     continue_indices: Vec<usize>,
     break_indices: Vec<usize>,
+    scope_depth: usize,
 }
 
 impl Default for Compiler {
@@ -143,6 +161,7 @@ impl Compiler {
             scopes: Vec::new(),
             cosm: None,
             receiver_methods: Default::default(),
+            task_scope_depth: 0,
         }
     }
 
@@ -935,6 +954,7 @@ impl Compiler {
                 continue_target: 0,
                 continue_indices: Vec::new(),
                 break_indices: Vec::new(),
+                scope_depth: self.task_scope_depth,
             });
 
             let loop_start = instrs.len();
@@ -1039,13 +1059,41 @@ impl Compiler {
                 }
             }
             Statement::Return { value, meta } => {
-                if let Some(val) = value {
-                    self.compile_expr(val, instrs)?;
-                    self.emit_value_copy(instrs, meta);
+                if self.task_scope_depth == 0 {
+                    if let Some(val) = value {
+                        self.compile_expr(val, instrs)?;
+                        self.emit_value_copy(instrs, meta);
+                    } else {
+                        instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
+                    }
+                    instrs.push(self.create_instr("ret", serde_json::json!({}), meta));
                 } else {
-                    instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
+                    let ret_var = format!("__scope_ret_{}", self.temp_counter);
+                    self.temp_counter += 1;
+                    if let Some(val) = value {
+                        self.compile_expr(val, instrs)?;
+                        self.emit_value_copy(instrs, meta);
+                    } else {
+                        instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
+                    }
+                    instrs.push(self.create_instr(
+                        "store",
+                        serde_json::json!({"name": &ret_var}),
+                        meta,
+                    ));
+                    // Unwind every enclosing scope: pop its try guard and
+                    // drain (join) its children before returning.
+                    for _ in 0..self.task_scope_depth {
+                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                        instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
+                    }
+                    instrs.push(self.create_instr(
+                        "load",
+                        serde_json::json!({"name": &ret_var}),
+                        meta,
+                    ));
+                    instrs.push(self.create_instr("ret", serde_json::json!({}), meta));
                 }
-                instrs.push(self.create_instr("ret", serde_json::json!({}), meta));
             }
             Statement::If {
                 condition,
@@ -1097,6 +1145,7 @@ impl Compiler {
                     continue_target: loop_start,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
+                    scope_depth: self.task_scope_depth,
                 });
 
                 self.compile_expr(condition, instrs)?;
@@ -1172,6 +1221,7 @@ impl Compiler {
                     continue_target: 0,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
+                    scope_depth: self.task_scope_depth,
                 });
 
                 // Load array and get length (push array, call len)
@@ -1396,7 +1446,14 @@ impl Compiler {
                 }
             }
             Statement::Break { meta } => {
-                if !self.loop_stack.is_empty() {
+                if let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) {
+                    // Unwind scopes opened inside the loop (deeper than the
+                    // loop's own depth): pop each try guard and drain (join)
+                    // its children before jumping out.
+                    for _ in scope_depth..self.task_scope_depth {
+                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                        instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
+                    }
                     let idx = instrs.len();
                     let instr = self.create_instr("jmp", serde_json::json!({"target": 0}), meta);
                     instrs.push(instr);
@@ -1407,8 +1464,15 @@ impl Compiler {
                 }
             }
             Statement::Continue { meta } => {
-                if self.loop_stack.is_empty() {
+                let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) else {
                     bail!("continue outside of loop");
+                };
+                // Unwind scopes opened inside the loop (deeper than the
+                // loop's own depth): pop each try guard and drain (join) its
+                // children before jumping to the loop head.
+                for _ in scope_depth..self.task_scope_depth {
+                    instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                    instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
                 }
                 let idx = instrs.len();
                 instrs.push(self.create_instr("jmp", serde_json::json!({"target": 0}), meta));
@@ -2140,6 +2204,14 @@ impl Compiler {
                         serde_json::json!({"name": "arr_get", "argc": 2}),
                         meta,
                     ));
+                } else if function == "has_key" || function == "map_get" {
+                    // CRUSH-347: has_key(m, k) / map_get(m, k, default),
+                    // lowered to cap_call. Out of line + #[inline(never)]:
+                    // this chain is recursive and its debug-build frame is
+                    // close to the deep-nesting test's 16 MiB limit — growing
+                    // it overflowed deep-nesting-compile on CI. Keep new
+                    // builtin arms out of the chain body the same way.
+                    self.compile_map_probe(function, args, instrs, meta)?;
                 } else if function == "array.push" {
                     if args.len() != 2 {
                         bail!("array.push() expects exactly 2 arguments");
@@ -2913,6 +2985,11 @@ impl Compiler {
                     serde_json::json!({"argc": args.len()}),
                     meta,
                 ));
+                // Issue #176: no lexical registration here — the runtime
+                // registers the spawned child in the innermost scope frame
+                // (`SPAWN` in the scheduler/PortableVm), so spawns in helper
+                // functions or lambdas called from inside a scope join it.
+                // The handle stays on top of the stack for the caller.
             }
             Expression::ArrayLiteral { elements, meta } => {
                 // Same bug shape (and same fix) as `Expression::ObjectLiteral`
@@ -3013,6 +3090,57 @@ impl Compiler {
                 // In future: this will poll futures
                 self.compile_expr(expression, instrs)?;
                 instrs.push(self.create_instr("await", serde_json::json!({}), meta));
+            }
+            Expression::Scope { body, meta } => {
+                // Issue #176: structured concurrency scope, lowered to the
+                // runtime scope ops. Membership is dynamic: a `spawn`
+                // executed while the frame is innermost registers the child
+                // in it, so tasks spawned by a helper function or lambda
+                // called from inside the scope are joined by that scope.
+                // Scope exit blocks until every child finishes; `scope_end`
+                // evaluates to the children's results in spawn order and
+                // throws the first undelivered child failure after joining
+                // all children. No cancellation in v1.
+                // 1. `scope_begin` pushes a runtime frame.
+                // 2. Guard the body with enter_try so any fault still joins
+                //    all already-spawned children (via `scope_drain`)
+                //    before propagating the error.
+                // 3. On normal exit, `scope_end` joins and leaves the
+                //    results array on top of the stack.
+                let scope_id = self.temp_counter;
+                self.temp_counter += 1;
+                let err_var = format!("__scope_err_{scope_id}");
+
+                instrs.push(self.create_instr("scope_begin", serde_json::json!({}), meta));
+
+                let enter_try_idx = instrs.len();
+                instrs.push(self.create_instr("enter_try", serde_json::json!({"target": 0}), meta));
+
+                self.task_scope_depth += 1;
+                let body_res: Result<()> =
+                    body.iter().try_for_each(|s| self.compile_stmt(s, instrs));
+                self.task_scope_depth -= 1;
+                body_res?;
+
+                instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+                instrs.push(self.create_instr("scope_end", serde_json::json!({}), meta));
+
+                let jmp_end_idx = instrs.len();
+                instrs.push(self.create_instr("jmp", serde_json::json!({"target": 0}), meta));
+
+                let handler_start = instrs.len();
+                instrs[enter_try_idx].args = serde_json::json!({"target": handler_start});
+                instrs.push(self.create_instr(
+                    "store",
+                    serde_json::json!({"name": &err_var}),
+                    meta,
+                ));
+                instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
+                instrs.push(self.create_instr("load", serde_json::json!({"name": &err_var}), meta));
+                instrs.push(self.create_instr("throw", serde_json::json!({}), meta));
+
+                let end_label = instrs.len();
+                instrs[jmp_end_idx].args = serde_json::json!({"target": end_label});
             }
             Expression::Index {
                 target,
@@ -3155,9 +3283,11 @@ impl Compiler {
                         .cloned()
                         .collect(),
                 );
+                let outer_scope_depth = std::mem::take(&mut self.task_scope_depth);
                 let body_result: Result<()> = body
                     .iter()
                     .try_for_each(|inner_stmt| self.compile_stmt(inner_stmt, &mut func_instrs));
+                self.task_scope_depth = outer_scope_depth;
                 self.scopes.pop();
                 self.lambda_aliases.pop();
                 self.lambda_outer_vars.pop();
@@ -3614,6 +3744,37 @@ impl Compiler {
         Ok(())
     }
 
+    /// CRUSH-347: lower `has_key(m, k)` / `map_get(m, k, default)` to
+    /// `cap_call`. `#[inline(never)]` keeps this frame OUT of the recursive
+    /// call-lowering chain: growing that chain's debug frame overflowed the
+    /// `deep-nesting-compile` test's 16 MiB thread on CI. Keep new builtin
+    /// arms out of the chain body the same way when they would grow it.
+    #[inline(never)]
+    fn compile_map_probe(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) -> Result<()> {
+        let argc = match name {
+            "has_key" => 2,
+            _ => 3,
+        };
+        if args.len() != argc {
+            bail!("{name}() expects exactly {argc} arguments");
+        }
+        for arg in args {
+            self.compile_expr(arg, instrs)?;
+        }
+        instrs.push(self.create_instr(
+            "cap_call",
+            serde_json::json!({"name": name, "argc": argc}),
+            meta,
+        ));
+        Ok(())
+    }
+
     fn create_instr(
         &self,
         op: &str,
@@ -3857,6 +4018,9 @@ fn provably_primitive_vars(
             }
             Expression::Await { expression, .. } => {
                 scan_expr(expression, bindings, disqualified);
+            }
+            Expression::Scope { body, .. } => {
+                scan_stmts(body, bindings, disqualified);
             }
             Expression::DomQuery { selector, .. } => {
                 scan_expr(selector, bindings, disqualified);

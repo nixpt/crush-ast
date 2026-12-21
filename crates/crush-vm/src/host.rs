@@ -66,6 +66,34 @@ impl From<String> for HostCapError {
     }
 }
 
+/// Outcome of polling an in-flight non-blocking host capability.
+pub enum PendingPoll {
+    /// Operation finished (successfully or with an error/timeout).
+    Ready(Result<Option<Value>, HostCapError>),
+    /// Still waiting; scheduler may park until `wake_at` (if provided) before
+    /// polling again.
+    Pending { wake_at: Option<std::time::Instant> },
+}
+
+/// An in-flight non-blocking capability operation owned by a parked green thread.
+///
+/// Lives on the scheduler's OS thread alongside the `GreenThread`, so it does
+/// not need to be `Send` and may return any [`Value`].
+pub trait PendingCapOp {
+    fn poll(&mut self) -> PendingPoll;
+}
+
+/// Result of [`HostCap::start_async`].
+pub enum HostCapPoll {
+    /// Completed synchronously.
+    Ready(Result<Option<Value>, HostCapError>),
+    /// Parked; the green thread yields so other tasks can run while waiting.
+    Pending {
+        op: Box<dyn PendingCapOp>,
+        wake_at: Option<std::time::Instant>,
+    },
+}
+
 /// Trait for host-provided capabilities.
 pub trait HostCap: Send + Sync {
     /// Return this capability's metadata.
@@ -100,6 +128,17 @@ pub trait HostCap: Send + Sync {
     ) -> Result<Option<Value>, HostCapError> {
         let _ = deadline_ms;
         self.call(args).map_err(HostCapError::Message)
+    }
+
+    /// Non-blocking entry point used by the green-thread scheduler.
+    ///
+    /// The default implementation delegates straight to
+    /// [`call_with_deadline`](Self::call_with_deadline), so existing
+    /// capabilities keep working unchanged. Capabilities that wait on timers
+    /// or I/O override this to return [`HostCapPoll::Pending`] instead of
+    /// blocking the OS thread.
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> HostCapPoll {
+        HostCapPoll::Ready(self.call_with_deadline(args, deadline_ms))
     }
 
     /// What the capability touches outside the VM, as `"<resource>/<action>"`

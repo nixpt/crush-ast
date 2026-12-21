@@ -1,0 +1,196 @@
+//! CRUSH-347: the computed-key probes `has_key(m, k)` and
+//! `map_get(m, k, default)`, with the contract the captain ruled:
+//!
+//! - `m[k]` on a missing key stays LOUD (the catchable KeyError posture).
+//! - `m.field` on a missing key stays `null` (untouched).
+//! - `has_key` is exact: true for a present key even when its value is null.
+//! - `map_get` returns the value when the key is present — even when that
+//!   value is null, never the default — and the default when absent.
+//!
+//! Both run on the scheduler and PortableVm. The AOT backends are covered in
+//! `crush-aot/tests/map_probe_parity.rs`.
+
+use std::process::Command;
+
+use crush_vm::{InputSource, PortableVm, Quotas};
+
+/// One probe program per line of expected output; the programs also exercise
+/// the ruled pattern for computed keys: probe with `map_get(…, null)`, narrow
+/// with `!= null`, then read — which type-checks because `map_get` is `Any`.
+const PROGRAM: &str = r#"
+fn main() {
+    let m = {"a": 1, "n": null}
+    print(has_key(m, "a"))
+    print(has_key(m, "missing"))
+    print(has_key(m, "n"))
+    print(map_get(m, "a", 0))
+    print(map_get(m, "n", 0))
+    print(map_get(m, "missing", 42))
+    let e = {"inner": {"x": 7}}
+    let v = map_get(e, "inner", null)
+    if v != null {
+        print(v.x)
+    } else {
+        print("absent")
+    }
+    print(has_key(e, "inner"))
+}
+"#;
+
+const EXPECTED: &str = "true\nfalse\ntrue\n1\nnull\n42\n7\ntrue\n";
+
+fn compile(program: &str) -> crush_vm::Program {
+    crush_lang_sdk::compile::compile_crush_source(program)
+        .unwrap_or_else(|e| panic!("compile: {e}"))
+}
+
+/// Scheduler: the reference engine (`crush_vm::run`).
+#[test]
+fn scheduler_probes_maps() {
+    let program = compile(PROGRAM);
+    let result = crush_vm::run(&program, &Quotas::default())
+        .unwrap_or_else(|e| panic!("scheduler: {e}"));
+    assert_eq!(result.output, EXPECTED);
+}
+
+/// PortableVm: stepped the way crush-web's `Session` steps it.
+#[test]
+fn portable_vm_probes_maps() {
+    let program = compile(PROGRAM);
+    let mut vm = PortableVm::new(program);
+    vm.set_input(InputSource::supplied(""));
+    loop {
+        if vm.is_halted() {
+            break;
+        }
+        match vm.step() {
+            Ok(None) => {}
+            Ok(Some(y)) => panic!("unexpected pause {y:?}"),
+            Err(e) => panic!("PortableVm: {e}"),
+        }
+    }
+    assert_eq!(vm.take_output(), EXPECTED);
+}
+
+/// `m[k]` on a missing key stays loud on the scheduler (the catchable
+/// KeyError posture CRUSH-200 pinned; CRUSH-347 does not change it).
+#[test]
+fn scheduler_subscript_of_a_missing_key_still_errors() {
+    let program = compile("fn main() {\n    let m = {\"a\": 1}\n    print(m[\"missing\"])\n}\n");
+    let err = crush_vm::run(&program, &Quotas::default()).expect_err("must be a run error");
+    assert!(
+        err.to_string().contains("expected present map key"),
+        "the loud missing-key error must survive, got: {err}"
+    );
+}
+
+/// Same on PortableVm.
+#[test]
+fn portable_vm_subscript_of_a_missing_key_still_errors() {
+    let program = compile("fn main() {\n    let m = {\"a\": 1}\n    print(m[\"missing\"])\n}\n");
+    let mut vm = PortableVm::new(program);
+    vm.set_input(InputSource::supplied(""));
+    loop {
+        if vm.is_halted() {
+            panic!("the missing-key subscript must error, not halt");
+        }
+        match vm.step() {
+            Ok(None) => {}
+            Ok(Some(_)) => panic!("unexpected pause"),
+            Err(e) => {
+                assert!(
+                    e.to_string().contains("expected present map key"),
+                    "the loud missing-key error must survive, got: {e}"
+                );
+                return;
+            }
+        }
+    }
+}
+
+/// Loud on a non-map receiver and a non-string key — exact or loud, never
+/// silently wrong.
+#[test]
+fn probes_are_loud_on_wrong_argument_types() {
+    for (source, needle) in [
+        ("fn main() { print(has_key(5, \"a\")) }", "expected map"),
+        ("fn main() { let m = {\"a\": 1} print(has_key(m, 5)) }", "string key"),
+        (
+            "fn main() { print(map_get(5, \"a\", 0)) }",
+            "expected map",
+        ),
+        (
+            "fn main() { let m = {\"a\": 1} print(map_get(m, 5, 0)) }",
+            "string key",
+        ),
+    ] {
+        let program = compile(source);
+        let err = crush_vm::run(&program, &Quotas::default()).expect_err(source);
+        assert!(
+            err.to_string().contains(needle),
+            "`{source}`: expected `{needle}`, got: {err}"
+        );
+    }
+}
+
+/// The probes are available through the shipped CLI path too: `crush-run` on
+/// the probe program prints the same text (guards the sdk packaging of the
+/// new builtins, not just the library API).
+#[test]
+fn crush_run_prints_the_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("map_probes.crush");
+    std::fs::write(&path, PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_crush-run"))
+        .args(["run", path.to_str().unwrap()])
+        .output()
+        .expect("run crush-run");
+    assert!(
+        out.status.success(),
+        "crush-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED);
+}
+
+/// Receiver-method forms. BLOCKED design note (vega review of PR #669):
+/// `has_key`/`map_get` ARE in RECEIVER_CAPABILITIES (the registry-agreement
+/// test demands it for dot-less caps), but §9.1 rule 5 gives that fast path
+/// only to provably-primitive receivers — maps deliberately lower to
+/// `call_member`, where §9.4 makes a member call on a map a KEY LOOKUP
+/// ("calls the value stored under the key"). So for the intended receiver
+/// (a map) the method form cannot reach the builtins without a §9.4 change
+/// (proposed: an absent-key built-in fallback mirroring the array
+/// precedent's `ARRAY_MEMBER_NAMES`) — that is a ruling, filed BLOCKED to
+/// vega, not something to slip into this PR. What this test pins is today's
+/// honest contract on both sides of the §9.1 split:
+/// - a map receiver stays §9.4 (loud "map has no member", the same error a
+///   missing plain member gives);
+/// - a primitive receiver takes the cap_call fast path and is loudly
+///   refused by the builtin ("expected a map") — never silently wrong.
+#[test]
+fn method_forms_current_contract() {
+    // Map receiver: §9.4 key-lookup semantics, loud on a missing member.
+    let program = compile(
+        "fn main() {\n    let m = {\"a\": 1}\n    print(m.has_key(\"a\"))\n}\n",
+    );
+    let err = crush_vm::run(&program, &Quotas::default()).expect_err("§9.4");
+    assert!(
+        err.to_string()
+            .contains("map has no member `has_key`"),
+        "a map member call is a key lookup (§9.4), got: {err}"
+    );
+
+    // Primitive declared binding: the cap_call fast path fires and the
+    // builtin is loud about the receiver.
+    let program = compile(
+        "fn main() { let x = 5 print(x.has_key(\"a\")) }\n",
+    );
+    let err = crush_vm::run(&program, &Quotas::default()).expect_err("primitive");
+    assert!(
+        err.to_string().contains("expected map"),
+        "the cap_call fast path must reach the builtin and refuse a non-map \
+         receiver loudly, got: {err}"
+    );
+}

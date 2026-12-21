@@ -1321,14 +1321,36 @@ fn rewrite_python_marshaling(code: &str, inputs: &[String], outputs: &[String]) 
     let epilogue = if outputs.is_empty() {
         String::new()
     } else {
-        let mut lines = String::from("\ntry:\n    __crush_out = {}\n");
+        let mut lines = String::from("\ntry:\n    __crush_out = {}\n    __crush_issue = {}\n");
         for name in outputs {
             // `name` is an identifier (from the `->` list or a bound AST
             // name), never a quote — safe to splice as the value. The dict
             // key is JSON-quoted so any Unicode identifier round-trips.
             let key = serde_json::to_string(name).expect("output name serializes");
-            lines.push_str(&format!("    __crush_out[{key}] = {name}\n"));
+            // A set, a function, NaN/inf or a custom object has no portable
+            // value; record what came back instead of failing the block with
+            // one combined message (#646). `None` is representable (null) and
+            // passes. `allow_nan=False` is what makes NaN/inf land here
+            // instead of emitting invalid JSON that reads as "no outputs"
+            // (review of #646).
+            lines.push_str(&format!(
+                "    try:
+        __crush_json.dumps({name}, allow_nan=False)
+        __crush_out[{key}] = {name}
+    except (TypeError, ValueError):
+        __crush_v = {name}
+        if isinstance(__crush_v, float):
+            __crush_issue[{key}] = \"NaN\" if __crush_v != __crush_v else (\"inf\" if __crush_v > 0 else \"-inf\")
+        else:
+            __crush_kind = type(__crush_v).__name__
+            __crush_issue[{key}] = (\"an \" if __crush_kind[:1].lower() in \"aeiou\" else \"a \") + __crush_kind
+"
+            ));
         }
+        lines.push_str(&format!(
+            "    if __crush_issue:\n        __crush_out[\"{}\"] = __crush_issue\n",
+            crush_vm::scheduler::CRUSH_OUTPUT_ISSUE_KEY
+        ));
         lines.push_str(&format!(
             "    print({PY_SENTINEL_LITERAL} + __crush_json.dumps(__crush_out))\n"
         ));
@@ -1381,11 +1403,31 @@ fn rewrite_javascript_marshaling(code: &str, inputs: &[String], outputs: &[Strin
     let epilogue = if outputs.is_empty() {
         String::new()
     } else {
-        let mut lines = String::from("\ntry {\n  var __crush_out = {};\n");
+        let mut lines =
+            String::from("\ntry {\n  var __crush_out = {};\n  var __crush_issue = {};\n");
         for name in outputs {
             let key = serde_json::to_string(name).expect("output name serializes");
-            lines.push_str(&format!("  __crush_out[{key}] = {name};\n"));
+            // `JSON.stringify` silently drops `undefined`, functions and
+            // symbols, so record what came back instead: the VM turns this
+            // into "output `x` is undefined; outputs must be null, bool,
+            // number, string, array or object" (#646).
+            for (kind, what) in [
+                ("undefined", "undefined"),
+                ("function", "a function"),
+                ("symbol", "a symbol"),
+                ("bigint", "a bigint"),
+            ] {
+                lines.push_str(&format!(
+                    "  if (typeof {name} === \"{kind}\") {{ __crush_issue[{key}] = \"{what}\"; }}\n"
+                ));
+                lines.push_str("  else ");
+            }
+            lines.push_str(&format!("{{ __crush_out[{key}] = {name}; }}\n"));
         }
+        lines.push_str(&format!(
+            "  if (Object.keys(__crush_issue).length) {{ __crush_out[\"{}\"] = __crush_issue; }}\n",
+            crush_vm::scheduler::CRUSH_OUTPUT_ISSUE_KEY
+        ));
         lines.push_str(&format!(
             "  console.log({JS_SENTINEL_LITERAL} + JSON.stringify(__crush_out));\n"
         ));
@@ -1425,21 +1467,43 @@ fn dedent(code: &str) -> String {
         .to_string()
 }
 
+/// True when the `#` at `i` starts a shell comment: bash only treats `#` as a
+/// comment at the start of a word, so `a#b` stays one word (#645 review).
+fn starts_a_comment(bytes: &[u8], i: usize) -> bool {
+    i == 0
+        || matches!(
+            bytes[i - 1],
+            b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b'(' | b')'
+        )
+}
+
 /// Collect the variable names a `@bash` block references via `$name` or
 /// `${name}` (#255). This is deliberately a dumb scanner, not a shell
-/// parser: it skips single-quoted regions (no expansion there) and `$$`
-/// (PID), and takes the longest valid identifier after `$`. False positives
-/// (e.g. `$name` inside a double-quoted string that bash would expand
-/// anyway) are harmless — an extra env var costs nothing. False negatives
-/// would silently drop a variable, so when in doubt we include.
+/// parser: it skips `'...'` (no expansion there), `$$` (PID), a
+/// backslash-escaped `$`, and `#` comments to end of line, and takes the
+/// longest valid identifier after `$`.
+///
+/// Double quotes matter (#645): inside `"..."` a `'` is literal text and
+/// `$name`/`${name}` still expand, so `echo "hello '$who'"` references
+/// `who` — treating that apostrophe as a quote region silently dropped the
+/// variable. Backslash escapes inside double quotes (`\"`, `\$`, `\\`) are
+/// honoured. `$(...)` and backticks need no handling: scanning carries on
+/// inside them, so names there are collected too.
+///
+/// False positives (e.g. `$name` in text bash would not expand) are
+/// harmless — an extra env var costs nothing. False negatives would
+/// silently drop a variable, so when in doubt we include.
 fn bash_var_refs(code: &str) -> Vec<String> {
     let mut refs = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let bytes = code.as_bytes();
     let mut i = 0;
     let mut in_single_quote = false;
+    let mut in_double_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
+        // Single quotes suppress expansion and take no escapes: every byte
+        // is literal until the closing quote.
         if in_single_quote {
             if b == b'\'' {
                 in_single_quote = false;
@@ -1447,10 +1511,35 @@ fn bash_var_refs(code: &str) -> Vec<String> {
             i += 1;
             continue;
         }
+        // Inside double quotes `\` escapes the next byte, so an escaped `$`
+        // is text rather than a reference.
+        if in_double_quote && b == b'\\' {
+            i += 2;
+            continue;
+        }
+        // A `#` at the start of a word begins a comment to end of line
+        // (#645 review): `# it's a comment` must not open a quote region and
+        // swallow the references on the lines below.
+        if b == b'#' && starts_a_comment(bytes, i) {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
         match b {
-            b'\'' => {
+            // A quote only opens a suppressed region *outside* double
+            // quotes: `"'"` is a literal apostrophe (#645).
+            b'\'' if !in_double_quote => {
                 in_single_quote = true;
                 i += 1;
+            }
+            b'"' => {
+                in_double_quote = !in_double_quote;
+                i += 1;
+            }
+            // Outside quotes a backslash also escapes the next byte.
+            b'\\' => {
+                i += 2;
             }
             b'$' => {
                 let next = bytes.get(i + 1).copied();
@@ -1799,6 +1888,10 @@ pub fn casm_to_vm_named(
                 }
                 "yield" => "YIELD".to_string(),
                 "await" => "AWAIT".to_string(),
+                // #176: runtime scope frames — no operands, no capability gate.
+                "scope_begin" => "SCOPE_BEGIN".to_string(),
+                "scope_end" => "SCOPE_END".to_string(),
+                "scope_drain" => "SCOPE_DRAIN".to_string(),
                 "throw" => "THROW".to_string(),
                 "enter_try" => {
                     let target = instr.args["target"]
@@ -2107,6 +2200,15 @@ mod tests {
     /// isn't on PATH (same convention as the AOT backends' `gcc`/`cc` gates).
     fn python3_available() -> bool {
         std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// The `@bash` end-to-end tests spawn a real `bash`; skip without one.
+    fn bash_available() -> bool {
+        std::process::Command::new("bash")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -2879,6 +2981,80 @@ mod tests {
             bash_var_refs("echo ${name:-fallback}"),
             vec!["name".to_string()]
         );
+        // #645: an apostrophe inside a double-quoted string is literal text,
+        // so the reference next to it still expands — the natural English
+        // apostrophe is the common trigger.
+        assert_eq!(
+            bash_var_refs(r#"echo "hello '$who'""#),
+            vec!["who".to_string()]
+        );
+        assert_eq!(
+            bash_var_refs(r#"echo "it's $who""#),
+            vec!["who".to_string()]
+        );
+        // Mixed quoting: '...' suppresses, "..." expands (apostrophes inside
+        // it are text), a backslash escapes `$`, and `${name:-default}` counts.
+        assert_eq!(
+            bash_var_refs(r#"'$a' "$b" "'$c'" "\$d" "${e:-x}""#),
+            vec!["b".to_string(), "c".to_string(), "e".to_string()]
+        );
+        // An escaped quote does not close the double-quoted string.
+        assert_eq!(bash_var_refs(r#"echo "\"$f\"""#), vec!["f".to_string()]);
+        // Command substitution and backticks are scanned, not skipped.
+        assert_eq!(
+            bash_var_refs(r#"echo "$(date +$g)" `echo $h`"#),
+            vec!["g".to_string(), "h".to_string()]
+        );
+        // A lone backslash at the end cannot overflow the scan.
+        assert_eq!(bash_var_refs("echo $i \\"), vec!["i".to_string()]);
+        // #645 review: `#` starts a comment to end of line, so an apostrophe
+        // inside it must not swallow the reference on the next line.
+        assert_eq!(
+            bash_var_refs("# it's a comment\n echo $who"),
+            vec!["who".to_string()]
+        );
+        // `#` mid-word is literal text, not a comment: `a#$b` still expands.
+        assert_eq!(bash_var_refs("echo a#$b"), vec!["b".to_string()]);
+        // A comment can run to the very end without a newline.
+        assert_eq!(bash_var_refs("echo $a # and $b"), vec!["a".to_string()]);
+    }
+
+    // #645 end-to-end: the apostrophes around `$who` used to hide the
+    // reference from the scanner, so the block printed `hello ''` and exited
+    // 0 — silent, in a language that refuses to be silent.
+    #[test]
+    fn test_bash_block_expands_a_var_beside_literal_apostrophes() {
+        if !bash_available() {
+            eprintln!("bash not found; skipping polyglot test");
+            return;
+        }
+        let src = r#"fn main() {
+    let who = "crush"
+    @bash {
+        echo "hello '$who'"
+    }
+}
+"#;
+        assert_eq!(run_both_engines(src), "hello 'crush'");
+    }
+
+    // #645 review: an apostrophe inside a bash *comment* used to open a quote
+    // region that swallowed the reference on the following line.
+    #[test]
+    fn test_bash_block_ignores_comment_apostrophes() {
+        if !bash_available() {
+            eprintln!("bash not found; skipping polyglot test");
+            return;
+        }
+        let src = r#"fn main() {
+    let who = "crush"
+    @bash {
+        # it's a comment about $who
+        echo "hello $who"
+    }
+}
+"#;
+        assert_eq!(run_both_engines(src), "hello crush");
     }
 
     // #255 end-to-end: a referenced Crush var reaches the bash block's

@@ -195,6 +195,14 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             privileged: false,
             summary: "read one line from stdin, trimmed of trailing newline; null on EOF (a blank line is \"\")",
         });
+        reg(CapabilitySpec {
+            name: "io.flush",
+            argc: Some(0),
+            returns: false,
+            privileged: false,
+            summary: "ask the host to push everything written so far to the real output (streaming hosts flush per part; the AOT flushes stdout)",
+        });
+
         // String
         reg(CapabilitySpec {
             name: "str.concat",
@@ -208,7 +216,7 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             argc: Some(1),
             returns: true,
             privileged: false,
-            summary: "byte length of a string",
+            summary: "character length of a string",
         });
         reg(CapabilitySpec {
             name: "str.contains",
@@ -276,6 +284,25 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             returns: true,
             privileged: false,
             summary: "get an array/map element at index",
+        });
+        reg(CapabilitySpec {
+            // CRUSH-347: the presence probe for computed keys — true for a
+            // present key even when its value is null.
+            name: "has_key",
+            argc: Some(2),
+            returns: true,
+            privileged: false,
+            summary: "whether a map contains a key",
+        });
+        reg(CapabilitySpec {
+            // CRUSH-347: the tolerant read for computed keys — the value when
+            // the key is present (even when that value is null), else the
+            // default. The strict read stays `m[k]` (loud on absent).
+            name: "map_get",
+            argc: Some(3),
+            returns: true,
+            privileged: false,
+            summary: "get a map value by key, or a default when absent",
         });
         reg(CapabilitySpec {
             name: "arr_slice",

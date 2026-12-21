@@ -23,3 +23,12 @@ pub fn map_get(map: &crate::vm::MapStore, key: &str) -> Result<Value, VmError> {
         got: "absent key",
     })
 }
+
+/// The value at `key` when present — even when that value is `null` — else
+/// `default` (CRUSH-347). The tolerant sibling of [`map_get`]: presence is
+/// what is checked, never the value, so a stored `null` reads back as `null`
+/// instead of falling through to the default. `has_key(m, k)` is the
+/// presence probe this pairs with.
+pub fn map_get_or(map: &crate::vm::MapStore, key: &str, default: Value) -> Value {
+    map.get(key).cloned().unwrap_or(default)
+}

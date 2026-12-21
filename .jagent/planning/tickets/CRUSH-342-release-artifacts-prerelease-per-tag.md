@@ -20,6 +20,9 @@ job (~9.4 of ~12 min wall time) and its output is discarded.
 
 1. Every tag gets a Release marked **pre-release, not latest** (`--prerelease --latest=false`)
    carrying the build artifacts; a normal release from 1.0. Replaces the "pre-1.0: tag only" rule.
+   **Superseded 2026-12-04 (owner):** every release is now a normal release marked latest, also
+   before 1.0 (`artifacts.yml` and `scripts/bump-version.sh` pass `--latest`). v0.13.0 was promoted
+   by hand the same day.
 2. PR CI: `cargo check --release` of the same packages; full release build only on pushes to `main`
    and (via `artifacts.yml`) for tags.
 

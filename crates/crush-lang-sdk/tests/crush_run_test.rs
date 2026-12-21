@@ -492,7 +492,7 @@ fn crush_run_caps_file_shows_what_a_program_needs_without_running_it() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(stdout.contains("declares: fs.cat, time.now"), "{stdout}");
-    assert!(stdout.contains("--fs: fs.cat"), "{stdout}");
+    assert!(stdout.contains("--fs-read-only: fs.cat"), "{stdout}");
     assert!(stdout.contains("--time: time.now"), "{stdout}");
     assert!(stdout.contains("also uses (ambient): io.print"), "{stdout}");
     assert!(
@@ -509,8 +509,110 @@ fn crush_run_caps_file_shows_what_a_program_needs_without_running_it() {
         .iter()
         .find(|c| c["name"] == "fs.cat")
         .unwrap();
-    assert_eq!(fs_cat["grant"], "--fs");
+    assert_eq!(fs_cat["grant"], "--fs-read-only");
     assert_eq!(fs_cat["ambient"], false);
+}
+
+#[test]
+fn crush_run_fs_read_only_and_cap_fs_grants_issue_652() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let ro_path = dir.path().join("ro.crush");
+    std::fs::write(
+        &ro_path,
+        r#"fn main() {
+  let entries = fs.list(".")
+  io.print(len(entries))
+  return 0
+}
+"#,
+    )
+    .unwrap();
+    let rw_path = dir.path().join("rw.crush");
+    std::fs::write(
+        &rw_path,
+        r#"fn main() {
+  io.print("should-not-run")
+  let entries = fs.list(".")
+  fs.write("out.txt", "nope")
+  io.print(len(entries))
+  return 0
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. --fs-read-only runs read-only program
+    let ro_out = run_crush_run(&[
+        "run",
+        "--fs-read-only",
+        "--fs-root",
+        root,
+        ro_path.to_str().unwrap(),
+    ]);
+    assert!(
+        ro_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ro_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&ro_out.stdout).trim(), "2");
+
+    // 2. --cap fs.list alone registers fs.list and runs read-only program
+    let cap_out = run_crush_run(&[
+        "run",
+        "--cap",
+        "fs.list",
+        "--fs-root",
+        root,
+        ro_path.to_str().unwrap(),
+    ]);
+    assert!(
+        cap_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&cap_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&cap_out.stdout).trim(), "2");
+
+    // 3. --fs-read-only refuses write cap at preflight with read-only note
+    let rw_ro = run_crush_run(&[
+        "run",
+        "--fs-read-only",
+        "--fs-root",
+        root,
+        rw_path.to_str().unwrap(),
+    ]);
+    assert!(!rw_ro.status.success());
+    let rw_ro_stdout = String::from_utf8_lossy(&rw_ro.stdout);
+    let rw_ro_stderr = String::from_utf8_lossy(&rw_ro.stderr);
+    assert!(!rw_ro_stdout.contains("should-not-run"), "{rw_ro_stdout}");
+    assert!(
+        rw_ro_stderr.contains("--fs: fs.write (this run is read-only)"),
+        "{rw_ro_stderr}"
+    );
+    assert!(!dir.path().join("out.txt").exists());
+
+    // 4. --cap fs.list refuses write cap at preflight with read-only note
+    let rw_cap = run_crush_run(&[
+        "run",
+        "--cap",
+        "fs.list",
+        "--fs-root",
+        root,
+        rw_path.to_str().unwrap(),
+    ]);
+    assert!(!rw_cap.status.success());
+    let rw_cap_stderr = String::from_utf8_lossy(&rw_cap.stderr);
+    assert!(
+        rw_cap_stderr.contains("--fs: fs.write (this run is read-only)"),
+        "{rw_cap_stderr}"
+    );
+
+    // 5. `crush-run caps` distinguishes read vs write grants
+    let caps_out = run_crush_run(&["caps", rw_path.to_str().unwrap()]);
+    assert!(caps_out.status.success());
+    let caps_stdout = String::from_utf8_lossy(&caps_out.stdout);
+    assert!(caps_stdout.contains("--fs-read-only: fs.list"), "{caps_stdout}");
+    assert!(caps_stdout.contains("--fs: fs.write"), "{caps_stdout}");
 }
 
 #[test]
@@ -523,7 +625,7 @@ fn crush_run_refuses_ungranted_capabilities_before_running_anything() {
     assert!(!stdout.contains("starting"), "nothing may run: {stdout}");
     assert!(stderr.contains("[capabilities]"), "{stderr}");
     assert!(
-        stderr.contains("--fs: fs.cat") && stderr.contains("--time: time.now"),
+        stderr.contains("--fs-read-only: fs.cat") && stderr.contains("--time: time.now"),
         "{stderr}"
     );
 

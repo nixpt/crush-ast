@@ -1,0 +1,7 @@
+[capsule]
+name = "errand"
+version = "0.1.0"
+description = "crush-ast repo hygiene tasks on Crush: ticket IDs, dejavue lint"
+entry = "src/errand.crush"
+language = "crush"
+category = "tool"

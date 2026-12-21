@@ -108,20 +108,18 @@ being merged, not accepted on the agent's own "it works" report. PRs are
 expected to show the same discipline — paste the actual compile+run output
 in the PR description, not just "tests pass."
 
-Versioning is automatic (`bump-version`, installed via
-`scripts/bump-version.sh` + `.github/workflows/release.yml`) — every push to
-`main` bumps `[workspace.package] version` and tags `vX.Y.Z` based on
-conventional-commit prefixes since the last tag (`feat:` → minor,
-`fix:`/anything else → patch, `BREAKING CHANGE`/`!` → major). **Never
-hand-edit the version in `Cargo.toml`.**
+Versioning happens at merge time: the maintainers' merge tooling bumps
+`[workspace.package] version` by +0.0.1 for every merged PR, tags `vX.Y.Z` on
+the merge commit and appends a CHANGELOG entry. A release is a merge cut as a
+minor (or major) bump, tagged `vX.Y.0`. **Never hand-edit the version in
+`Cargo.toml`.**
 
 ### Releases and prebuilt artifacts (CRUSH-342)
 
-Every `vX.Y.Z` tag gets a GitHub Release, marked **pre-release and not
-latest** while the repo is pre-1.0 (owner's decision, 2026-10-31; it becomes a
-normal release from 1.0). `bump-version` creates it; the `release` workflow
-then dispatches `release-artifacts` (`.github/workflows/artifacts.yml`), which
-builds *from the tag* and attaches:
+Every release tag `vX.Y.0` gets a GitHub Release (a normal release, marked
+latest: owner's decision 2026-12-04). Pushing the tag starts
+`release-artifacts` (`.github/workflows/artifacts.yml`), which builds *from the
+tag* and attaches the files below; patch tags `vX.Y.Z` (Z > 0) get none:
 
 - `crush-<ver>-x86_64-unknown-linux-gnu.tar.gz` — `crush`, `crushc`, `crush-run`,
   `crush-compile`, `crush-repl`, `crush-debug`, `crush-pkg` (what `crush-installer`

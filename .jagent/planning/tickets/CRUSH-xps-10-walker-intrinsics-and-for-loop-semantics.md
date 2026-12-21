@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-10 |
 | **Priority** | P1 |
-| **Status** | In Progress — implementation merged in PR #213 (2026-10-15); the matrix-to-regression and refresh criteria are unticked |
+| **Status** | Done — implementation merged in PR #213; review matrix closed 2026-12-04 in PR #644 (every row tied to a regression) |
 | **Phase** | M1 / SDK correctness |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-2, CRUSH-197 |
@@ -133,3 +133,34 @@ leave unrelated language changes with their owning tickets.
 ## Survey 2026-10-31 (status)
 
 The ticket's own gate "merge PR #213 before marking Done" is satisfied (merged 2026-10-15). Two other criteria are still unticked. Previous status: `In review`.
+
+
+## Review closure (2026-12-04, PR #644)
+
+Each review-matrix row is now tied to a regression that asserts bytes (stdout or
+an exact rejection message), not to an aggregate green count.
+
+| Case | Proof (test → asserted value) |
+|---|---|
+| Rust while/for accumulators | `crush-lang-sdk/tests/rust_source.rs::test_while_loop` → `5`; `::test_for_loop` → `45` |
+| `x = x + 1`, compound updates, nested branches/loops | `rust_source::walker_assignment_preserves_loop_carried_values` → `7`, `3`; `crush-lang-rust/tests/compound_assign.rs::every_compound_assignment_lowers_to_its_base_operator`; corpus `binding_assignment`, `binding_branches_loops` (rustc-compared) |
+| Assignment used as a unit-valued argument | `rust_source::an_assignment_value_is_unit_and_leaves_its_target_intact` → `5`, `7\n8` (**new**; a collection target keeps its xps-7 value class) |
+| Loop variable shadows an outer local | corpus `binding_for_shadow`, `audit_block_shadowing`; `crush-lang-sdk/tests/rust_binding_scopes.rs::block_and_loop_locals_do_not_leak` |
+| Reference to loop-local after the loop | `crush-frontend/tests/walker_intrinsics.rs::for_binding_is_visible_in_body_and_does_not_leak` (semantic rejection) |
+| Wrong helper arity, nonvariable assignment, unknown helper | `walker_intrinsics::{assignment_target_and_arity_are_checked_by_both_entry_points, unknown_helpers_remain_errors}` |
+| User source helper-like function/local names | `walker_intrinsics::user_functions_still_shadow_builtin_names`; corpus `binding_intrinsic_names` |
+| Python/JS assignments using the shared helper contract | `crush-lang-python/tests/pipeline_test.rs::python_assignment_accumulator_agrees_across_both_doors` → `10` on both doors (**new**); `crush-lang-sdk/tests/js_lowering_default.rs::js_walks_through_the_swc_lowering` (for-loop accumulation) |
+| Main's COSM records and Boa default walker integration | `cargo test -p crush-cosm` green (4 targets); Boa via `js_lowering_default` and `crush-lang-js/tests/boa_backend_test.rs` |
+
+Review exit:
+
+- [x] Matrix mapped to regressions above; the three rows that lacked proof
+      (unit-valued assignment, Python accumulator, the closure-call identity in
+      the serialized CAST) gained focused cases that assert exact output.
+- [x] Refreshed on current main (merged state of #625, #633, #637) and the
+      affected frontend, SDK/walker and Python/COSM suites re-run green.
+- [x] PR #213 merged 2026-10-15. The xps-8 numeric cast helper extends this
+      contract rather than bypassing it: `__crush_rust_int_cast__` is registered
+      in `walker_intrinsics` and covered by
+      `walker_intrinsics::integer_cast_contract_is_validated_before_codegen`,
+      `::integer_cast_compiles_one_operand_evaluation`.

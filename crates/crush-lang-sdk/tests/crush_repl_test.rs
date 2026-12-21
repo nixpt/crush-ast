@@ -349,3 +349,156 @@ fn repl_config_refuses_stdlib_when_the_build_lacks_it() {
         assert!(err.contains("'stdlib' feature"), "{err}");
     }
 }
+
+fn run_repl_lines_output(args: &[&str], stdin_lines: &[&str]) -> (String, String) {
+    let mut child = Command::new(repl_bin())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn crush-repl");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin pipe");
+        for line in stdin_lines {
+            writeln!(stdin, "{}", line).expect("write to stdin");
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .expect("failed to wait for crush-repl");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn crush_repl_imports_capsule_with_src_entry_and_path_dependency() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let lib_dir = root.path().join("my-lib");
+    std::fs::create_dir_all(lib_dir.join("src")).unwrap();
+    std::fs::write(
+        lib_dir.join("capsule.toml"),
+        "[capsule]\nname = \"my-lib\"\nentry = \"src/lib.crush\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("src/lib.crush"),
+        "pub fn greet(who) { return \"hello \" + who }\n",
+    )
+    .unwrap();
+
+    let app_dir = root.path().join("app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("capsule.toml"),
+        "[capsule]\nname = \"demo-app\"\nentry = \"src/main.crush\"\n\n[[dependencies]]\nname = \"my-lib\"\npath = \"../my-lib\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.crush"), "pub fn ver() { return 7 }\n").unwrap();
+
+    let app_arg = app_dir.to_string_lossy().into_owned();
+    let (stdout, stderr) = run_repl_lines_output(
+        &["--no-capsule", "--capsule", &app_arg],
+        &[
+            "import my_lib",
+            "import demo_app",
+            "io.print(my_lib.greet(\"world\"))",
+            "io.print(demo_app.ver())",
+            ".quit",
+        ],
+    );
+    assert!(
+        stdout.contains("hello world"),
+        "expected my_lib.greet output.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("7"),
+        "expected demo_app.ver output.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn crush_repl_meta_commands_capsule_load_imports_reset() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let cap_dir = root.path().join("pkg");
+    std::fs::create_dir_all(cap_dir.join("src")).unwrap();
+    std::fs::write(
+        cap_dir.join("capsule.toml"),
+        "[capsule]\nname = \"tiny\"\nentry = \"src/lib.crush\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cap_dir.join("src/lib.crush"),
+        "pub fn triple(n) { return n * 3 }\n",
+    )
+    .unwrap();
+    let script_file = root.path().join("defs.crush");
+    std::fs::write(&script_file, "let base = 10\n").unwrap();
+
+    let cap_cmd = format!(".capsule {}", cap_dir.display());
+    let load_cmd = format!(".load {}", script_file.display());
+    let (stdout, stderr) = run_repl_lines_output(
+        &["--no-capsule"],
+        &[
+            &cap_cmd,
+            "import tiny",
+            &load_cmd,
+            "io.print(tiny.triple(base))",
+            ".imports",
+            ".reset",
+            "base",
+            ".quit",
+        ],
+    );
+    assert!(
+        stdout.contains("30"),
+        "expected tiny.triple(base) == 30.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("tiny ->"),
+        "expected .imports to list tiny capsule.\nstdout:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("Undefined variable: base"),
+        "expected .reset to clear `base`.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn crush_repl_opt_in_time_and_fs_grants_are_not_ambient() {
+    // Without --time, time.now_ms() must be refused.
+    let (_, stderr_no_time) = repl_output(&["--no-capsule"], "time.now_ms()");
+    assert!(
+        stderr_no_time.contains("time.now_ms"),
+        "time.now_ms must not be ambient: {stderr_no_time}"
+    );
+
+    // With --time, time.now_ms() succeeds and .caps mentions time.
+    let (stdout_time, stderr_time) = run_repl_lines_output(
+        &["--no-capsule", "--time"],
+        &["io.print(time.now_ms() > 0)", ".caps", ".quit"],
+    );
+    assert!(
+        stdout_time.contains("true"),
+        "expected time.now_ms() > 0 == true.\nstdout:\n{stdout_time}\nstderr:\n{stderr_time}"
+    );
+    assert!(
+        stdout_time.contains("time (incl. async.sleep)"),
+        "expected .caps to show time grant.\nstdout:\n{stdout_time}"
+    );
+
+    // With --fs --fs-root <tmp>, fs.read works inside the sandboxed root.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("note.txt"), "hello-fs").unwrap();
+    let root_arg = tmp.path().to_string_lossy().into_owned();
+    let (stdout_fs, stderr_fs) = repl_output(
+        &["--no-capsule", "--fs", "--fs-root", &root_arg],
+        "io.print(fs.read(\"note.txt\"))",
+    );
+    assert!(
+        stdout_fs.contains("hello-fs"),
+        "expected fs.read to return file contents.\nstdout:\n{stdout_fs}\nstderr:\n{stderr_fs}"
+    );
+}

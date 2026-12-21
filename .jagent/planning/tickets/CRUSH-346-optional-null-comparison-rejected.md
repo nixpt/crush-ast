@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-346 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | In review (PR #662 open, makalu 2026-12-04) |
 | **Phase** | M2 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
@@ -52,10 +52,10 @@ Control: `let n = conv.parse_int("x", 10); if n == null { … }` compiles.
 
 ## Success criteria
 
-- [ ] `== null` / `!= null` are allowed (and narrow) on values of type
+- [x] `== null` / `!= null` are allowed (and narrow) on values of type
       `optional<T>` wherever a host-cap result of the same shape is allowed.
-- [ ] `if x != null { x.field }` type-checks without a cast.
-- [ ] Regression tests cover inferred-optional returns, including from
+- [x] `if x != null { x.field }` type-checks without a cast.
+- [x] Regression tests cover inferred-optional returns, including from
       methods with multiple `return` sites (one null, one value).
 
 ## Technical approach
@@ -76,3 +76,40 @@ Control: `let n = conv.parse_int("x", 10); if n == null { … }` compiles.
 
 - Full sum types / option unwrapping operators (`?.`, `??`).
 - Changing what `type_of(null)` reports.
+
+## Resolution (2026-12-04, makalu — PR #662)
+
+Repro re-verified on current `main` `5b12ff96` first (RULES §1): the ticket's
+program failed with `[compile] Cannot compare types optional<any> and null`;
+the `conv.parse_int` control compiled.
+
+**Fix** (`crates/crush-frontend/src/semantics.rs`):
+
+- The `==`/`!=` comparison rule now allows `optional<T>` vs `null` in either
+  operand order; ordering (`<`, `>`, `<=`, `>=`) against `null` stays refused.
+- Null-narrowing: in `if x != null { … }` a variable of an inferred-optional
+  type is the unwrapped value inside the then-branch; `x == null` mirrors the
+  narrowing into the else branch. Applied in both `check_stmt_inner` and the
+  return-type inference walk (`collect_return_types_in_order`) — the walk also
+  type-checks expressions (this is where the repro's `x.long` first failed:
+  "Cannot access field 'long' on non-struct type optional<any>", before the
+  statement checker ever ran), so it needs the same narrowing. The narrowed
+  binding is defined in a scratch scope and cannot outlive the branch.
+
+**Evidence.**
+
+- `crates/crush-frontend/tests/optional_null_narrowing.rs` — 6 tests: the
+  repro (two return sites, one null one value), mirrored operand order
+  (`null != x`), field access without a cast in both branches, no leak past
+  the branch (a second comparison outside still type-checks), and ordering
+  against `null` still refused.
+- `cargo test -p crush-frontend`: 457 passed, 0 failed.
+- `cargo clippy -p crush-frontend --all-targets`: clean.
+- e2e (`crush-run`, fix branch): the repro compiles and runs (its remaining
+  runtime error is the repro's own `e.long` on a *string* array — a runtime
+  semantic outside this ticket); with map entries,
+  `if x != null { print(x.long) }` prints the value and
+  `if y == null { … } else { print(y.long) }` prints the else value; the
+  `conv.parse_int` control is unchanged.
+
+PR head: `2bf01072` on `agent/makalu/CRUSH-346`.

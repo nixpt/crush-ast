@@ -406,3 +406,223 @@ loop:
     JMP loop";
     assert_eq!(run_both(src), "bye\n");
 }
+
+// ── Track A: non-blocking HostCap::start_async & WaitState::Cap ──────────────
+
+struct CountdownOp {
+    remaining_polls: usize,
+    outcome: Option<Result<Option<Value>, crate::host::HostCapError>>,
+}
+
+impl crate::PendingCapOp for CountdownOp {
+    fn poll(&mut self) -> crate::PendingPoll {
+        if self.remaining_polls > 0 {
+            self.remaining_polls -= 1;
+            crate::PendingPoll::Pending { wake_at: None }
+        } else {
+            crate::PendingPoll::Ready(self.outcome.take().expect("polled after ready"))
+        }
+    }
+}
+
+struct MockAsyncCap {
+    name: &'static str,
+    polls_before_ready: usize,
+    fail: bool,
+}
+
+impl crate::HostCap for MockAsyncCap {
+    fn spec(&self) -> crate::HostCapSpec {
+        crate::HostCapSpec {
+            name: self.name.to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        if self.fail {
+            Err("mock async failure".into())
+        } else {
+            Ok(Some(args.into_iter().next().unwrap_or(Value::Null)))
+        }
+    }
+
+    fn start_async(&self, args: Vec<Value>, _deadline_ms: u64) -> crate::HostCapPoll {
+        let val = args.into_iter().next().unwrap_or(Value::Null);
+        let outcome = if self.fail {
+            Err(crate::host::HostCapError::TimedOut {
+                timeout_ms: 5,
+                message: "mock async timeout".into(),
+            })
+        } else {
+            Ok(Some(val))
+        };
+        if self.polls_before_ready == 0 {
+            crate::HostCapPoll::Ready(outcome)
+        } else {
+            crate::HostCapPoll::Pending {
+                op: Box::new(CountdownOp {
+                    remaining_polls: self.polls_before_ready,
+                    outcome: Some(outcome),
+                }),
+                wake_at: None,
+            }
+        }
+    }
+}
+
+#[test]
+fn start_async_parks_and_interleaves_green_threads() {
+    let src = "\
+.func main
+    PUSH_STR \"worker\"
+    SPAWN 0
+    STORE 0
+    PUSH_STR \"main-start\"
+    CAP_CALL \"io.print\" 1
+    PUSH_STR \"main-done\"
+    CAP_CALL \"mock.slow\" 1
+    CAP_CALL \"io.print\" 1
+    LOAD 0
+    AWAIT
+    CAP_CALL \"io.print\" 1
+    HALT
+.func worker
+    PUSH_STR \"worker-start\"
+    CAP_CALL \"io.print\" 1
+    PUSH_STR \"worker-done\"
+    CAP_CALL \"mock.fast\" 1
+    RET";
+    let prog = assemble(src, Some(&["io.print", "mock.slow", "mock.fast"]), None).unwrap();
+    let mut caps = crate::HostCaps::new();
+    caps.register(Box::new(MockAsyncCap {
+        name: "mock.slow",
+        polls_before_ready: 3,
+        fail: false,
+    }));
+    caps.register(Box::new(MockAsyncCap {
+        name: "mock.fast",
+        polls_before_ready: 1,
+        fail: false,
+    }));
+    let res = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).unwrap();
+    assert_eq!(
+        res.output,
+        "main-start\nworker-start\nmain-done\nworker-done\n"
+    );
+}
+
+#[test]
+fn start_async_error_is_catchable_by_try_catch() {
+    let src = "\
+.func main
+    ENTER_TRY catch_lbl
+    PUSH_STR \"boom\"
+    CAP_CALL \"mock.fail\" 1
+    EXIT_TRY
+    PUSH_STR \"unreachable\"
+    CAP_CALL \"io.print\" 1
+    HALT
+catch_lbl:
+    CAP_CALL \"io.print\" 1
+    HALT";
+    let prog = assemble(src, Some(&["io.print", "mock.fail"]), None).unwrap();
+    let mut caps = crate::HostCaps::new();
+    caps.register(Box::new(MockAsyncCap {
+        name: "mock.fail",
+        polls_before_ready: 2,
+        fail: true,
+    }));
+    let res = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).unwrap();
+    assert!(
+        res.output.contains("mock async timeout"),
+        "expected caught timeout error, got: {:?}",
+        res.output
+    );
+}
+
+#[test]
+fn portable_vm_falls_back_to_sync_call_with_deadline() {
+    let src = "\
+.func main
+    PUSH_STR \"hello\"
+    CAP_CALL \"mock.async\" 1
+    CAP_CALL \"io.print\" 1
+    HALT";
+    let prog = assemble(src, Some(&["io.print", "mock.async"]), None).unwrap();
+    let mut caps = crate::HostCaps::new();
+    caps.register(Box::new(MockAsyncCap {
+        name: "mock.async",
+        polls_before_ready: 2,
+        fail: false,
+    }));
+    let sched = crate::run_with_caps(&prog, &Quotas::default(), Some(&caps)).unwrap();
+    let mut pvm = crate::PortableVm::new(prog);
+    pvm.set_host_caps(caps);
+    let portable = pvm.run().unwrap();
+    assert_eq!(sched.output, "hello\n");
+    assert_eq!(portable.output, sched.output);
+}
+
+#[cfg(feature = "transcript")]
+#[test]
+fn start_async_single_task_transcript_is_deterministic() {
+    let src = "\
+.func main
+    PUSH_STR \"fast\"
+    CAP_CALL \"mock.ready\" 1
+    CAP_CALL \"io.print\" 1
+    PUSH_STR \"parked\"
+    CAP_CALL \"mock.pending\" 1
+    CAP_CALL \"io.print\" 1
+    HALT";
+    let prog = assemble(src, Some(&["io.print", "mock.ready", "mock.pending"]), None).unwrap();
+    let mut caps = crate::HostCaps::new();
+    caps.register(Box::new(MockAsyncCap {
+        name: "mock.ready",
+        polls_before_ready: 0,
+        fail: false,
+    }));
+    caps.register(Box::new(MockAsyncCap {
+        name: "mock.pending",
+        polls_before_ready: 2,
+        fail: false,
+    }));
+
+    let (res1, d1) =
+        crate::run_scheduled_with_transcript(&prog, &Quotas::default(), Some(&caps), None);
+    let (res2, d2) =
+        crate::run_scheduled_with_transcript(&prog, &Quotas::default(), Some(&caps), None);
+    let res1 = res1.unwrap();
+    let res2 = res2.unwrap();
+
+    assert_eq!(res1.output, "fast\nparked\n");
+    assert_eq!(res2.output, res1.output);
+    assert_eq!(
+        d1, d2,
+        "single-task start_async transcript must be deterministic across runs"
+    );
+
+    // Ready vs Pending paths for the same cap call must produce the identical
+    // single-task transcript digest (proving Pending completion records the
+    // exact same cap event as Ready).
+    let mut sync_caps = crate::HostCaps::new();
+    sync_caps.register(Box::new(MockAsyncCap {
+        name: "mock.ready",
+        polls_before_ready: 0,
+        fail: false,
+    }));
+    sync_caps.register(Box::new(MockAsyncCap {
+        name: "mock.pending",
+        polls_before_ready: 0,
+        fail: false,
+    }));
+    let (res_sync, d_sync) =
+        crate::run_scheduled_with_transcript(&prog, &Quotas::default(), Some(&sync_caps), None);
+    assert_eq!(res_sync.unwrap().output, "fast\nparked\n");
+    assert_eq!(
+        d1, d_sync,
+        "Pending start_async completion must record the same transcript event as Ready"
+    );
+}

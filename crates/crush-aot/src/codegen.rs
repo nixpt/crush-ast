@@ -409,6 +409,72 @@ fn map_index_set(m: &mut OrdMap, k: RuntimeValue, v: RuntimeValue) {
     }
 }
 
+/// CRUSH-347: the presence probe behind `has_key(m, k)`. Loud on a non-string
+/// key, like `map_index`/`map_index_set`.
+fn map_has_key(m: &OrdMap, k: &RuntimeValue) -> bool {
+    match k {
+        RuntimeValue::String(s) => m.get(s).is_some(),
+        _ => { eprintln!("crush(aot): map keys must be strings"); std::process::exit(1) }
+    }
+}
+
+/// CRUSH-347: the tolerant read behind `map_get(m, k, default)` — the value
+/// when `k` is present (even when that value is null), else `default`. Loud
+/// on a non-string key, like `map_index`/`map_index_set`.
+fn map_get_or(m: &OrdMap, k: &RuntimeValue, default: RuntimeValue) -> RuntimeValue {
+    match k {
+        RuntimeValue::String(s) => m.get(s).cloned().unwrap_or(default),
+        _ => { eprintln!("crush(aot): map keys must be strings"); std::process::exit(1) }
+    }
+}
+
+/// CRUSH-zorro-26: the `type_name` the VM's errors use (`Value::type_name`).
+pub fn value_type_name(v: &RuntimeValue) -> &'static str {
+    match v {
+        RuntimeValue::Null => "null",
+        RuntimeValue::Bool(_) => "bool",
+        RuntimeValue::Int(_) => "int",
+        RuntimeValue::Float(_) => "float",
+        RuntimeValue::String(_) => "str",
+        RuntimeValue::Array(_) => "array",
+        RuntimeValue::Object(_) => "map",
+    }
+}
+
+/// CRUSH-zorro-26: the VM's array-index contract, loud — `need_array_index` +
+/// `wrap_index` mirrored from the scheduler: an Int is required, the valid
+/// range is `-len..len` (negatives wrap), anything else is the VM's bounds
+/// error. Never a silent null where the VM errors.
+pub fn arr_index(idx: &RuntimeValue, len: usize) -> usize {
+    let i = match idx {
+        RuntimeValue::Int(i) => *i,
+        other => {
+            eprintln!("crush(aot): array index must be int, got {}", value_type_name(other));
+            std::process::exit(1)
+        }
+    };
+    let ilen = len as i64;
+    let wrapped = if i < 0 { ilen + i } else { i };
+    if wrapped >= 0 && wrapped < ilen {
+        wrapped as usize
+    } else {
+        eprintln!("crush(aot): array index out of range: {} (len {})", i, len);
+        std::process::exit(1)
+    }
+}
+
+/// CRUSH-zorro-26: loud receiver refusal for the index ops, mirroring the
+/// VM's `expected array, map, or string, got T` (ARR_GET) and
+/// `expected array, got T` (ARR_SET) type errors.
+pub fn index_receiver_loud(expected: &str, got: &RuntimeValue) -> ! {
+    eprintln!(
+        "crush(aot): type error: expected {}, got {}",
+        expected,
+        value_type_name(got)
+    );
+    std::process::exit(1)
+}
+
 fn arith_overflow() -> ! {
     eprintln!("crush(aot): arithmetic overflow");
     std::process::exit(1);
@@ -832,8 +898,7 @@ fn emit_function(
                 ));
             } else {
                 instr_buf.clear();
-                if let Some(op) =
-                    emit_body(&mut instr_buf, instr, i, n, to_check[i], &local_slots)
+                if let Some(op) = emit_body(&mut instr_buf, instr, i, n, to_check[i], &local_slots)
                 {
                     unsupported.push(format!("{op} (fn {name}, instruction {i})"));
                 } else {
@@ -1293,15 +1358,15 @@ fn emit_body(
             out.push_str(&next_pc_str);
         }
         "arr_get" | "index" => {
-            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM */ let __v = match __idx {{ RuntimeValue::Int(i) => if s.is_ascii() {{ wrap_index(i, s.len()).map(|j| RuntimeValue::String((s.as_bytes()[j] as char).to_string())).unwrap_or(RuntimeValue::Null) }} else {{ wrap_index(i, s.chars().count()).and_then(|j| s.chars().nth(j)).map(|c| RuntimeValue::String(c.to_string())).unwrap_or(RuntimeValue::Null) }}, _ => RuntimeValue::Null }}; stack.push(__v); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+            out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); stack.push(a[arr_index(&__idx, a.len())].clone()); }} else if let Some(RuntimeValue::String(ref s)) = __arr {{ /* #148: index by character, like the VM (loud on out of range, CRUSH-zorro-26) */ let __len = if s.is_ascii() {{ s.len() }} else {{ s.chars().count() }}; let __j = arr_index(&__idx, __len); if s.is_ascii() {{ stack.push(RuntimeValue::String((s.as_bytes()[__j] as char).to_string())); }} else {{ let __c = s.chars().nth(__j).unwrap_or(' '); stack.push(RuntimeValue::String(__c.to_string())); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array, map, or string\", &__r); }} }}\n"));
             out.push_str(&next_pc_str);
         }
         "arr_set" => {
-            out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ if let RuntimeValue::Int(i) = __idx {{ let mut a = a.borrow_mut(); if let Some(j) = wrap_index(i, a.len()) {{ a[j] = __val; }} }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} }}\n"));
+            out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array\", &__r); }} }}\n"));
             out.push_str(&next_pc_str);
         }
         "arr_len" | "len" => {
-            out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::Array(a) => a.borrow().len() as i64, RuntimeValue::String(s) => s.len() as i64, RuntimeValue::Object(m) => m.borrow().len() as i64, _ => 0 }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
+            out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::Array(a) => a.borrow().len() as i64, RuntimeValue::String(s) => s.chars().count() as i64, RuntimeValue::Object(m) => m.borrow().len() as i64, _ => 0 }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
             out.push_str(&next_pc_str);
         }
         "map_keys" => {
@@ -1378,11 +1443,24 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_get" => {
-                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ let __v = wrap_index(i, a.len()).and_then(|j| a.get(j).cloned()).unwrap_or(RuntimeValue::Null); stack.push(__v); }} else {{ stack.push(RuntimeValue::Null); }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ stack.push(RuntimeValue::Null); }} }}\n"));
+                    out.push_str(&format!("{ind}{{ let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let a = a.borrow(); stack.push(a[arr_index(&__idx, a.len())].clone()); }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ stack.push(map_index(&m.borrow(), &__idx)); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array or map\", &__r); }} }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "has_key" => {
+                    // CRUSH-347: the presence probe for computed keys — loud
+                    // on a non-map receiver, exact on maps.
+                    out.push_str(&format!("{ind}{{ let __key = stack.pop().unwrap_or(RuntimeValue::Null); let __m = stack.pop(); if let Some(RuntimeValue::Object(ref m)) = __m {{ stack.push(RuntimeValue::Bool(map_has_key(&m.borrow(), &__key))); }} else {{ eprintln!(\"crush(aot): has_key: expected a map, got {{:?}}\", __m); std::process::exit(1) }} }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "map_get" => {
+                    // CRUSH-347: map_get(m, k, default) — the value when k is
+                    // present (even when that value is null), else the
+                    // default. Loud on a non-map receiver.
+                    out.push_str(&format!("{ind}{{ let __default = stack.pop().unwrap_or(RuntimeValue::Null); let __key = stack.pop().unwrap_or(RuntimeValue::Null); let __m = stack.pop(); if let Some(RuntimeValue::Object(ref m)) = __m {{ stack.push(map_get_or(&m.borrow(), &__key, __default)); }} else {{ eprintln!(\"crush(aot): map_get: expected a map, got {{:?}}\", __m); std::process::exit(1) }} }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {
-                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ if let RuntimeValue::Int(i) = __idx {{ let mut a = a.borrow_mut(); if let Some(j) = wrap_index(i, a.len()) {{ a[j] = __val; }} }} }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} }}\n"));
+                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array or map\", &__r); }} }}\n")); // cap_call arr_set
                     out.push_str(&next_pc_str);
                 }
                 "make_range" => {
@@ -1405,6 +1483,10 @@ fn emit_body(
                 }
                 "conv.ord" | "str.ord" => {
                     out.push_str(&format!("{ind}{{ let v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(conv_ord_value(v)); }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "str.byte_len" => {
+                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); let __l = match &__v {{ RuntimeValue::String(s) => s.len() as i64, other => {{ eprintln!(\"crush(aot): str.byte_len expects string, got {{other:?}}\"); std::process::exit(1); }} }}; stack.push(RuntimeValue::Int(__l)); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "io.print" | "print" => {
@@ -1432,6 +1514,15 @@ fn emit_body(
                     out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); print!(\"{{}}\", __v); }}\n"));
                     out.push_str(&next_pc_str);
                 }
+                // Issue #636: the AOT writes straight to stdout, so a flush
+                // here is the real thing (unlike the VM's part stream).
+                "io.flush" => {
+                    out.push_str(&format!(
+                        "{ind}{{ let _ = std::io::Write::flush(&mut std::io::stdout()); }}\n"
+                    ));
+                    out.push_str(&next_pc_str);
+                }
+
                 "py.print" => {
                     // Python print: space-separated, True/False/None (CRUSH-200).
                     out.push_str(&format!("{ind}{{ let mut __parts: Vec<String> = Vec::with_capacity({argc}); for _ in 0..{argc} {{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); __parts.push(py_text(&__v)); }} __parts.reverse(); print!(\"{{}}\\n\", __parts.join(\" \")); }}\n"));
@@ -1542,9 +1633,8 @@ fn emit_body(
                         out.push_str(&next_pc_str);
                     }
                     _ => {
-                        unsupported = Some(format!(
-                            "`call_member` '{member}' with {argc} arguments"
-                        ));
+                        unsupported =
+                            Some(format!("`call_member` '{member}' with {argc} arguments"));
                     }
                 }
             }
@@ -1613,7 +1703,8 @@ fn make_dom_stub(kind: &str) -> RuntimeValue {
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 fn emit_entry_point(out: &mut String) {
-    out.push_str(r#"
+    out.push_str(
+        r#"
 #[unsafe(no_mangle)]
 pub extern "C" fn crush_run() -> *mut std::ffi::c_char {
     let result = crush_fn_main();
@@ -1636,7 +1727,8 @@ pub extern "C" fn crush_run_free(s: *mut std::ffi::c_char) {
         unsafe { drop(std::ffi::CString::from_raw(s)); }
     }
 }
-"#);
+"#,
+    );
 }
 
 #[cfg(test)]
@@ -1655,7 +1747,10 @@ mod tests {
         // No raw quote survives except as part of an escape, and no raw newline:
         for s in ["x\"; std::process::abort(); \"", "a\nb\rc\t", "\0{}"] {
             let e = rust_str_escape(s);
-            assert!(!e.contains('\n') && !e.contains('\r'), "stays one line: {e:?}");
+            assert!(
+                !e.contains('\n') && !e.contains('\r'),
+                "stays one line: {e:?}"
+            );
             let bytes: Vec<char> = e.chars().collect();
             for (i, &c) in bytes.iter().enumerate() {
                 if c == '"' {
@@ -1679,8 +1774,14 @@ mod tests {
         let source = "fn main() { print(\"hello\"); }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
         let rust_src = gen_rust_source(&program).expect("codegen");
-        assert!(rust_src.contains("fn io_print_line"), "generated Rust should contain io_print_line helper");
-        assert!(rust_src.contains("io_print_line(&__refs)"), "io.print should use the newline helper via __refs");
+        assert!(
+            rust_src.contains("fn io_print_line"),
+            "generated Rust should contain io_print_line helper"
+        );
+        assert!(
+            rust_src.contains("io_print_line(&__refs)"),
+            "io.print should use the newline helper via __refs"
+        );
     }
 
     #[test]
@@ -1698,7 +1799,10 @@ mod tests {
         let program = crush_frontend::compile_crush_source(source).expect("compile");
         let rust_src = gen_rust_source(&program).expect("codegen");
         assert!(rust_src.contains("fn io_read_line_opt()"));
-        assert!(rust_src.contains("io_read_line_opt().map_or(RuntimeValue::Null, RuntimeValue::String)"));
+        assert!(
+            rust_src
+                .contains("io_read_line_opt().map_or(RuntimeValue::Null, RuntimeValue::String)")
+        );
     }
 
     #[test]
@@ -1720,7 +1824,10 @@ mod tests {
         let source = "fn main() { let s = \"abc\"; return s[1]; }";
         let program = crush_frontend::compile_crush_source(source).expect("compile");
         let rust_src = gen_rust_source(&program).expect("codegen");
-        assert!(rust_src.contains("if s.is_ascii()"), "string index should have O(1) ASCII fast path");
+        assert!(
+            rust_src.contains("if s.is_ascii()"),
+            "string index should have O(1) ASCII fast path"
+        );
 
         // Verify math_abs uses checked_abs and math_pow handles mixed int/float.
         let func = casm::Function {

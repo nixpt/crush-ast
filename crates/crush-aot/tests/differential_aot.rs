@@ -455,9 +455,9 @@ fn aot_arithmetic_overflow_rejected_consistently() {
     );
 }
 
-// CRUSH-114: `len()` on a string agrees across all five backends
-// (interpreter, portable_vm, FastVM, AOT Rust, AOT C) -- byte length via the
-// shared crush_vm::str_len helper. Before this fix, interpreter/portable
+// CRUSH-114 / CRUSH-467 (#632): `len()` on a string agrees across all five backends
+// (interpreter, portable_vm, FastVM, AOT Rust, AOT C) -- character length via the
+// shared crush_vm::str_len helper. Before CRUSH-114, interpreter/portable
 // errored (`expected array, got str`) while FastVM/AOT returned a length.
 #[test]
 fn aot_len_on_string_agrees() {

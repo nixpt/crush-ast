@@ -1,0 +1,5 @@
+// caps: stdlib, fs
+// expect: true
+fn main() {
+  print(fs.exists("tools/errand/ticket-id-allowlist.txt") == 1)
+}

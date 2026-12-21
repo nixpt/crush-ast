@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use crate::bytecode::{self, *};
 use crate::caps::capabilities;
 use crate::host::HostCaps;
-use crate::vm::{Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult};
+use crate::vm::{
+    Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult, WaitState,
+};
 
 const SLICE_SIZE: usize = 50;
 
@@ -303,6 +305,11 @@ pub(crate) fn parse_exec_lang_stdout(raw: &str) -> ExecLangOutcome {
 /// missing from the object is a loud error naming the variable — never a
 /// silent `null` (the epilogue already fails the guest on an unbound name,
 /// so this is a defensive backstop for a protocol mismatch).
+/// The reserved key a language epilogue uses to describe a declared output it
+/// could not represent (#646), e.g. `{"out": "undefined"}`. It travels in the
+/// same sentinel object as the values so one round trip carries both.
+pub const CRUSH_OUTPUT_ISSUE_KEY: &str = "__crush_output_issue__";
+
 pub(crate) fn exec_lang_outputs(
     spec: &HashMap<String, serde_json::Value>,
     result: &Value,
@@ -312,14 +319,37 @@ pub(crate) fn exec_lang_outputs(
     if out_count == 0 {
         return Ok(Vec::new());
     }
+    let crush_line = spec
+        .get("crush_line")
+        .and_then(|v| v.as_u64())
+        .map(|line| line as u32);
+    // A block that cannot hand a value back is a polyglot-block failure —
+    // `LangRuntimeError` with its own phase — never `UnknownCap`, which
+    // means the capability does not exist (#646).
+    let handed_back = |message: String| VmError::LangRuntimeError {
+        lang: lang.to_string(),
+        message,
+        crush_line,
+        phase: LangFailurePhase::OutputMarshalling,
+    };
     let result_map = match result {
         Value::Map(m) => m.borrow(),
         _ => {
-            return Err(VmError::UnknownCap(format!(
-                "@{lang} block produced no marshaled outputs (expected {out_count})"
+            return Err(handed_back(format!(
+                "the block produced no marshaled outputs (expected {out_count})"
             )));
         }
     };
+    /// What the epilogue said it got instead, when it said anything.
+    fn issue(result_map: &crate::vm::MapStore, name: &str) -> Option<String> {
+        match result_map.get(CRUSH_OUTPUT_ISSUE_KEY) {
+            Some(Value::Map(issues)) => match issues.borrow().get(name) {
+                Some(Value::Str(what)) => Some(what.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     let mut values = Vec::with_capacity(out_count);
     for i in 0..out_count {
         let key = format!("out_{i}");
@@ -327,9 +357,17 @@ pub(crate) fn exec_lang_outputs(
         match result_map.get(name) {
             Some(v) => values.push(v.clone()),
             None => {
-                return Err(VmError::UnknownCap(format!(
-                    "@{lang} block did not produce its declared output `{name}`"
-                )));
+                let tail = "outputs must be null, bool, number, string, array or object";
+                return Err(match issue(&result_map, name) {
+                    Some(what) => handed_back(format!("output `{name}` is {what}; {tail}")),
+                    // A declared name missing from the object is loud naming
+                    // the variable, never a silent `null` (the epilogue
+                    // already fails the guest on an unbound name, so this is
+                    // a defensive backstop for a protocol mismatch).
+                    None => handed_back(format!(
+                        "the block did not produce its declared output `{name}`; {tail}"
+                    )),
+                });
             }
         }
     }
@@ -452,6 +490,82 @@ pub(crate) enum StepAction {
     Finish(VmResult),
     /// Thread finished (RET on non-entry frame → pop; on entry → done).
     Done(Option<Value>),
+    /// Join the innermost runtime scope frame (#176): block until its
+    /// children finish, then collect their results (`drain: false`) or
+    /// discard them (`drain: true`, unwinding on `throw`/`return`/`break`/
+    /// `continue`). Handled in `run_from`, which owns the thread list.
+    ScopeJoin { drain: bool },
+    /// Non-blocking host capability returned `HostCapPoll::Pending`: park this
+    /// green thread until the operation completes.
+    ParkCap {
+        cap_name: String,
+        #[cfg(feature = "transcript")]
+        recorded_args: Vec<Value>,
+        op: Box<dyn crate::host::PendingCapOp>,
+        wake_at: Option<std::time::Instant>,
+    },
+}
+
+/// Wake every thread waiting on `finished` (#176): `AWAIT` waiters get the
+/// finished task's return value pushed (as before); scope-join waiters
+/// ([`WaitState::Scope`]) are cleared WITHOUT a push — the scope op re-runs
+/// and collects the children's results itself.
+fn wake_waiters(threads: &mut [GreenThread], finished: usize, rv: Value) {
+    for (i, thread) in threads.iter_mut().enumerate() {
+        if i == finished {
+            continue;
+        }
+        if matches!(thread.wait, WaitState::Task(id) if id == finished as u64) {
+            thread.wait = WaitState::None;
+            thread.stack.push(rv.clone());
+        } else if matches!(thread.wait, WaitState::Scope(id) if id == finished as u64) {
+            thread.wait = WaitState::None;
+        }
+    }
+}
+
+/// Deliver a scope-registered child's captured failure in the parent task
+/// (#176) — the shared [`crate::vm::deliver_child_error`], taking the
+/// thread's state.
+fn deliver_child_error(
+    thread: &mut GreenThread,
+    err: VmError,
+    thrown: Option<Value>,
+) -> Result<usize, (VmError, Option<Value>)> {
+    crate::vm::deliver_child_error(
+        &mut thread.try_stack,
+        &mut thread.call_stack,
+        &mut thread.stack,
+        &mut thread.captures,
+        err,
+        thrown,
+    )
+}
+
+/// Capture an unhandled fault of `threads[current]` for its enclosing scope
+/// (#176), or return it when it must abort the run. Shared by the
+/// instruction-fault path and the scope-join delivery path, so a scoped
+/// child whose OWN nested scope fails is captured exactly like any other
+/// scoped child failure. Only a `throw` (`Uncaught`) or catchable fault in
+/// a task spawned while a scope frame was open is captured; uncatchable
+/// faults and faults in a task spawned outside any scope (including a
+/// grandchild spawned outside any scope) still abort the run.
+fn capture_child_fault(
+    threads: &mut [GreenThread],
+    current: usize,
+    err: VmError,
+    thrown: Option<Value>,
+) -> Result<(), VmError> {
+    if (matches!(err, VmError::Uncaught(_)) || err.is_catchable()) && threads[current].in_scope {
+        threads[current].error_value = thrown;
+        threads[current].error = Some(err);
+        threads[current].done = true;
+        threads[current].return_value = None;
+        wake_waiters(threads, current, Value::Null);
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// Run a program with the cooperative green-thread scheduler.
@@ -607,25 +721,81 @@ fn run_from(
     loop {
         // --- round-robin: find a runnable thread ---
         let mut any_runnable = false;
+        let mut any_pending_cap = false;
+        let mut earliest_wake: Option<std::time::Instant> = None;
         let start_scan = current;
         loop {
-            // A thread awaiting one that has already finished gets its result
-            // now. The wake-up in `StepAction::Done` only reaches threads that
-            // were already waiting, so `spawn; yield; await` (the task finishing
-            // during the yield) used to block forever and end the program early.
-            if let Some(target) = threads[current].waiting_for {
-                let target = target as usize;
-                if target >= threads.len() || threads[target].done {
-                    let rv = threads
-                        .get(target)
-                        .and_then(|t| t.return_value.clone())
-                        .unwrap_or(Value::Null);
-                    threads[current].waiting_for = None;
-                    threads[current].stack.push(rv);
+            // Wake parked threads whose wait condition has resolved.
+            match &mut threads[current].wait {
+                WaitState::Task(target) => {
+                    let target = *target as usize;
+                    if target >= threads.len() || threads[target].done {
+                        let rv = threads
+                            .get(target)
+                            .and_then(|t| t.return_value.clone())
+                            .unwrap_or(Value::Null);
+                        threads[current].wait = WaitState::None;
+                        threads[current].stack.push(rv);
+                    }
                 }
+                // #176: a scope join waits on its first unfinished child;
+                // wake it WITHOUT pushing a value — the scope op re-runs
+                // and collects the children's results itself.
+                WaitState::Scope(target) => {
+                    let target = *target as usize;
+                    if target >= threads.len() || threads[target].done {
+                        threads[current].wait = WaitState::None;
+                    }
+                }
+                WaitState::Cap { op, wake_at, .. } => match op.poll() {
+                    crate::host::PendingPoll::Ready(res) => {
+                        let WaitState::Cap {
+                            cap_name,
+                            #[cfg(feature = "transcript")]
+                            recorded_args,
+                            ..
+                        } = std::mem::replace(&mut threads[current].wait, WaitState::None)
+                        else {
+                            unreachable!()
+                        };
+                        let mapped = map_host_cap_result(&cap_name, quotas.max_wall_time_ms, res);
+                        #[cfg(feature = "transcript")]
+                        crate::transcript::active::cap(
+                            &cap_name,
+                            &recorded_args,
+                            match &mapped {
+                                Ok(v) => crate::transcript::CapOutcome::Value(v),
+                                Err(e) => crate::transcript::CapOutcome::Error(e),
+                            },
+                        );
+                        match mapped {
+                            Ok(val) => threads[current].stack.push(val),
+                            Err(err) => {
+                                let t = &mut threads[current];
+                                let handler_ip = crate::vm::raise_fault_to_handler(
+                                    err,
+                                    &mut t.try_stack,
+                                    &mut t.call_stack,
+                                    &mut t.stack,
+                                    &mut t.captures,
+                                )?;
+                                t.ip = handler_ip;
+                            }
+                        }
+                    }
+                    crate::host::PendingPoll::Pending { wake_at: next_wake } => {
+                        *wake_at = next_wake;
+                        any_pending_cap = true;
+                        if let Some(w) = next_wake {
+                            earliest_wake =
+                                Some(earliest_wake.map_or(w, |cur| std::cmp::min(cur, w)));
+                        }
+                    }
+                },
+                WaitState::None => {}
             }
             let t = &threads[current];
-            if !t.done && t.waiting_for.is_none() {
+            if !t.done && t.wait.is_none() {
                 any_runnable = true;
                 break;
             }
@@ -635,6 +805,26 @@ fn run_from(
             }
         }
         if !any_runnable {
+            if any_pending_cap {
+                // Every non-done thread is parked on an async host capability:
+                // check wall quota and park the OS thread briefly until the
+                // earliest wake time or a short polling interval.
+                if let Some((deadline, limit_ms)) = wall {
+                    crate::wall::check(deadline, limit_ms)?;
+                }
+                let now = std::time::Instant::now();
+                let mut wait = earliest_wake
+                    .map(|w| w.saturating_duration_since(now))
+                    .unwrap_or(std::time::Duration::from_millis(2))
+                    .min(std::time::Duration::from_millis(5));
+                if let Some((deadline, _)) = wall {
+                    wait = wait.min(deadline.saturating_duration_since(now));
+                }
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+                continue;
+            }
             // Every thread is done or blocked — return main thread result
             // with output from the shared buffer (all threads' prints in order).
             let main = &threads[0];
@@ -721,16 +911,41 @@ fn run_from(
         let action = match action {
             Ok(action) => action,
             Err(err) => {
-                let thread = &mut threads[current];
-                let handler_ip = crate::vm::raise_fault_to_handler(
-                    err,
-                    &mut thread.try_stack,
-                    &mut thread.call_stack,
-                    &mut thread.stack,
-                    &mut thread.captures,
-                )?;
-                fault_caught_at = Some(handler_ip);
-                StepAction::Jump
+                let handler = {
+                    let thread = &mut threads[current];
+                    crate::vm::raise_fault_to_handler(
+                        err,
+                        &mut thread.try_stack,
+                        &mut thread.call_stack,
+                        &mut thread.stack,
+                        &mut thread.captures,
+                    )
+                };
+                match handler {
+                    Ok(handler_ip) => {
+                        fault_caught_at = Some(handler_ip);
+                        StepAction::Jump
+                    }
+                    Err(err) => {
+                        // #176: a `throw` or catchable fault in a
+                        // scope-registered child is captured for the
+                        // enclosing scope instead of aborting the run:
+                        // record it on the child, mark the child done,
+                        // wake its waiters with Null, and keep running.
+                        // The scope join throws the first undelivered
+                        // failure after joining all children. Uncatchable
+                        // faults (quotas, `sys.exit`, capability
+                        // refusals, …) still abort the run, as does any
+                        // fault in a task that is not in a scope.
+                        let thrown = if matches!(err, VmError::Uncaught(_)) {
+                            threads[current].last_thrown.take()
+                        } else {
+                            None
+                        };
+                        capture_child_fault(&mut threads, current, err, thrown)?;
+                        StepAction::Jump
+                    }
+                }
             }
         };
         if let Some(handler_ip) = fault_caught_at {
@@ -761,23 +976,47 @@ fn run_from(
                 let entry = *func_entry
                     .get(fn_name.as_str())
                     .ok_or_else(|| VmError::UnknownFunction(fn_name.clone()))?;
-                threads.push(GreenThread::with_args(entry, args));
+                // #176: a spawn while a scope frame is open registers the
+                // child in the innermost frame, so the scope joins it even
+                // when the spawn happens in a helper function or lambda
+                // called from the scope.
+                let in_scope = if let Some(frame) = threads[current].scope_stack.last_mut() {
+                    frame.children.push(new_id);
+                    true
+                } else {
+                    false
+                };
+                let mut child = GreenThread::with_args(entry, args);
+                child.in_scope = in_scope;
+                threads.push(child);
                 threads[current].stack.push(Value::Handle(new_id));
             }
             StepAction::Finish(result) => {
                 return Ok(result);
+            }
+            StepAction::ParkCap {
+                cap_name,
+                #[cfg(feature = "transcript")]
+                recorded_args,
+                op,
+                wake_at,
+            } => {
+                threads[current].ip = next_ip;
+                threads[current].wait = WaitState::Cap {
+                    cap_name,
+                    #[cfg(feature = "transcript")]
+                    recorded_args,
+                    op,
+                    wake_at,
+                };
+                threads[current].yielded = true;
             }
             StepAction::Done(ret_val) => {
                 threads[current].done = true;
                 threads[current].return_value = ret_val;
                 // Capture return value before iterating to avoid aliasing.
                 let rv = threads[current].return_value.clone().unwrap_or(Value::Null);
-                for (i, thread) in threads.iter_mut().enumerate() {
-                    if i != current && thread.waiting_for == Some(current as u64) {
-                        thread.waiting_for = None;
-                        thread.stack.push(rv.clone());
-                    }
-                }
+                wake_waiters(&mut threads, current, rv);
                 // Go-style semantics (per #174 review): main returning ends the
                 // program. Use `await` on a spawn handle when you need a task
                 // to complete. Output uses the shared buffer, so interleaved
@@ -791,6 +1030,80 @@ fn run_from(
                         stack: threads[0].stack.clone(),
                         return_value: threads[0].return_value.clone(),
                     });
+                }
+            }
+            StepAction::ScopeJoin { drain } => {
+                // #176: join the innermost runtime scope frame. The
+                // instruction re-runs until every child is done: it parks
+                // on the first unfinished child via a `Scope` wait, which
+                // wakes WITHOUT pushing a value, so `ip` stays on this
+                // instruction until the join completes.
+                if threads[current].scope_stack.is_empty() {
+                    return Err(VmError::Unsupported(
+                        "scope_end/scope_drain with no live scope frame".to_string(),
+                    ));
+                }
+                let children: Vec<u64> = threads[current]
+                    .scope_stack
+                    .last()
+                    .unwrap()
+                    .children
+                    .clone();
+                let unfinished = children
+                    .iter()
+                    .copied()
+                    .find(|&id| threads.get(id as usize).map(|t| !t.done).unwrap_or(false));
+                if let Some(child_id) = unfinished {
+                    threads[current].wait = WaitState::Scope(child_id);
+                } else {
+                    // All children done: pop the frame.
+                    threads[current].scope_stack.pop();
+                    if drain {
+                        // Discard results and failures: the in-flight
+                        // throw/return that is unwinding the scope wins.
+                        threads[current].ip = next_ip;
+                    } else {
+                        // Collect results in spawn order; remember the
+                        // first undelivered child failure (if any) to
+                        // throw after joining all children.
+                        let mut results = Vec::with_capacity(children.len());
+                        let mut first_err: Option<(VmError, Option<Value>)> = None;
+                        for &child_id in &children {
+                            let Some(child) = threads.get_mut(child_id as usize) else {
+                                results.push(Value::Null);
+                                continue;
+                            };
+                            if first_err.is_none()
+                                && let Some(e) = child.error.take()
+                            {
+                                first_err = Some((e, child.error_value.take()));
+                            }
+                            results.push(child.return_value.clone().unwrap_or(Value::Null));
+                        }
+                        match first_err {
+                            Some((err, thrown)) => {
+                                // Propagate the child's failure in this
+                                // task (the scope produces no value on
+                                // this path). With no handler the run
+                                // fails with the child's error.
+                                match deliver_child_error(&mut threads[current], err, thrown) {
+                                    Ok(handler_ip) => threads[current].ip = handler_ip,
+                                    // No handler here: route through the same
+                                    // capture path as an instruction fault, so
+                                    // an enclosing scope (this task being a
+                                    // scoped child) captures it, carrying the
+                                    // original thrown value.
+                                    Err((err, thrown)) => {
+                                        capture_child_fault(&mut threads, current, err, thrown)?
+                                    }
+                                }
+                            }
+                            None => {
+                                threads[current].stack.push(Value::new_array(results));
+                                threads[current].ip = next_ip;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1396,8 +1709,8 @@ fn execute_one(
                     let len = arr_rc.borrow().len();
                     push!(Value::Int(len as i64));
                 }
-                // CRUSH-114: len() accepts strings (byte length, shared with
-                // str.len and every other backend via crate::str_len).
+                // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
+                // length, shared with str.len and every other backend via crate::str_len).
                 Value::Str(s) => {
                     push!(Value::Int(crate::str_len::str_len(&s)));
                 }
@@ -1617,6 +1930,77 @@ fn execute_one(
                     crate::block_capture::emit(captures, out_parts, output);
                 }
                 push!(results);
+            } else if !capabilities().contains_key(cap.as_str())
+                && let Some(handler) = host_caps.and_then(|h| h.get(&cap))
+            {
+                // Non-blocking host capability path (Track A): start_async may
+                // return Pending so this green thread parks instead of blocking
+                // the OS thread.
+                #[cfg(feature = "transcript")]
+                let recorded_args = args.clone();
+                #[allow(clippy::question_mark)]
+                if let Err(e) = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas) {
+                    #[cfg(feature = "transcript")]
+                    crate::transcript::active::cap(
+                        &cap,
+                        &recorded_args,
+                        crate::transcript::CapOutcome::Error(&e),
+                    );
+                    return Err(e);
+                }
+                let spec = handler.spec();
+                if let Some(expected) = spec.argc
+                    && args.len() != expected
+                {
+                    let e = VmError::CapArity {
+                        cap: cap.clone(),
+                        expected,
+                        got: args.len(),
+                    };
+                    #[cfg(feature = "transcript")]
+                    crate::transcript::active::cap(
+                        &cap,
+                        &recorded_args,
+                        crate::transcript::CapOutcome::Error(&e),
+                    );
+                    return Err(e);
+                }
+                let deadline_ms = match crate::wall::remaining_ms_checked(quotas.max_wall_time_ms) {
+                    Ok(ms) => ms,
+                    Err(e) => {
+                        #[cfg(feature = "transcript")]
+                        crate::transcript::active::cap(
+                            &cap,
+                            &recorded_args,
+                            crate::transcript::CapOutcome::Error(&e),
+                        );
+                        return Err(e);
+                    }
+                };
+                match handler.start_async(args, deadline_ms) {
+                    crate::host::HostCapPoll::Ready(res) => {
+                        let mapped = map_host_cap_result(&cap, quotas.max_wall_time_ms, res);
+                        #[cfg(feature = "transcript")]
+                        crate::transcript::active::cap(
+                            &cap,
+                            &recorded_args,
+                            match &mapped {
+                                Ok(v) => crate::transcript::CapOutcome::Value(v),
+                                Err(e) => crate::transcript::CapOutcome::Error(e),
+                            },
+                        );
+                        push!(mapped?);
+                    }
+                    crate::host::HostCapPoll::Pending { op, wake_at } => {
+                        return Ok(StepAction::ParkCap {
+                            cap_name: cap,
+                            #[cfg(feature = "transcript")]
+                            recorded_args,
+                            op,
+                            wake_at,
+                        });
+                    }
+                }
             } else {
                 // CRUSH-165: `dispatch_cap` consumes the args; keep a copy to hash.
                 #[cfg(feature = "transcript")]
@@ -1992,7 +2376,11 @@ fn execute_one(
                 push!(err_val);
                 return Ok(StepAction::Jump);
             }
-            return Err(VmError::Uncaught(err_val.as_text()));
+            let text = err_val.as_text();
+            // Stash the original value so a scope-registered child's throw
+            // reaches the scope end unchanged (#176).
+            thread.last_thrown = Some(err_val);
+            return Err(VmError::Uncaught(text));
         }
         STR_CONTAINS | STR_STARTS_WITH | STR_ENDS_WITH => {
             let needle = pop!();
@@ -2240,13 +2628,33 @@ fn execute_one(
         AWAIT => {
             let handle = pop!();
             if let Value::Handle(target_id) = handle {
-                thread.waiting_for = Some(target_id);
+                thread.wait = WaitState::Task(target_id);
                 // Scheduler will skip this thread until target finishes
                 return Ok(StepAction::Continue);
             }
             // Not a handle: `await v` returns `v` itself (JS semantics, issue
             // #251) — pop it and push it straight back, unchanged.
             push!(handle);
+        }
+        // #176: runtime scope frames for `scope { ... }`.
+        SCOPE_BEGIN => {
+            // Push a frame; `spawn` while it is innermost registers the
+            // child in it (dynamic membership — a helper or lambda called
+            // from the scope joins it too).
+            thread.scope_stack.push(crate::vm::ScopeFrame {
+                children: Vec::new(),
+            });
+        }
+        SCOPE_END => {
+            // Join the innermost frame, collecting results. The scheduler
+            // (`StepAction::ScopeJoin`) owns the thread list, so it does
+            // the join; this arm just requests it.
+            return Ok(StepAction::ScopeJoin { drain: false });
+        }
+        SCOPE_DRAIN => {
+            // Join the innermost frame, discarding results and failures
+            // (unwinding on `throw`/`return`/`break`/`continue`).
+            return Ok(StepAction::ScopeJoin { drain: true });
         }
         HALT => {
             return Ok(StepAction::Finish(VmResult {
@@ -2265,7 +2673,6 @@ fn execute_one(
 }
 
 // ---- helper functions (inlined from vm.rs for independence) ----
-
 
 pub(crate) fn need_array(v: Value) -> Result<std::rc::Rc<std::cell::RefCell<Vec<Value>>>, VmError> {
     match v {
@@ -2539,6 +2946,9 @@ fn dispatch_cap(
                 crate::block_capture::emit(captures, out_parts, text);
                 Ok(None)
             }
+            // Issue #636: a barrier — the streaming runner flushes per part,
+            // so everything emitted before this call is already out.
+            "io.flush" => Ok(None),
             "py.print_sep_end" => {
                 crate::vm::reject_func_print(&args)?;
                 let line = crate::io_print::format_py_print_sep_end(&args);
@@ -2674,7 +3084,8 @@ fn dispatch_cap(
                 Ok(Some(Value::Int(character as i64)))
             }
             "make_range" => crate::make_range::make_range_values(&args).map(Some),
-            "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" => {
+            "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
+            | "map_get" => {
                 crate::receiver_builtins::call_cap(cap, &args).map(Some)
             }
             _ => Err(VmError::UnknownCap(cap.to_string())),
@@ -2694,31 +3105,40 @@ fn dispatch_cap(
                 got: args.len(),
             });
         }
-        return match handler
-            .call_with_deadline(
-                args,
-                crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
-            )
-        {
-            // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
-            // leaves Null: the compiler only knows the built-ins' arity, so it pops
-            // the result of every host call, and `let x = fs.write(..)` stores one
-            // (CRUSH-183: these used to end every program with `stack underflow`).
-            Ok(v) => Ok(Some(v.unwrap_or(Value::Null))),
-            Err(crate::host::HostCapError::Timeout) => Err(VmError::CapTimeout {
-                cap: cap.to_string(),
-                limit_ms: quotas.max_wall_time_ms,
-            }),
-            Err(crate::host::HostCapError::Message(msg)) => Err(VmError::cap_failed(cap, msg)),
-            Err(crate::host::HostCapError::TimedOut {
-                timeout_ms,
-                message,
-            }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
-            Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
-        };
+        let res = handler.call_with_deadline(
+            args,
+            crate::wall::remaining_ms_checked(quotas.max_wall_time_ms)?,
+        );
+        return map_host_cap_result(cap, quotas.max_wall_time_ms, res).map(Some);
     }
 
     Err(VmError::UnknownCap(cap.to_string()))
+}
+
+/// Map a `HostCap` result into the VM's stack value or error (shared by sync
+/// `dispatch_cap` and async `WaitState::Cap` completion).
+pub(crate) fn map_host_cap_result(
+    cap: &str,
+    max_wall_time_ms: u64,
+    res: Result<Option<Value>, crate::host::HostCapError>,
+) -> Result<Value, VmError> {
+    match res {
+        // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
+        // leaves Null: the compiler only knows the built-ins' arity, so it pops
+        // the result of every host call, and `let x = fs.write(..)` stores one
+        // (CRUSH-183: these used to end every program with `stack underflow`).
+        Ok(v) => Ok(v.unwrap_or(Value::Null)),
+        Err(crate::host::HostCapError::Timeout) => Err(VmError::CapTimeout {
+            cap: cap.to_string(),
+            limit_ms: max_wall_time_ms,
+        }),
+        Err(crate::host::HostCapError::Message(msg)) => Err(VmError::cap_failed(cap, msg)),
+        Err(crate::host::HostCapError::TimedOut {
+            timeout_ms,
+            message,
+        }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+        Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
+    }
 }
 
 #[cfg(test)]
@@ -2910,6 +3330,76 @@ mod wall_clock_limit_tests {
             }
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    // #646: a polyglot block that ran but cannot hand a declared output back
+    // is a polyglot failure (`LangRuntimeError` with `OutputMarshalling`),
+    // naming the value — never `UnknownCap`, which means "no such
+    // capability", and never a bare "did not produce its output".
+    #[test]
+    fn unrepresentable_exec_lang_output_is_a_polyglot_error_not_unknown_cap() {
+        use crate::vm::{LangFailurePhase, MapStore, Value, VmError};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let spec: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+            "lang": "javascript",
+            "out_count": 1,
+            "out_0": "out",
+            "crush_line": 4,
+        }))
+        .expect("spec");
+
+        // What a JS epilogue sends when the block bound `out` to `undefined`.
+        let mut issues = MapStore::new();
+        issues.insert("out".to_string(), Value::Str("undefined".to_string()));
+        let mut result = MapStore::new();
+        result.insert(
+            CRUSH_OUTPUT_ISSUE_KEY.to_string(),
+            Value::Map(Rc::new(RefCell::new(issues))),
+        );
+        let err = exec_lang_outputs(
+            &spec,
+            &Value::Map(Rc::new(RefCell::new(result))),
+            "javascript",
+        )
+        .expect_err("an unrepresentable output must be refused");
+        match &err {
+            VmError::LangRuntimeError {
+                phase,
+                message,
+                crush_line,
+                ..
+            } => {
+                assert_eq!(*phase, LangFailurePhase::OutputMarshalling);
+                assert_eq!(*crush_line, Some(4));
+                assert!(message.contains("output `out` is undefined"), "{message}");
+                assert!(
+                    message.contains("outputs must be null, bool, number, string, array or object"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected a polyglot error, got {other:?}"),
+        }
+        assert!(!err.to_string().contains("unknown capability"), "{err}");
+        assert!(
+            err.to_string().contains("could not hand back its output"),
+            "{err}"
+        );
+
+        // Without an issue description (a protocol mismatch) the message
+        // still names the output — never a silent null.
+        let err = exec_lang_outputs(
+            &spec,
+            &Value::Map(Rc::new(RefCell::new(MapStore::new()))),
+            "javascript",
+        )
+        .expect_err("a missing output must be refused");
+        assert!(
+            err.to_string()
+                .contains("did not produce its declared output `out`"),
+            "{err}"
+        );
     }
 
     // CRUSH-18 regression (green-thread scheduler side — see

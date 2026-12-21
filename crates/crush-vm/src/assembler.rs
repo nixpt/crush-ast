@@ -482,6 +482,10 @@ pub fn disassemble(program: &Program) -> String {
         (SPAWN, "SPAWN"),
         (YIELD, "YIELD"),
         (AWAIT, "AWAIT"),
+        // #176: runtime scope frames.
+        (SCOPE_BEGIN, "SCOPE_BEGIN"),
+        (SCOPE_END, "SCOPE_END"),
+        (SCOPE_DRAIN, "SCOPE_DRAIN"),
         (STR_CONTAINS, "STR_CONTAINS"),
         (STR_SPLIT, "STR_SPLIT"),
         (STR_REPLACE, "STR_REPLACE"),
@@ -699,6 +703,10 @@ fn opcode_for(name: &str) -> Option<u8> {
         "SPAWN" => Some(SPAWN),
         "YIELD" => Some(YIELD),
         "AWAIT" => Some(AWAIT),
+        // #176: runtime scope frames.
+        "SCOPE_BEGIN" => Some(SCOPE_BEGIN),
+        "SCOPE_END" => Some(SCOPE_END),
+        "SCOPE_DRAIN" => Some(SCOPE_DRAIN),
         "AI_QUERY" => Some(AI_QUERY),
         "AI_SYNTHESIZE" => Some(AI_SYNTHESIZE),
         "AI_AGENT_DELEGATION" => Some(AI_AGENT_DELEGATION),

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Crush ExecutionTrace",
+  "type": "object",
+  "required": ["program", "events"],
+  "properties": {
+    "program": { "type": "string" },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["t_ms", "fiber", "kind"],
+        "properties": {
+          "t_ms": { "type": "integer" },
+          "fiber": { "type": "string" },
+          "kind": { "type": "string" },
+          "node_id": { "type": ["string", "null"] },
+          "instruction": { "type": ["string", "null"] },
+          "values": { "type": "object" }
+        }
+      }
+    }
+  }
+}

@@ -14,7 +14,10 @@ use rust_support::{Engine, Outcome, check, corpus};
 fn run_crush(source: &str) -> anyhow::Result<String> {
     let vm = compile_rust_source(source)?;
     let result = Runtime::with_quotas(crush_vm::Quotas {
-        max_steps: 500_000,
+        // Recursive fixtures with width-normalized returns execute a few
+        // more instructions per call than their unwrapped twins did; the
+        // quota is a runaway guard, not a policy line (#624 review).
+        max_steps: 2_000_000,
         ..Default::default()
     })
     .with_host_caps(HostCapsBuilder::new().stdlib(true).build())

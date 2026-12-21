@@ -1,0 +1,297 @@
+// tickets.crush — ticket-ID uniqueness check and next-number allocation.
+// A faithful port of xtask/src/ticket_ids.rs + xtask/src/ticket_id.rs
+// (CRUSH-286): the two implementations must agree until xtask is deleted
+// (errand design, P3).
+//
+// An ID is the whole filename prefix before the slug:
+// `CRUSH-<digits>[<lowercase letter>]` (e.g. `CRUSH-42`, `CRUSH-30a`) plus
+// namespaced series of the same shape (`CRUSH-zorro-10`, `CRUSH-xps-3`). A
+// letter suffix makes a distinct ID; namespaced IDs only clash with
+// themselves. Non-ticket names (`CRUSH-INDEX-…`, `CRUSHSDK-1`) have no ID.
+// Duplicates that predate the check are grandfathered through the
+// allowlist file; every new duplicate fails.
+//
+// Usage (grants: fs for `check`, fs+process for `next`):
+//
+//   tickets.crush check <tickets-dir> <archive-dir> <allowlist>
+//   tickets.crush next  <tickets-dir> <archive-dir>
+//
+// Output: NDJSON diagnostic records on stderr (via diag.crush), human
+// summaries on stdout, warnings on stderr. `check` exits 0 clean / 1 on
+// clashes or stale allowlist entries; `next` prints only the allocated
+// `CRUSH-<N>` on stdout.
+//
+// #626 workaround: 0.13.0 has no `has_key`, so every map access here uses
+// keys that are known to exist.
+
+import diag
+
+fn is_digit(c) {
+  return c >= "0" && c <= "9"
+}
+
+fn is_lower(c) {
+  return c >= "a" && c <= "z"
+}
+
+fn is_upper(c) {
+  return c >= "A" && c <= "Z"
+}
+
+fn is_alnum(c) {
+  return is_digit(c) || is_lower(c) || is_upper(c)
+}
+
+// Parse an ID at the start of `text`, "" when there is none. The character
+// after the ID must not be alphanumeric, so `CRUSH-12ab` is rejected while
+// `CRUSH-12a-…`, `CRUSH-12: …` and a trailing `CRUSH-12` are accepted.
+pub fn parse_id_at(text) {
+  if str.starts_with(text, "CRUSH-") == false {
+    return ""
+  }
+  let rest = str.substring(text, 6, collections.len(text))
+  let n = collections.len(rest)
+  let i = 0
+  while i < n && is_lower(str.char_at(rest, i)) {
+    i = i + 1
+  }
+  if i > 0 && i < n && str.char_at(rest, i) == "-" && i + 1 < n && is_digit(str.char_at(rest, i + 1)) {
+    i = i + 1
+  } else {
+    i = 0
+  }
+  let digit_start = i
+  while i < n && is_digit(str.char_at(rest, i)) {
+    i = i + 1
+  }
+  if i == digit_start {
+    return ""
+  }
+  if i < n && is_lower(str.char_at(rest, i)) {
+    i = i + 1
+  }
+  if i < n && is_alnum(str.char_at(rest, i)) {
+    return ""
+  }
+  return str.substring(text, 0, 6 + i)
+}
+
+pub fn parse_ticket_id(file_name) {
+  // xtask splits the basename off first (rsplit on / and \); path.basename
+  // is the same for /-separated paths.
+  return parse_id_at(path.basename(file_name))
+}
+
+// Every ticket ID mentioned in arbitrary text (branch names, PR titles),
+// in order of appearance, duplicates included. Same scan as xtask's
+// `extract_ticket_ids`: on a failed candidate the search resumes after the
+// `CRUSH-` prefix, so an ID later inside the same chunk is still found.
+pub fn extract_ids(text) {
+  let ids = []
+  let rest = text
+  let searching = true
+  while searching {
+    let pos = str.index_of(rest, "CRUSH-")
+    if pos < 0 {
+      searching = false
+    } else {
+      let candidate = str.substring(rest, pos, collections.len(rest))
+      let id = parse_id_at(candidate)
+      if id == "" {
+        rest = str.substring(rest, pos + 6, collections.len(rest))
+      } else {
+        ids.push(id)
+        rest = str.substring(rest, pos + collections.len(id), collections.len(rest))
+      }
+    }
+  }
+  return ids
+}
+
+// The number of a plain-series ID (`CRUSH-42`, `CRUSH-30a`), or -1 for
+// namespaced IDs (`CRUSH-zorro-10`), which allocate in their own series.
+pub fn plain_number(id) {
+  if str.starts_with(id, "CRUSH-") == false {
+    return -1
+  }
+  let rest = str.substring(id, 6, collections.len(id))
+  if str.contains(rest, "-") {
+    return -1
+  }
+  let n = collections.len(rest)
+  let i = 0
+  while i < n && is_digit(str.char_at(rest, i)) {
+    i = i + 1
+  }
+  if i == 0 {
+    return -1
+  }
+  if i < n {
+    if i + 1 == n && is_lower(str.char_at(rest, i)) {
+      // exactly one lowercase suffix: fine
+    } else {
+      return -1
+    }
+  }
+  return conv.parse_int(str.substring(rest, 0, i), 10)
+}
+
+// Next free plain-series number: one past the highest plain number, or 1.
+pub fn next_free_number(ids) {
+  let max = 0
+  for id in ids {
+    let num = plain_number(id)
+    if num > max {
+      max = num
+    }
+  }
+  return max + 1
+}
+
+// Allowlist: one ID per line, `#` starts a comment, anything after the ID
+// on a line is a justification note.
+pub fn parse_allowlist(text) {
+  let ids = []
+  for line in str.split(text, "\n") {
+    let head = line
+    let cut = str.index_of(line, "#")
+    if cut >= 0 {
+      head = str.substring(line, 0, cut)
+    }
+    let entry = str.trim(head)
+    if collections.len(entry) > 0 {
+      let parts = str.split(entry, " ")
+      let first = parts[0]
+      if collections.len(first) > 0 && collections.includes(ids, first) == 0 {
+        ids.push(first)
+      }
+    }
+  }
+  return ids
+}
+
+// File paths under `dir` (which may be missing), recursively. `fs.list`
+// sorts, and the recursion is per directory in sorted order, so the walk
+// yields paths in sorted order already.
+pub fn collect_under(dir, out) {
+  if fs.exists(dir) == 0 {
+    return
+  }
+  for name in fs.list(dir) {
+    let child = dir + "/" + name
+    if fs.is_dir(child) == 1 {
+      collect_under(child, out)
+    } else {
+      out.push(child)
+    }
+  }
+}
+
+// `(id, path)` entries as `id~path` strings, sorted — the same ordering
+// xtask's BTreeMap iteration gives the clash scan.
+pub fn collect_entries(dirs) {
+  let files = []
+  for d in dirs {
+    collect_under(d, files)
+  }
+  let entries = []
+  for p in files {
+    let id = parse_ticket_id(path.basename(p))
+    if id != "" {
+      entries.push(id + "~" + p)
+    }
+  }
+  return text.sort(entries)
+}
+
+// Every ID carried by more than one distinct file, as
+// `{"id": …, "files": […]}` maps sorted by ID.
+pub fn multi_groups(entries) {
+  let groups = []
+  let n = collections.len(entries)
+  let i = 0
+  while i < n {
+    let entry = entries[i]
+    let sep = str.index_of(entry, "~")
+    let id = str.substring(entry, 0, sep)
+    let files = [str.substring(entry, sep + 1, collections.len(entry))]
+    let j = i + 1
+    let same = true
+    while j < n && same {
+      let nxt = entries[j]
+      let nsep = str.index_of(nxt, "~")
+      if str.substring(nxt, 0, nsep) == id {
+        files.push(str.substring(nxt, nsep + 1, collections.len(nxt)))
+        j = j + 1
+      } else {
+        same = false
+      }
+    }
+    if collections.len(files) > 1 {
+      groups.push({"id": id, "files": files})
+    }
+    i = j
+  }
+  return groups
+}
+
+fn files_text(files) {
+  let out = ""
+  for f in files {
+    if out != "" {
+      out = out + ", "
+    }
+    out = out + f
+  }
+  return out
+}
+
+fn cmd_check(args) {
+  let dirs = [args[1], args[2]]
+  let allowlist_path = args[3]
+  let allowlist_text = ""
+  try {
+    allowlist_text = fs.read(allowlist_path)
+  } catch err {
+    diag.emit_diag(diag.code_io(), "error", allowlist_path, "", "", "cannot read the allow-list", "the file is tracked; restore it (cargo test -p xtask expects it too)")
+    sys.exit(1)
+  }
+  let allowlist = parse_allowlist(allowlist_text)
+  let groups = multi_groups(collect_entries(dirs))
+  let dup_ids = []
+  for g in groups {
+    dup_ids.push(g["id"])
+  }
+  let bad = 0
+  for g in groups {
+    if collections.includes(allowlist, g["id"]) == 0 {
+      bad = bad + 1
+      diag.emit_diag(diag.code_audit(), "error", g["files"][0], "", "", "duplicate ticket ID " + g["id"] + ": " + files_text(g["files"]), "renumber the newer file; get a free number with `errand run tickets-next`")
+    }
+  }
+  for id in allowlist {
+    if collections.includes(dup_ids, id) == 0 {
+      bad = bad + 1
+      diag.emit_diag(diag.code_audit(), "error", allowlist_path, "", "", "allow-list entry " + id + " is no longer a duplicate - remove it", "never renumber old tickets just to shrink the list; this one is stale")
+    }
+  }
+  if bad > 0 {
+    diag.emit_diag(diag.code_audit(), "error", "", "", "", "tickets check: FAILED - duplicate ticket IDs (renumber the newer file)", "")
+    sys.exit(1)
+  }
+  print("tickets check: ok - no duplicate ticket IDs (" + conv.to_str(collections.len(allowlist)) + " grandfathered)")
+  sys.exit(0)
+}
+
+fn main() {
+  let args = sys.args()
+  if collections.len(args) < 4 {
+    io.eprint("usage: tickets.crush check <tickets-dir> <archive-dir> <allowlist>")
+    sys.exit(2)
+  }
+  if args[0] == "check" {
+    cmd_check(args)
+  }
+  io.eprint("usage: tickets.crush check <tickets-dir> <archive-dir> <allowlist>")
+  sys.exit(2)
+}

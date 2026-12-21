@@ -79,18 +79,18 @@ fn arr_get_and_len() {
     assert_eq!(r.stack, vec![Value::Int(10)]);
 }
 
-// CRUSH-114: len() accepts strings on every backend (byte length, shared
-// with str.len via crate::str_len — not chars().count()).
+// CRUSH-114 / #632: len() accepts strings on every backend (character length,
+// shared with str.len via crate::str_len).
 #[test]
 fn arr_len_accepts_strings() {
     let r = run_src("PUSH_STR \"abc\"\nARR_LEN\nHALT");
     assert_eq!(r.stack, vec![Value::Int(3)]);
     let r = run_src("PUSH_STR \"\"\nARR_LEN\nHALT");
     assert_eq!(r.stack, vec![Value::Int(0)]);
-    // "héllo": 5 chars, 6 bytes — pinned to bytes to match str.len,
-    // FastVM, JIT, and both AOT backends.
+    // "héllo": 5 Unicode scalar values (6 UTF-8 bytes), matching str.len,
+    // FastVM, JIT, and both AOT backends (#632).
     let r = run_src("PUSH_STR \"héllo\"\nARR_LEN\nHALT");
-    assert_eq!(r.stack, vec![Value::Int(6)]);
+    assert_eq!(r.stack, vec![Value::Int(5)]);
     // Arrays are unchanged.
     let r = run_src("PUSH 1\nPUSH 2\nPUSH 3\nNEW_ARRAY 3\nARR_LEN\nHALT");
     assert_eq!(r.stack, vec![Value::Int(3)]);

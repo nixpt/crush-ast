@@ -22,11 +22,25 @@ fn slice_colon(t: &Token) -> bool {
     matches!(t, Token::Colon(_) | Token::DoubleColon(_))
 }
 
+/// Default maximum recursive nesting depth for blocks and expressions.
+///
+/// Set to 2048 so legitimate deep generated code and `jit_source_stack` tests
+/// (~1024 nested expressions) parse cleanly while adversarial nesting still
+/// stops with a parse error instead of unbounded recursion. In release builds
+/// (~1–2 KiB/frame) 2048 levels fit within the default 8 MiB main-thread stack;
+/// in unoptimized debug builds (~16–24 KiB/frame) reaching the full 2048 limit
+/// requires a larger thread stack (e.g. 64 MiB) or a lower [`Parser::with_max_depth`].
+pub const DEFAULT_MAX_PARSE_DEPTH: usize = 2048;
+
 /// Parser for Crush language with error recovery
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     errors: Vec<ParseError>,
+    /// Current recursive nesting depth (expressions + blocks).
+    depth: usize,
+    /// Maximum allowed recursive nesting depth.
+    max_depth: usize,
     /// Declared structs (name → field names), pre-scanned so `Name { ... }` is
     /// a struct literal only for a declared struct — never for `if x { ... }`.
     structs: HashMap<String, Vec<String>>,
@@ -39,15 +53,44 @@ pub struct Parser {
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        let structs = Self::scan_struct_decls(&tokens);
+        Self::new_with_structs(tokens, HashMap::new())
+    }
+
+    pub fn new_with_structs(
+        tokens: Vec<Token>,
+        mut known_structs: HashMap<String, Vec<String>>,
+    ) -> Self {
+        known_structs.extend(Self::scan_struct_decls(&tokens));
         Self {
             tokens,
             pos: 0,
             errors: Vec::new(),
-            structs,
+            depth: 0,
+            max_depth: DEFAULT_MAX_PARSE_DEPTH,
+            structs: known_structs,
             module_mode: false,
             toplevel: Vec::new(),
         }
+    }
+
+    /// Override the maximum recursive nesting depth for this parser instance.
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    fn enter_depth(&mut self) -> Result<(), ()> {
+        if self.depth >= self.max_depth {
+            let (line, col) = self.get_location(self.peek());
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: format!("maximum nesting depth ({}) exceeded", self.max_depth),
+            });
+            return Err(());
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     /// `struct Name { a: T, b: U }` anywhere in the token stream → `Name → [a, b]`.
@@ -183,9 +226,19 @@ impl Parser {
 
     /// Parse source code into a Program with error recovery
     pub fn parse(source: &str) -> Result<Program, Vec<ParseError>> {
+        Self::parse_with_structs(source, &HashMap::new())
+    }
+
+    /// Parse source code with previously declared structs pre-populated (used by
+    /// `crush-repl` so `Point { x: 1, y: 2 }` parses as a struct literal on a
+    /// line after `struct Point { x, y }`).
+    pub fn parse_with_structs(
+        source: &str,
+        known_structs: &HashMap<String, Vec<String>>,
+    ) -> Result<Program, Vec<ParseError>> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize().map_err(|e| vec![e])?;
-        let mut parser = Self::new(tokens);
+        let mut parser = Self::new_with_structs(tokens, known_structs.clone());
         match parser.parse_program() {
             Ok(program) => {
                 if parser.errors.is_empty() {
@@ -322,6 +375,11 @@ impl Parser {
             Token::And(loc) => (loc.line, loc.col),
             Token::Or(loc) => (loc.line, loc.col),
             Token::Not(loc) => (loc.line, loc.col),
+            Token::BitAnd(loc) => (loc.line, loc.col),
+            Token::BitXor(loc) => (loc.line, loc.col),
+            Token::BitNot(loc) => (loc.line, loc.col),
+            Token::Shl(loc) => (loc.line, loc.col),
+            Token::Shr(loc) => (loc.line, loc.col),
             Token::Assign(loc) => (loc.line, loc.col),
             Token::Pipe(loc) => (loc.line, loc.col),
             Token::Bar(loc) => (loc.line, loc.col),
@@ -1097,6 +1155,7 @@ impl Parser {
 
     /// Parse a block of statements with error recovery
     fn parse_block(&mut self) -> Result<Vec<Statement>, ()> {
+        self.enter_depth()?;
         let mut statements = Vec::new();
 
         while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
@@ -1117,6 +1176,7 @@ impl Parser {
             self.skip_newlines();
         }
 
+        self.depth -= 1;
         Ok(statements)
     }
 
@@ -1922,7 +1982,10 @@ impl Parser {
 
     /// Parse expression (Pratt parser)
     fn parse_expression(&mut self) -> Result<Expression, ()> {
-        self.parse_expression_with_precedence(0)
+        self.enter_depth()?;
+        let res = self.parse_expression_with_precedence(0);
+        self.depth -= 1;
+        res
     }
 
     /// Parse expression with given minimum precedence
@@ -1944,6 +2007,16 @@ impl Parser {
                 Token::Gt(_) => (">", 50, false),
                 Token::Lte(_) => ("<=", 50, false),
                 Token::Gte(_) => (">=", 50, false),
+                // Bitwise (CRUSH-378): Python precedence, matching the CAST
+                // path from #425 — `|` binds tighter than comparisons,
+                // shifts bind tighter than `&` but looser than `+ -`, so
+                // `1 + 2 << 1` is `(1 + 2) << 1` and `a | b == c` is
+                // `(a | b) == c`, exactly as Python parses them.
+                Token::Bar(_) => ("|", 55, false),
+                Token::BitXor(_) => ("^", 56, false),
+                Token::BitAnd(_) => ("&", 57, false),
+                Token::Shl(_) => ("<<", 58, false),
+                Token::Shr(_) => (">>", 58, false),
                 Token::Plus(_) => ("+", 60, false),
                 Token::Minus(_) => ("-", 60, false),
                 Token::Star(_) => ("*", 70, false),
@@ -2198,6 +2271,29 @@ impl Parser {
                 }
             } else {
                 // Binary operator
+                // `a += 1` / `a &= 10`: compound assignment is not
+                // supported. The lexer produces `<op>` then `=` and the
+                // RHS parse would die with the generic "unexpected token
+                // in expression: `=`". Catch it here, where the operator
+                // and the left side are known, and say what to write
+                // instead (#655 nit 2; pins #450).
+                if matches!(self.peek(), Token::Assign(_))
+                    && matches!(
+                        op,
+                        "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | "&&" | "||"
+                    )
+                {
+                    let (line, col) = self.get_location(self.peek());
+                    let msg = match &left {
+                        Expression::Var { name, .. } => format!(
+                            "compound assignment isn't supported; write `{name} = {name} {op} ...`"
+                        ),
+                        _ => format!("compound assignment isn't supported; write `x = x {op} ...`"),
+                    };
+                    self.errors
+                        .push(ParseError::UnexpectedToken { line, col, msg });
+                    return Err(());
+                }
                 let right = self.parse_expression_with_precedence(next_min_prec)?;
                 Expression::BinaryOp {
                     operator: op.to_string(),
@@ -2332,6 +2428,12 @@ impl Parser {
                 // Stamp the identifier's own position, before advancing past it.
                 let ident_meta = self.make_meta();
                 self.advance();
+                // Contextual `scope { ... }` structured-concurrency block (#176).
+                // Only triggers when `scope` is followed immediately by `{`, so
+                // `let scope = ...`, `fn f(scope)`, and `obj.scope` stay valid.
+                if n == "scope" && matches!(self.peek(), Token::LBrace(_)) {
+                    return self.parse_scope_expression(ident_meta);
+                }
                 if self.structs.contains_key(&n) && matches!(self.peek(), Token::LBrace(_)) {
                     return self.parse_struct_literal(n);
                 }
@@ -2389,6 +2491,17 @@ impl Parser {
                     meta: self.make_meta(),
                 })
             }
+            // Bitwise NOT (CRUSH-378): `~a` is `-a - 1` on i64, Int only
+            // (the semantic checker enforces it, as for the binary ops).
+            Token::BitNot(_) => {
+                self.advance();
+                let operand = self.parse_unary_operand()?;
+                Ok(Expression::UnaryOp {
+                    operator: "~".to_string(),
+                    operand: Box::new(operand),
+                    meta: self.make_meta(),
+                })
+            }
             Token::Await(_) => {
                 self.advance();
                 let expr = self.parse_expression()?;
@@ -2439,15 +2552,36 @@ impl Parser {
         }
     }
 
+    /// Parse a structured concurrency scope expression: `scope { ... }` (#176).
+    fn parse_scope_expression(
+        &mut self,
+        meta: HashMap<String, serde_json::Value>,
+    ) -> Result<Expression, ()> {
+        self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
+        self.skip_newlines();
+        let body = self.parse_block()?;
+        self.expect(Token::RBrace(SourceLocation { line: 0, col: 0 }))?;
+        Ok(Expression::Scope { body, meta })
+    }
+
     /// Parse array literal: [1, 2, 3]
     fn parse_array_literal(&mut self) -> Result<Expression, ()> {
         self.expect(Token::LBracket(SourceLocation { line: 0, col: 0 }))?;
 
+        // Array literals may span lines (CRUSH-345): newlines are skipped
+        // where an element is expected and before the `,`/`]` decision after
+        // an element, mirroring the map literal. A trailing comma before `]`
+        // is accepted, as before.
         let mut elements = Vec::new();
-        while !matches!(self.peek(), Token::RBracket(_)) && !matches!(self.peek(), Token::EOF(_)) {
+        loop {
+            self.skip_newlines();
+            if matches!(self.peek(), Token::RBracket(_)) || matches!(self.peek(), Token::EOF(_)) {
+                break;
+            }
             let elem = self.parse_expression()?;
             elements.push(elem);
 
+            self.skip_newlines();
             if matches!(self.peek(), Token::Comma(_)) {
                 self.advance();
             } else {
@@ -2464,11 +2598,20 @@ impl Parser {
     }
 
     /// Parse object literal: {name: "value", age: 30}
+    ///
+    /// Map literals may span lines (CRUSH-345): newlines are skipped where a
+    /// property name is expected and before the `,`/`}` decision after a
+    /// value, mirroring how arrays and call arguments cross line breaks. A
+    /// trailing comma before `}` is accepted, as in arrays.
     fn parse_object_literal(&mut self) -> Result<Expression, ()> {
         self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
 
         let mut properties = Vec::new();
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
+        loop {
+            self.skip_newlines();
+            if matches!(self.peek(), Token::RBrace(_)) || matches!(self.peek(), Token::EOF(_)) {
+                break;
+            }
             let key = match self.peek() {
                 Token::Ident(n, _) => {
                     let name = n.clone();
@@ -2497,6 +2640,7 @@ impl Parser {
             let value = self.parse_expression()?;
             properties.push((key, value));
 
+            self.skip_newlines();
             if matches!(self.peek(), Token::Comma(_)) {
                 self.advance();
             } else {
@@ -4453,5 +4597,146 @@ fn heavy() {
         assert!(Parser::parse("let v = obj.!(1)").is_err());
         assert!(Parser::parse("let v = obj.&&").is_err());
         assert!(Parser::parse("let v = obj.||").is_err());
+    }
+
+    /// S-expression shape of an expression, for precedence assertions.
+    fn shape(expr: &Expression) -> String {
+        match expr {
+            Expression::IntLiteral { value, .. } => value.to_string(),
+            Expression::Var { name, .. } => name.clone(),
+            Expression::UnaryOp {
+                operator, operand, ..
+            } => format!("({} {})", operator, shape(operand)),
+            Expression::BinaryOp {
+                operator,
+                left,
+                right,
+                ..
+            } => format!("({} {} {})", operator, shape(left), shape(right)),
+            Expression::Call { function, args, .. } => format!(
+                "{}({})",
+                function,
+                args.iter().map(shape).collect::<Vec<_>>().join(", ")
+            ),
+            Expression::Lambda { .. } => "lambda".to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// The first argument of the first `print(...)` statement in `main`.
+    fn print_arg(source: &str) -> Expression {
+        let program = Parser::parse(source).unwrap();
+        let main = &program.functions["main"];
+        main.body
+            .iter()
+            .find_map(|stmt| match stmt {
+                Statement::ExprStmt { expr, .. } => match expr {
+                    Expression::Call { function, args, .. } if function == "print" => {
+                        Some(args.first().unwrap().clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a print(...) statement")
+    }
+
+    /// CRUSH-378: every bitwise operator parses to the BinaryOp/UnaryOp the
+    /// compiler already lowers (#425) — the parser was the only gap.
+    #[test]
+    fn test_parse_bitwise_operators() {
+        for (source, want) in [
+            ("print(6 & 3)", "(& 6 3)"),
+            ("print(6 | 3)", "(| 6 3)"),
+            ("print(6 ^ 3)", "(^ 6 3)"),
+            ("print(6 << 2)", "(<< 6 2)"),
+            ("print(6 >> 1)", "(>> 6 1)"),
+            ("print(~6)", "(~ 6)"),
+        ] {
+            assert_eq!(shape(&print_arg(source)), want, "{source}");
+        }
+    }
+
+    /// CRUSH-378: Python precedence, matching the CAST path from #425 —
+    /// shifts bind looser than `+ -` but tighter than `&`, `&` tighter
+    /// than `^`, `^` tighter than `|`, `|` tighter than comparisons.
+    #[test]
+    fn test_parse_bitwise_precedence() {
+        for (source, want) in [
+            ("print(1 + 2 << 1)", "(<< (+ 1 2) 1)"),
+            ("print(1 << 2 + 1)", "(<< 1 (+ 2 1))"),
+            ("print(12 | 10 == 14)", "(== (| 12 10) 14)"),
+            ("print(2 | 1 ^ 3)", "(| 2 (^ 1 3))"),
+            ("print(12 & 10 ^ 3)", "(^ (& 12 10) 3)"),
+            ("print(12 ^ 10 & 3)", "(^ 12 (& 10 3))"),
+            ("print(~5 & 3)", "(& (~ 5) 3)"),
+            ("print(-17 >> 2)", "(>> (- 17) 2)"),
+            ("print(a & b && c)", "(&& (& a b) c)"),
+            ("print(a | b || c)", "(|| (| a b) c)"),
+            ("print(~a | ~b)", "(| (~ a) (~ b))"),
+            ("print(1 << 2 << 3)", "(<< (<< 1 2) 3)"),
+        ] {
+            assert_eq!(shape(&print_arg(source)), want, "{source}");
+        }
+    }
+
+    /// CRUSH-378: `|` in infix position must not swallow lambdas, and
+    /// `<<` must not swallow `<`/`<=`.
+    #[test]
+    fn test_parse_bitwise_operators_do_not_break_lambdas_or_comparisons() {
+        // A lambda body may itself contain `|`: `|x| x | 1`.
+        let program = Parser::parse("let f = |x| x | 1").unwrap();
+        let main = &program.functions["main"];
+        let value = main.body.iter().find_map(|stmt| match stmt {
+            Statement::VarDecl { value, .. } => Some(value.clone()),
+            _ => None,
+        });
+        match value {
+            Some(Expression::Lambda { body, .. }) => {
+                let returned = match body.first() {
+                    Some(Statement::Return { value, .. }) => value.clone(),
+                    other => panic!("lambda body is not a return: {other:?}"),
+                };
+                assert_eq!(shape(&returned.expect("lambda returns a value")), "(| x 1)");
+            }
+            other => panic!("expected a lambda, got {other:?}"),
+        }
+        // `||` is still the no-parameter lambda, `|>` still the pipeline.
+        assert!(Parser::parse("let f = || 1").is_ok());
+        assert!(Parser::parse("let f = |x| x + 1\nprint(f(41))").is_ok());
+        assert!(Parser::parse("print(1 < 2)").is_ok());
+        assert!(Parser::parse("print(1 <= 2)").is_ok());
+        assert!(Parser::parse("print(1 > 2)").is_ok());
+        assert!(Parser::parse("print(1 >= 2)").is_ok());
+        assert!(Parser::parse("print(1 << 2)").is_ok());
+        assert!(Parser::parse("print(1 >> 2)").is_ok());
+    }
+
+    #[test]
+    fn test_deeply_nested_expressions_return_parse_error_instead_of_stack_overflow() {
+        let handle = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                // Near the limit (and well above JIT_STACK_SIZE = 1024): still parses cleanly.
+                let near = 1200;
+                let ok_source = format!("let x = {}1{}", "(".repeat(near), ")".repeat(near));
+                assert!(
+                    Parser::parse(&ok_source).is_ok(),
+                    "nesting of {near} levels must parse cleanly"
+                );
+
+                // Past DEFAULT_MAX_PARSE_DEPTH: returns a clean parse error.
+                let over = DEFAULT_MAX_PARSE_DEPTH + 16;
+                let err_source = format!("let x = {}1{}", "(".repeat(over), ")".repeat(over));
+                let errs =
+                    Parser::parse(&err_source).expect_err("deeply nested expression must fail");
+                assert!(
+                    errs.iter()
+                        .any(|e| format!("{e:?}").contains("maximum nesting depth")),
+                    "expected depth error, got: {errs:?}"
+                );
+            })
+            .expect("spawn parser depth test thread");
+        handle.join().expect("parser depth test thread panicked");
     }
 }

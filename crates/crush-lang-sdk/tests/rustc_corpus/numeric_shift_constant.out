@@ -1,0 +1,1 @@
+rustc refuses `a << 33` on i32 at compile time (deny arithmetic_overflow).

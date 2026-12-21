@@ -1,20 +1,20 @@
 name: release-artifacts
 
 # Builds the prebuilt artifacts for a release tag vX.Y.Z and attaches them to
-# that tag's GitHub Release (CRUSH-342). Pre-1.0 releases are marked
-# pre-release and not "latest"; from 1.0 they are normal releases.
+# that tag's GitHub Release (CRUSH-342). Every release is a normal release
+# and becomes "latest" (owner decision 2026-12-04; before that, pre-1.0
+# releases were marked pre-release and never latest).
 #
-# Trigger design: workflow_dispatch ONLY, with a required `tag` input.
-#   * release.yml pushes the tag with the default GITHUB_TOKEN, and events made
-#     with that token do not start new workflow runs, so an `on: push: tags`
-#     trigger here would never fire for the tags that matter. (publish.yml
-#     has the same limitation and is also dispatched with a tag input.)
-#   * workflow_dispatch IS allowed from GITHUB_TOKEN, so release.yml runs
-#     `gh workflow run artifacts.yml -f tag=vX.Y.Z` right after it tags.
-#   * The same input backfills older tags, and rebuilds a tag whose upload
-#     failed: `gh workflow run artifacts.yml --ref main -f tag=v0.8.0`.
-#   * The workflow file comes from main; the SOURCE is the tag (the checkout
-#     below pins refs/tags/<tag>), never a moving main.
+# Trigger design (captain, 2026-12-21): release tags only, never patch tags.
+#   * push of a tag vX.Y.0 (merge-bump --bump minor/major pushes it with a
+#     real user's credentials, so the push event does start this workflow).
+#     merge-bump's +0.0.1 patch tags build nothing.
+#   * workflow_dispatch with a `tag` input: rebuild a release tag whose upload
+#     failed, or backfill one: `gh workflow run artifacts.yml --ref main -f tag=v0.14.0`.
+#   * Every job first refuses any tag that is not ^v[0-9]+\.[0-9]+\.0$, so a
+#     patch tag cannot build even by dispatch (belt and braces with the filter).
+#   * The workflow file comes from main on dispatch; the SOURCE is the tag (the
+#     checkouts below pin refs/tags/<tag>), never a moving main.
 #
 # Assets (all on the release for the tag, replaced with --clobber on re-run):
 #   crush-<ver>-x86_64-unknown-linux-gnu.tar.gz   the CLIs (see below); the
@@ -27,6 +27,8 @@ name: release-artifacts
 #   SHA256SUMS                                    sha256 of both archives
 
 on:
+  push:
+    tags: ["v*.*.0"]
   workflow_dispatch:
     inputs:
       tag:
@@ -38,13 +40,13 @@ permissions:
   contents: write # create/update the release, upload assets
 
 concurrency:
-  group: release-artifacts-${{ inputs.tag }}
+  group: release-artifacts-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
@@ -57,16 +59,14 @@ jobs:
       - name: refuse anything but a release tag
         id: v
         run: |
-          case "$RELEASE_TAG" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *)
-              echo "::error::release-artifacts needs a release tag (vX.Y.Z); got '$RELEASE_TAG'"
-              exit 1 ;;
-          esac
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.0$ ]]; then
+            echo "::error::release-artifacts builds release tags vX.Y.0 only; got '$RELEASE_TAG'"
+            exit 1
+          fi
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - name: tag must match the workspace version
         env:
           VERSION: ${{ steps.v.outputs.version }}
@@ -86,9 +86,12 @@ jobs:
       VERSION: ${{ needs.validate.outputs.version }}
       TARGET: x86_64-unknown-linux-gnu
     steps:
+      - name: release tags vX.Y.0 only
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.0$ ]] || { echo "::error::not a release tag vX.Y.0: '$RELEASE_TAG'"; exit 1; }
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - uses: actions/checkout@v4
         with:
           repository: nixpt/buckets
@@ -149,9 +152,12 @@ jobs:
     env:
       VERSION: ${{ needs.validate.outputs.version }}
     steps:
+      - name: release tags vX.Y.0 only
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.0$ ]] || { echo "::error::not a release tag vX.Y.0: '$RELEASE_TAG'"; exit 1; }
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - uses: actions/checkout@v4
         with:
           repository: nixpt/buckets
@@ -168,7 +174,7 @@ jobs:
       # profile (opt-level s, lto). The CLI must match the wasm-bindgen crate
       # version locked there. No wasm-opt pass (same recipe the language guide
       # uses for its src/play/pkg), --target web, polyglot features on.
-      # bump-version refreshes only the root Cargo.lock, so crush-web's own lock
+      # the version bump refreshes only the root Cargo.lock, so crush-web's own lock
       # still pins crush-ast's path crates at an older version (v0.9.0 shipped
       # it at 0.7.1) and `--locked` refuses to build. Let cargo rewrite those
       # path entries, and fail if that touched any registry package: a registry
@@ -218,13 +224,23 @@ jobs:
   upload:
     name: Attach to the GitHub Release
     needs: [validate, binaries, web-pkg]
+    # The CLI binaries ship even if the browser package failed (v0.15.0 lost
+    # both to a web-pkg failure). The run still ends red, and a re-dispatch
+    # adds the web package later (uploads are --clobber).
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.binaries.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
+      - name: release tags vX.Y.0 only
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.0$ ]] || { echo "::error::not a release tag vX.Y.0: '$RELEASE_TAG'"; exit 1; }
       # Needs only the repo context for `gh`, not the source.
       - uses: actions/download-artifact@v4
         with:
           path: dl
           merge-multiple: true
+      - name: say what is missing
+        if: needs.web-pkg.result != 'success'
+        run: echo "::warning::crush-web browser package did not build (${{ needs.web-pkg.result }}); attaching the CLI binaries only"
       - name: SHA256SUMS
         run: |
           cd dl
@@ -235,9 +251,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          # Pre-1.0: pre-release, never "latest" (CRUSH-342). From 1.0: normal.
-          flags=(--prerelease --latest=false)
-          [ "${VERSION%%.*}" -ge 1 ] && flags=()
+          # A normal release that becomes "latest" (owner decision 2026-12-04;
+          # replaces CRUSH-342's pre-1.0 pre-release rule).
+          flags=(--latest)
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
               --generate-notes "${flags[@]}"

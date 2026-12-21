@@ -640,16 +640,23 @@ impl Check<'_> {
             "len"
                 if matches!(
                     receiver,
-                    Kind::Vec(_)
-                        | Kind::Array(_)
-                        | Kind::View(_)
-                        | Kind::Iter(_)
-                        | Kind::Str
-                        | Kind::String
-                        | Kind::StrView
+                    Kind::Vec(_) | Kind::Array(_) | Kind::View(_) | Kind::Iter(_)
                 ) =>
             {
                 Kind::Copy
+            }
+            "len" if matches!(receiver, Kind::Str | Kind::String | Kind::StrView) => {
+                // Rust's `str::len` / `String::len` returns UTF-8 byte length,
+                // whereas Crush's `len()` counts Unicode scalar values (#632).
+                let mut metadata = meta.clone();
+                metadata.remove("rust_value_method");
+                metadata.insert("resolved_capability".into(), json!(true));
+                *expr = E::CapabilityCall {
+                    name: "str.byte_len".into(),
+                    args: vec![args.remove(0)],
+                    meta: metadata,
+                };
+                return Ok(Kind::Copy);
             }
             "abs" | "sqrt" | "floor" | "ceil" | "round" | "pow" | "powi" | "powf" => {
                 // numeric::check already proved and rewrote these typed calls.

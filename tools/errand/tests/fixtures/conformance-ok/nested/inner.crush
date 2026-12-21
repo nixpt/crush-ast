@@ -1,0 +1,4 @@
+// expect: never run, the corpus is not recursive
+fn main() {
+  print("x")
+}

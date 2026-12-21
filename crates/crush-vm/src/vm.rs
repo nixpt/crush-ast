@@ -283,6 +283,12 @@ pub enum LangFailurePhase {
     /// The guest program actually ran (in a real or sandboxed interpreter)
     /// and exited non-zero on its own — a bug in the guest's own code.
     GuestException,
+    /// The guest ran and exited successfully, but a declared output came
+    /// back as a value the Crush value model cannot hold (JS `undefined` or
+    /// a function, a Python set or custom object, …), so the block could not
+    /// hand its output back (#646). Still a polyglot-block failure — not a
+    /// missing capability, which is what `UnknownCap` means.
+    OutputMarshalling,
     /// The buckets-sandboxed provisioning/spawn step (CRUSH-20's 4th
     /// execution path) failed before the guest program ever started:
     /// dependency resolution/fetch failed (network, unknown package,
@@ -296,6 +302,7 @@ impl std::fmt::Display for LangFailurePhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LangFailurePhase::GuestException => write!(f, "raised a runtime error"),
+            LangFailurePhase::OutputMarshalling => write!(f, "could not hand back its output"),
             LangFailurePhase::SandboxSetup => write!(f, "sandbox setup failed"),
         }
     }
@@ -928,6 +935,89 @@ pub fn raise_fault_to_handler<F>(
     Err(err)
 }
 
+/// Deliver a scope-registered child's captured failure in the parent task
+/// (#176): the nearest `try` handler catches it as `Value::Error(<text>)`;
+/// with no handler the run fails with the child's original error. Returns
+/// the handler ip to jump to, or `Err` when the run must fail. Shared by the
+/// scheduler and PortableVm (one implementation, both engines call into it).
+///
+/// A child's `throw` is a [`VmError::Uncaught`], which
+/// [`VmError::is_catchable`] excludes, so it cannot go through
+/// [`raise_fault_to_handler`] — it is delivered like a `throw` instead
+/// (same `escaping_throw` check for inline-lowered polyglot blocks, same
+/// unwind). Catchable VM faults go through `raise_fault_to_handler`.
+pub fn deliver_child_error<F>(
+    try_stack: &mut Vec<TryHandler>,
+    call_stack: &mut Vec<F>,
+    stack: &mut Vec<Value>,
+    captures: &mut Vec<crate::block_capture::OutputCapture>,
+    err: VmError,
+    thrown: Option<Value>,
+) -> Result<usize, (VmError, Option<Value>)> {
+    // The error path carries the original thrown value too, so it survives
+    // any number of scope boundaries (the caller re-captures the pair).
+    match err {
+        VmError::Uncaught(text) => {
+            // Keep the child's ORIGINAL thrown value when known; fall back to
+            // the text form only if it was not captured.
+            let value = thrown.unwrap_or_else(|| Value::Error(text.clone()));
+            let handler_depth = try_stack.last().map(|h| h.call_depth);
+            if let Some(block_failed) =
+                crate::block_capture::escaping_throw(captures, handler_depth, &value)
+            {
+                return Err((block_failed, None));
+            }
+            if let Some(handler) = try_stack.pop() {
+                call_stack.truncate(handler.call_depth);
+                stack.truncate(handler.stack_len);
+                stack.push(value);
+                Ok(handler.handler_ip)
+            } else {
+                Err((VmError::Uncaught(text), Some(value)))
+            }
+        }
+        err => raise_fault_to_handler(err, try_stack, call_stack, stack, captures)
+            .map_err(|e| (e, None)),
+    }
+}
+
+/// Why a green thread is currently parked in the scheduler.
+pub enum WaitState {
+    None,
+    /// Parked in `AWAIT` waiting for green thread `id` to finish.
+    Task(u64),
+    /// Parked in `SCOPE_END`/`SCOPE_DRAIN` waiting for green thread `id`
+    /// (the first unfinished child of the innermost scope frame) to finish
+    /// (#176). Unlike [`WaitState::Task`], waking this wait pushes NOTHING:
+    /// the scope op re-runs and collects the children's results itself.
+    Scope(u64),
+    /// Parked on a non-blocking host capability (`HostCap::start_async`).
+    Cap {
+        cap_name: String,
+        #[cfg(feature = "transcript")]
+        recorded_args: Vec<Value>,
+        op: Box<dyn crate::host::PendingCapOp>,
+        wake_at: Option<std::time::Instant>,
+    },
+}
+
+impl WaitState {
+    pub fn is_none(&self) -> bool {
+        matches!(self, WaitState::None)
+    }
+}
+
+/// One live `scope { ... }` frame on a task's runtime scope stack (#176).
+/// `spawn` while this frame is innermost registers the child here, so tasks
+/// spawned by helper functions or lambdas called from inside the scope are
+/// joined by that scope. Frames are strictly nested: only the innermost
+/// frame receives registrations.
+#[derive(Debug)]
+pub struct ScopeFrame {
+    /// Child task handles in spawn order.
+    pub children: Vec<u64>,
+}
+
 /// Per-thread execution state for the green-thread scheduler.
 pub struct GreenThread {
     pub ip: usize,
@@ -937,12 +1027,35 @@ pub struct GreenThread {
     pub steps: usize,
     pub done: bool,
     pub yielded: bool,
-    pub waiting_for: Option<u64>,
+    pub wait: WaitState,
     pub return_value: Option<Value>,
     pub out_parts: Vec<String>,
     pub out_len: usize,
     /// Open `lang.capture_begin`s of inline-lowered polyglot blocks (#312).
     pub captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176): one frame per live
+    /// scope on this task. A child task starts with an empty stack — its own
+    /// spawns are its own, not its parent scope's.
+    pub scope_stack: Vec<ScopeFrame>,
+    /// True when this task was spawned while its spawner had a scope frame
+    /// open (#176): its unhandled catchable faults are captured for the
+    /// enclosing scope instead of aborting the run.
+    pub in_scope: bool,
+    /// A catchable fault this task died with, captured for its enclosing
+    /// scope (#176). Taken (`.take()`) by the scope join that throws it, so
+    /// it is delivered exactly once. A direct `await` on a failed child
+    /// does NOT take it (it yields `Null`, as for any dead task); the scope
+    /// join still throws it at exit. `None` for a task that finished
+    /// normally (or whose failure was already delivered).
+    pub error: Option<VmError>,
+    /// The ORIGINAL value of an unhandled `throw` in this task, stashed by
+    /// `THROW` just before it returns [`VmError::Uncaught`] (whose payload is
+    /// only text). Taken when the fault is captured for the enclosing scope
+    /// so the scope end rethrows the same value, not `Value::Error(text)`.
+    pub last_thrown: Option<Value>,
+    /// The original thrown value of the captured `error` (#176), when the
+    /// child died by `throw`. Delivered, then cleared, by the scope join.
+    pub error_value: Option<Value>,
 }
 
 impl GreenThread {
@@ -959,11 +1072,16 @@ impl GreenThread {
             steps: 0,
             done: false,
             yielded: false,
-            waiting_for: None,
+            wait: WaitState::None,
             return_value: None,
             out_parts: Vec::new(),
             out_len: 0,
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            in_scope: false,
+            error: None,
+            last_thrown: None,
+            error_value: None,
         }
     }
 
@@ -981,11 +1099,16 @@ impl GreenThread {
             steps: 0,
             done: false,
             yielded: false,
-            waiting_for: None,
+            wait: WaitState::None,
             return_value: None,
             out_parts: Vec::new(),
             out_len: 0,
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            in_scope: false,
+            error: None,
+            last_thrown: None,
+            error_value: None,
         }
     }
 }
@@ -1201,7 +1324,9 @@ impl FrameSlots {
             }
             self.inline[idx] = Some(value);
         } else {
-            self.sparse.get_or_insert_with(HashMap::new).insert(slot, value);
+            self.sparse
+                .get_or_insert_with(HashMap::new)
+                .insert(slot, value);
         }
     }
 

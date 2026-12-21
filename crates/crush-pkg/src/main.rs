@@ -145,6 +145,10 @@ struct GrantArgs {
     /// confined to --fs-root.
     #[arg(long)]
     fs: bool,
+    /// Grant only read-only filesystem capabilities (fs.read/list/cat/...,
+    /// text.*), confined to --fs-root (#652).
+    #[arg(long = "fs-read-only")]
+    fs_read_only: bool,
     /// Directory the --fs grant is confined to (relative to the current
     /// directory).
     #[arg(long, value_name = "DIR", default_value = ".")]
@@ -155,6 +159,11 @@ struct GrantArgs {
     /// Grant the clock (time.now*, time.elapsed, time.sleep, async.sleep).
     #[arg(long)]
     time: bool,
+    /// Grant terminal capabilities (term.read_key, term.raw, term.size) for
+    /// games and TUIs (#636). The terminal is always restored on exit, error
+    /// and panic; while raw mode is on Ctrl-C arrives as the key "ctrl+c".
+    #[arg(long)]
+    term: bool,
     /// Load this host-selected native plugin for a Crush package.
     #[arg(long, value_name = "LIBRARY")]
     rust_plugin: Option<PathBuf>,
@@ -187,9 +196,11 @@ impl GrantArgs {
     fn host_caps(&self, args: &[String]) -> crush_vm::HostCaps {
         crush_lang_sdk::HostCapsBuilder::new()
             .fs(self.fs)
+            .fs_read_only(self.fs_read_only)
             .fs_root(self.fs_root.to_string_lossy())
             .env(self.env)
             .time(self.time)
+            .term(self.term)
             .stdlib(true)
             .args(args.to_vec())
             .build()
@@ -1750,6 +1761,14 @@ mod tests {
         let bare = Cli::try_parse_from(["crush-pkg", "--fs", "--time"]).expect("bare with grants");
         assert!(bare.command.is_none() && bare.grants.fs && bare.grants.time);
         assert_eq!(bare.grants.fs_root, PathBuf::from("."));
+
+        let ro = Cli::try_parse_from(["crush-pkg", "run", "--fs-read-only", "--fs-root", "data"])
+            .expect("run with --fs-read-only");
+        let Some(Commands::Run { grants: ro_grants, .. }) = ro.command else {
+            panic!("expected run")
+        };
+        assert!(ro_grants.fs_read_only && !ro_grants.fs);
+        assert_eq!(ro_grants.fs_root, PathBuf::from("data"));
     }
 
     /// K. `handle_lint_with` under JSON+non-strict: emits the

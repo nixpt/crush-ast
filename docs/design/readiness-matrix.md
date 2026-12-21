@@ -36,7 +36,7 @@
 
 | Language | Walker | Parser | SDK Tests | Lowering Coverage | AOT C | Known Gaps |
 |----------|--------|--------|-----------|-------------------|-------|------------|
-| **C** | CWalker | tree-sitter-c | 12 | ~80% — switch, do-while, break/continue, multi-decl, array decl, field access, pointer ops, ternary, inc/dec | 🟢 | Struct defs, sizeof, casts, preprocessor not lowered |
+| **C** | CWalker | tree-sitter-c | 17 | ~80% — switch (no fallthrough; `continue` reaches the enclosing loop), do-while, break/continue, multi-decl, array decl, field access, pointer ops, ternary, inc/dec | 🟢 | Casts, sizeof, goto, labels, comma, switch-body statements refused loudly (never erased or dropped); struct/typedef definitions and `#include` are documented no-ops (instances are field bags); other preprocessor directives refused |
 | **Python** | PythonFrontend | rustpython-parser | 8 | ~60% — functions, loops, lists, ternary, dict, attribute, subscript | 🟢 | No comprehensions, classes, try/except, slices, in/is (lowered as calls but runtime stubs), lambda |
 | **JS/TS** | JsFrontend | swc + boa | 11 | ~70% — functions, classes, async, generators, try/catch, switch, arrow, template, JSX, TS types | 🟢 | No prototype chains, eval, Proxy. `for` loop scoping across nested loops |
 | **Rust** | RustFrontend | syn | 11 | ~40% — functions, loops, field access, array literals, closures, ranges | 🟢 | No structs, enums, traits, match, macros, generics, modules |

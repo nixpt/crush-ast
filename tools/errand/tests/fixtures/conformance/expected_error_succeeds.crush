@@ -1,0 +1,4 @@
+// expect-error: boom
+fn main() {
+  print("fine")
+}

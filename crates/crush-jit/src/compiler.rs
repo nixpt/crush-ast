@@ -89,8 +89,16 @@ pub struct JitProgram {
     func: unsafe extern "C" fn(*mut JitContext),
 }
 impl JitProgram {
+    /// Execute the JIT-compiled function against `ctx`.
+    ///
+    /// # Safety
+    ///
+    /// Every non-null raw pointer inside `ctx` (`arena`, `strings_ptr`,
+    /// `capabilities`, `hal`, and `helper_fn`) must point to valid, properly
+    /// aligned, live data with the ABI expected by the JIT runtime for the
+    /// duration of this call, and `ctx.arena` must not be aliased.
     #[inline]
-    pub fn execute(&self, ctx: &mut JitContext) {
+    pub unsafe fn execute(&self, ctx: &mut JitContext) {
         unsafe { (self.func)(ctx as *mut JitContext) }
     }
 }

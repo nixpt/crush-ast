@@ -28,16 +28,18 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // Always registered: parses its argument, nothing else. `cson.parse`
         // is the deprecated alias (CRUSH-149).
         "caison.parse" | "cson.parse" => &[],
-        // Always registered: the program's own arguments, and ending the program.
-        "sys.args" | "sys.exit" => &[],
+        // Always registered: the program's own arguments, pid, tty check, and ending the program.
+        "sys.args" | "sys.exit" | "io.is_tty" => &[],
         // --fs
-        "fs.read" | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.stat" | "fs.list"
-        | "fs.ls" | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
-        "fs.write" | "fs.append" | "fs.mkdir" | "fs.rm" | "fs.mv" | "fs.touch" => FS_WRITE,
-        "fs.cp" => &["fs/read", "fs/write"],
+        "fs.read" | "fs.read_bytes" | "fs.readlink" | "fs.read_chunk" | "fs.seek" | "fs.close"
+        | "fs.cat" | "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.stat" | "fs.list" | "fs.ls"
+        | "fs.find" | "fs.pwd" | "fs.cd" => FS_READ,
+        "fs.write" | "fs.write_chunk" | "fs.append" | "fs.mkdir" | "fs.rm" | "fs.mv"
+        | "fs.touch" | "fs.temp_file" | "fs.symlink" | "fs.chmod" => FS_WRITE,
+        "fs.cp" | "fs.open" => &["fs/read", "fs/write"],
         "text.head" | "text.tail" | "text.wc" | "text.cut" | "text.grep" => FS_READ,
         // --env
-        "env.get" | "env.all" | "env.home_dir" => &["env/read"],
+        "env.get" | "env.all" | "env.home_dir" | "env.temp_dir" => &["env/read"],
         // --time
         "time.now" | "time.now_ms" | "time.now_iso" | "time.elapsed" => &["time/read"],
         "time.sleep" | "async.sleep" => &["time/sleep"],
@@ -48,12 +50,15 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // --task / --process
         "task.start" | "process.exec" => &["process/spawn"],
         "task.stop" => &["process/kill"],
-        "task.list" => &["process/read"],
+        "task.list" | "sys.pid" => &["process/read"],
         // --akg (in-process store)
         "akg.write" => &["akg/write"],
         "akg.read" | "akg.search" => &["akg/read"],
+        // --term (issue #636)
+        "term.read_key" => &["term/input"],
+        "term.raw" | "term.size" => &["term/output"],
         // --crypto
-        "crypto.sha256" => &[],
+        "crypto.sha256" | "crypto.sha512" | "crypto.hmac_sha256" | "crypto.constant_time_eq" => &[],
         "crypto.random" => &["crypto/random"],
         // --gpu: runs code on the GPU
         "gpu.launch" => &["gpu/launch"],
@@ -62,10 +67,12 @@ pub fn effects_of(name: &str) -> Option<&'static [&'static str]> {
         // --tcp / --tcp-listen: raw sockets (CRUSH-318). Deliberately not
         // `net/*`, so nothing that allows HTTP allows these.
         "tcp.connect" | "tcp.tls_wrap" => &["tcp/connect"],
-        "tcp.listen" | "tcp.accept" => &["tcp/listen"],
-        "tcp.send" | "tcp.recv" | "tcp.close" => &["tcp/io"],
+        "tcp.listen" | "tcp.accept" | "tcp.tls_accept" => &["tcp/listen"],
+        "tcp.send" | "tcp.recv" | "tcp.recv_bytes" | "tcp.local_addr" | "tcp.peer_addr"
+        | "tcp.close" => &["tcp/io"],
         "tcp.ping" => &[],
-        // --net
+        // --net / DNS
+        "net.resolve" => &["net/dns"],
         n if n.starts_with("net.") => &["net/http"],
         // --db
         "db.query" => &["db/read"],
@@ -125,6 +132,7 @@ pub fn catalog() -> Vec<CapInfo> {
     #[cfg(feature = "stdlib")]
     grants.push((STDLIB_GRANT, new().stdlib(true)));
     grants.extend([
+        ("--fs-read-only", new().fs_read_only(true)),
         ("--fs", new().fs(true)),
         ("--env", new().env(true)),
         ("--time", new().time(true)),
@@ -140,6 +148,8 @@ pub fn catalog() -> Vec<CapInfo> {
     ]);
     #[cfg(feature = "gpu")]
     grants.push(("--gpu", new().gpu(true)));
+    #[cfg(feature = "term")]
+    grants.push(("--term", new().term(true)));
     #[cfg(feature = "graphics")]
     grants.push(("--graphics", new().graphics(true)));
     #[cfg(feature = "net")]
@@ -170,6 +180,7 @@ pub fn catalog() -> Vec<CapInfo> {
     for spec in crush_vm::capabilities().values() {
         let effects: &[&str] = match spec.name {
             "io.print" => &["stdout/write"],
+            "io.flush" => &["stdout/write"],
             "io.read" | "io.read_line" => &["stdin/read"],
             _ => &[],
         };
@@ -213,13 +224,42 @@ pub fn catalog() -> Vec<CapInfo> {
     out.into_values().collect()
 }
 
+/// Whether `cap` is a read-only filesystem capability granted by
+/// `--fs-read-only` (and covered by the `fs-read` manifest family, #652).
+pub fn is_fs_read_cap(cap: &str) -> bool {
+    matches!(
+        cap,
+        "fs.read"
+            | "fs.read_bytes"
+            | "fs.readlink"
+            | "fs.exists"
+            | "fs.is_dir"
+            | "fs.is_file"
+            | "fs.stat"
+            | "fs.list"
+            | "fs.ls"
+            | "fs.cat"
+            | "fs.pwd"
+            | "fs.cd"
+            | "fs.find"
+            | "text.head"
+            | "text.tail"
+            | "text.wc"
+            | "text.cut"
+            | "text.grep"
+    )
+}
+
 /// Does `entry` (a declared capability) cover capability `cap`? An entry is
 /// the same name (`fs.cat`), the same name with a scope (`fs.read:/var/log`;
-/// the scope isn't checked), or a family (`fs` or `fs.*` covers every
-/// `fs.<x>`). Shared by `@capabilities` (CRUSH-243) and `crush-pkg check`'s
-/// `capsule.toml` (CRUSH-170).
+/// the scope isn't checked), the read-only filesystem family (`fs-read`), or
+/// a family (`fs` or `fs.*` covers every `fs.<x>`). Shared by `@capabilities`
+/// (CRUSH-243) and `crush-pkg check`'s `capsule.toml` (CRUSH-170).
 pub fn covers(entry: &str, cap: &str) -> bool {
     let base = entry.split(':').next().unwrap_or(entry).trim();
+    if base == "fs-read" {
+        return is_fs_read_cap(cap);
+    }
     let family = base.strip_suffix(".*").unwrap_or(base);
     base == cap
         || (!family.is_empty()
@@ -256,6 +296,10 @@ pub struct MissingGrant {
     /// renamed (CRUSH-264): the replacement, e.g. `net.http_get` for
     /// `http.get`. Such a program can never run as written, whatever is granted.
     pub renamed_to: Option<&'static str>,
+    /// Optional context appended to the group line in [`describe_missing`],
+    /// e.g. `"this run is read-only"` when a read-only filesystem run hits a
+    /// write capability (#652).
+    pub note: Option<&'static str>,
 }
 
 /// Capability names from exosphere's stdlib that crush-ast renamed, with no
@@ -299,6 +343,13 @@ pub fn missing_grants(
     if missing.is_empty() {
         return Ok(Vec::new());
     }
+    let fs_is_read_only = host_caps.is_some_and(|h| {
+        let has_fs_read = h.names().any(is_fs_read_cap);
+        let has_fs_write = h
+            .names()
+            .any(|n| effects_of(n).is_some_and(|effs| effs.contains(&"fs/write")));
+        has_fs_read && !has_fs_write
+    });
     let catalog = catalog();
     Ok(missing
         .into_iter()
@@ -311,19 +362,23 @@ pub fn missing_grants(
                 // the catalog cannot list it; say where it is granted.
                 .or_else(|| capability.starts_with("ui.").then_some(UI_GRANT));
             let renamed_to = renamed_to(&capability);
+            let note = (fs_is_read_only && grant == Some("--fs"))
+                .then_some("this run is read-only");
             MissingGrant {
                 capability,
                 grant,
                 renamed_to,
+                note,
             }
         })
         .collect())
 }
 
 /// One line per missing grant, grouped by what grants it:
-/// `--fs: fs.cat, fs.list`.
+/// `--fs-read-only: fs.cat, fs.list`.
 pub fn describe_missing(missing: &[MissingGrant]) -> String {
-    let mut groups: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<&str, (Vec<&str>, Option<&'static str>)> =
+        std::collections::BTreeMap::new();
     let mut renamed = Vec::new();
     for m in missing {
         if let Some(new) = m.renamed_to {
@@ -334,18 +389,20 @@ pub fn describe_missing(missing: &[MissingGrant]) -> String {
             ));
             continue;
         }
-        groups
+        let entry = groups
             .entry(m.grant.unwrap_or("not available in this host"))
-            .or_default()
-            .push(&m.capability);
+            .or_default();
+        entry.0.push(&m.capability);
+        if entry.1.is_none() {
+            entry.1 = m.note;
+        }
     }
     renamed
         .into_iter()
-        .chain(
-            groups
-                .iter()
-                .map(|(grant, caps)| format!("  {grant}: {}", caps.join(", "))),
-        )
+        .chain(groups.iter().map(|(grant, (caps, note))| match note {
+            Some(note) => format!("  {grant}: {} ({note})", caps.join(", ")),
+            None => format!("  {grant}: {}", caps.join(", ")),
+        }))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -382,6 +439,10 @@ impl HostCap for Declared {
         deadline_ms: u64,
     ) -> Result<Option<Value>, HostCapError> {
         self.inner.call_with_deadline(args, deadline_ms)
+    }
+
+    fn start_async(&self, args: Vec<Value>, deadline_ms: u64) -> crush_vm::HostCapPoll {
+        self.inner.start_async(args, deadline_ms)
     }
 
     fn effects(&self) -> Option<&'static [&'static str]> {
@@ -447,6 +508,7 @@ mod tests {
             capability: "http.get".into(),
             grant: None,
             renamed_to: Some("net.http_get"),
+            note: None,
         };
         let text = super::describe_missing(&[renamed]);
         assert!(
@@ -486,7 +548,10 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [("fs.cat", Some("--fs")), ("time.now", Some("--time"))]
+            [
+                ("fs.cat", Some("--fs-read-only")),
+                ("time.now", Some("--time"))
+            ]
         );
         let granted = HostCapsBuilder::new().fs(true).time(true).build();
         assert!(
@@ -494,9 +559,18 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let granted_ro = HostCapsBuilder::new()
+            .fs_read_only(true)
+            .time(true)
+            .build();
+        assert!(
+            super::missing_grants(&program, Some(&granted_ro))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             super::describe_missing(&none),
-            "  --fs: fs.cat\n  --time: time.now"
+            "  --fs-read-only: fs.cat\n  --time: time.now"
         );
     }
 
@@ -601,7 +675,8 @@ mod tests {
         assert!(get("io.print").is_ambient());
         assert!(get("push").is_ambient());
         assert!(get("caison.parse").is_ambient());
-        assert_eq!(get("fs.cat").grant, "--fs");
+        assert_eq!(get("fs.cat").grant, "--fs-read-only");
+        assert_eq!(get("fs.write").grant, "--fs");
         assert!(!get("fs.cat").is_ambient());
         assert_eq!(get("env.get").effects, ["env/read"]);
         assert_eq!(get("polyglot.python").grant, "--polyglot");
@@ -612,6 +687,35 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(names, sorted, "sorted, no duplicates");
+    }
+
+    #[test]
+    fn fs_read_only_family_and_preflight_note() {
+        assert!(super::covers("fs-read", "fs.read"));
+        assert!(super::covers("fs-read", "fs.list"));
+        assert!(super::covers("fs-read", "fs.cat"));
+        assert!(super::covers("fs-read", "text.grep"));
+        assert!(!super::covers("fs-read", "fs.write"));
+        assert!(!super::covers("fs-read", "fs.rm"));
+        assert!(!super::covers("fs-read", "fs.open"));
+
+        let program = crate::compile::compile_crush_source(
+            r#"fn main() { let _ = fs.list("."); fs.write("a", "b"); return 0 }"#,
+        )
+        .unwrap();
+        let ro_caps = HostCapsBuilder::new().fs_read_only(true).build();
+        let missing = super::missing_grants(&program, Some(&ro_caps)).unwrap();
+        assert_eq!(
+            super::describe_missing(&missing),
+            "  --fs: fs.write (this run is read-only)"
+        );
+
+        let single_cap = HostCapsBuilder::new().fs_caps(["fs.list"]).build();
+        let missing_single = super::missing_grants(&program, Some(&single_cap)).unwrap();
+        assert_eq!(
+            super::describe_missing(&missing_single),
+            "  --fs: fs.write (this run is read-only)"
+        );
     }
 
     #[test]

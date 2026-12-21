@@ -114,6 +114,11 @@ pub enum Token {
     And(SourceLocation),         // &&
     Or(SourceLocation),          // ||
     Not(SourceLocation),         // !
+    BitAnd(SourceLocation),      // &   (CRUSH-378)
+    BitXor(SourceLocation),      // ^   (CRUSH-378)
+    BitNot(SourceLocation),      // ~   (CRUSH-378)
+    Shl(SourceLocation),         // <<  (CRUSH-378)
+    Shr(SourceLocation),         // >>  (CRUSH-378)
     Assign(SourceLocation),      // =
     Pipe(SourceLocation),        // |>
     Bar(SourceLocation),         // |   (lambda parameters)
@@ -256,6 +261,11 @@ impl Token {
             Token::And(_) => "`&&`".to_string(),
             Token::Or(_) => "`||`".to_string(),
             Token::Not(_) => "`!`".to_string(),
+            Token::BitAnd(_) => "`&`".to_string(),
+            Token::BitXor(_) => "`^`".to_string(),
+            Token::BitNot(_) => "`~`".to_string(),
+            Token::Shl(_) => "`<<`".to_string(),
+            Token::Shr(_) => "`>>`".to_string(),
             Token::Assign(_) => "`=`".to_string(),
             Token::Pipe(_) => "`|>`".to_string(),
             Token::Bar(_) => "`|`".to_string(),
@@ -1468,7 +1478,10 @@ impl Lexer {
             }
             '<' => {
                 self.advance();
-                if self.peek() == Some('=') {
+                if self.peek() == Some('<') {
+                    self.advance();
+                    Ok(Token::Shl(location))
+                } else if self.peek() == Some('=') {
                     self.advance();
                     Ok(Token::Lte(location))
                 } else {
@@ -1477,7 +1490,10 @@ impl Lexer {
             }
             '>' => {
                 self.advance();
-                if self.peek() == Some('=') {
+                if self.peek() == Some('>') {
+                    self.advance();
+                    Ok(Token::Shr(location))
+                } else if self.peek() == Some('=') {
                     self.advance();
                     Ok(Token::Gte(location))
                 } else {
@@ -1490,8 +1506,16 @@ impl Lexer {
                     self.advance();
                     Ok(Token::And(location))
                 } else {
-                    Ok(Token::Ident("&".to_string(), location)) // Single & as ident for now
+                    Ok(Token::BitAnd(location))
                 }
+            }
+            '^' => {
+                self.advance();
+                Ok(Token::BitXor(location))
+            }
+            '~' => {
+                self.advance();
+                Ok(Token::BitNot(location))
             }
             '|' => {
                 self.advance();
@@ -1753,6 +1777,59 @@ mod tests {
             lexer.next_token().unwrap(),
             Token::Arrow(SourceLocation { line: 1, col: 34 })
         );
+    }
+
+    #[test]
+    fn test_lex_bitwise_operators() {
+        // CRUSH-378: `& | ^ << >> ~` lex as their own tokens. `|` stays
+        // Bar (lambda delimiters share the spelling); `&&`, `||`, `|>`,
+        // `<=`, `>=` keep their two-char tokens, and a bare `<`/`>` is
+        // still a comparison, not half a shift.
+        let mut lexer = Lexer::new("& | ^ << >> ~");
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::BitAnd(SourceLocation { line: 1, col: 1 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::Bar(SourceLocation { line: 1, col: 3 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::BitXor(SourceLocation { line: 1, col: 5 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::Shl(SourceLocation { line: 1, col: 7 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::Shr(SourceLocation { line: 1, col: 10 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::BitNot(SourceLocation { line: 1, col: 13 })
+        );
+        assert!(matches!(lexer.next_token().unwrap(), Token::EOF(_)));
+
+        let mut lexer = Lexer::new("a&b && c||d |> e <= f >= g < h > i");
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::BitAnd(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::And(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Or(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Pipe(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Lte(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Gte(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Lt(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Gt(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
     }
 
     #[test]

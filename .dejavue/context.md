@@ -50,8 +50,8 @@ they are is in `decisions.md` / `timeline.jsonl`; this file is the current pictu
 - Parser-only polyglot: walkers translate source to CAST; `@lang { }` blocks run in host runtimes
   (python, node, bash) behind a `polyglot.<lang>` grant — no embedded interpreters.
 - One VM bytecode (CVM1); FastVM/JIT/AOT must agree with it (`backend_agreement`, `examples_parity`).
-- Pre-1.0 releases: each tag gets a GitHub pre-release with prebuilt artifacts; a breaking change bumps
-  minor while the version is 0.x.
+- Releases: each tag gets a normal GitHub release (marked latest) with prebuilt artifacts (owner, 2026-12-04;
+  pre-1.0 tags used to be pre-releases); a breaking change bumps minor while the version is 0.x.
 
 ## External dependents (published crates)
 

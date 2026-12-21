@@ -1,0 +1,81 @@
+// tickets_next.crush — allocate the next free CRUSH-<N>. The `next` half of
+// the tickets task lives in its own entry so the static capability check
+// keeps `check` (fs only) free of `process.exec`: `next` walks
+// refs/remotes/origin/* and refs/heads/* via `git ls-tree`, plus open PR
+// titles via `gh pr list`; when gh is unavailable it says so on stderr and
+// falls back to git only. Only the allocated ID goes to stdout.
+
+import tickets
+
+fn add_id(ids, id) {
+  if id != "" && collections.includes(ids, id) == 0 {
+    ids.push(id)
+  }
+}
+
+fn main() {
+  let args = sys.args()
+  if collections.len(args) < 3 {
+    io.eprint("usage: tickets_next.crush next <tickets-dir> <archive-dir>")
+    sys.exit(2)
+  }
+  let dirs = [args[1], args[2]]
+  let ids = []
+  let files = []
+  for d in dirs {
+    tickets.collect_under(d, files)
+  }
+  for p in files {
+    add_id(ids, tickets.parse_ticket_id(p))
+  }
+  // origin/main, every refs/remotes/origin/* branch and every local branch
+  // (refs/heads/*, shared by all of this repo's worktrees). Branch names
+  // themselves claim numbers too (`agent/kai/CRUSH-287-…`).
+  let refs = process.exec("git", ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/", "refs/heads/"])
+  if refs["exit_code"] != 0 {
+    io.eprint("tickets-next: warning: git refs unavailable; considering the working tree only")
+  } else {
+    for line in str.split(refs["stdout"], "\n") {
+      let refname = str.trim(line)
+      if collections.len(refname) > 0 {
+        for id in tickets.extract_ids(refname) {
+          add_id(ids, id)
+        }
+        let tree = process.exec("git", ["ls-tree", "-r", "--name-only", refname])
+        if tree["exit_code"] == 0 {
+          for tline in str.split(tree["stdout"], "\n") {
+            add_id(ids, tickets.parse_ticket_id(str.trim(tline)))
+          }
+        }
+      }
+    }
+  }
+  // Open PR titles, when gh works; otherwise say so on stderr and fall
+  // back to git only.
+  let prs = process.exec("gh", ["pr", "list", "--state", "open", "--json", "title"])
+  if prs["exit_code"] != 0 {
+    let detail = str.trim(prs["stderr"])
+    if collections.len(detail) == 0 {
+      detail = "gh pr list failed"
+    }
+    io.eprint("tickets-next: warning: gh unavailable (" + detail + "); falling back to git only")
+  } else {
+    try {
+      let list = json.parse(prs["stdout"])
+      for pr in list {
+        try {
+          let title = pr["title"]
+          for id in tickets.extract_ids(title) {
+            add_id(ids, id)
+          }
+        } catch err2 {
+          // a PR entry without a title: skip it
+        }
+      }
+    } catch err {
+      io.eprint("tickets-next: warning: cannot parse `gh pr list` output; falling back to git only")
+    }
+  }
+  print("CRUSH-" + conv.to_str(tickets.next_free_number(ids)))
+  sys.exit(0)
+}

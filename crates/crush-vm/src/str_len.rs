@@ -1,22 +1,18 @@
 //! Shared string-length semantics used by every `len()` backend.
 //!
-//! CRUSH-114: `len()` on a string diverged — the CVM1 scheduler and
-//! PortableVM errored (`expected array, got str`) while FastVM, the JIT,
-//! and both AOT backends returned a length. The canonical semantics is
-//! **byte length**, matching the documented `str.len` capability
-//! ("byte length of a string") and every backend that already accepted
-//! strings (`s.len()` / `strlen`). Every `len`-on-string site calls into
-//! [`str_len`] so the backends cannot diverge again (same pattern as
-//! `io_print` / `io_read`).
-//!
-//! Note: `ARR_GET` string indexing is intentionally char-based
-//! (`s.chars().nth(...)`) — indexing a character is not the same operation
-//! as measuring a string, and this module does not change that.
+//! Issue #632 (updating CRUSH-114): all `str.*` lengths and indexes use
+//! **Unicode scalar values (characters)** (`s.chars().count()`), matching
+//! `str.char_at`, `str.substring`, `str.index_of`, `str.pad_*`, and `ARR_GET`
+//! string indexing so `for i in 0..str.len(s) { str.char_at(s, i) }` never
+//! runs past the end on non-ASCII text. For UTF-8 byte length, use
+//! `str.byte_len(s)` or `bytes.*`. Every `len`-on-string site calls into
+//! [`str_len`] (with matching UTF-8 char counting in AOT Rust and AOT C) so
+//! backends stay in lockstep.
 
-/// Byte length of a string: the single implementation behind `len(s)` and
-/// the `str.len` capability on every backend.
+/// Character (Unicode scalar value) length of a string: the single
+/// implementation behind `len(s)` and `str.len` on every VM backend.
 pub fn str_len(s: &str) -> i64 {
-    s.len() as i64
+    s.chars().count() as i64
 }
 
 #[cfg(test)]
@@ -30,10 +26,13 @@ mod tests {
     }
 
     #[test]
-    fn multibyte_is_byte_length_matching_str_len_and_aot() {
-        // "héllo": 5 chars, 6 bytes (é is 2 bytes in UTF-8).
-        // Pinned to bytes so a future chars().count() "fix" cannot silently
-        // diverge from str.len / FastVM / JIT / AOT again.
-        assert_eq!(str_len("héllo"), 6);
+    fn multibyte_is_char_length_matching_str_caps_and_aot() {
+        // Issue #632: character (Unicode scalar value) count, consistent with
+        // str.char_at, str.substring, str.index_of, and AOT backends.
+        assert_eq!(str_len("héllo"), 5);
+        assert_eq!(str_len("über"), 4);
+        assert_eq!(str_len("日本語"), 3);
+        assert_eq!(str_len("😀"), 1);
+        assert_eq!(str_len("e\u{0301}"), 2);
     }
 }

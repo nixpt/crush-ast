@@ -65,13 +65,12 @@ impl Module {
             anyhow::bail!("crush_run returned null pointer");
         }
 
-        let rust_str = unsafe { CStr::from_ptr(c_str) }
+        // Always free the C string even if UTF-8 decoding fails.
+        let utf8_res = unsafe { CStr::from_ptr(c_str) }
             .to_str()
-            .context("crush_run returned invalid UTF-8")?
-            .to_string();
-
-        // Free the C string
+            .map(str::to_owned);
         unsafe { (self.crush_run_free)(c_str) };
+        let rust_str = utf8_res.context("crush_run returned invalid UTF-8")?;
 
         // Parse back: the generated code uses RuntimeValue's Display format
         parse_runtime_value(&rust_str)
@@ -103,7 +102,7 @@ fn parse_runtime_value(s: &str) -> Result<crush_vm::RuntimeValue> {
     }
 
     // String (quoted)
-    if s.starts_with('"') && s.ends_with('"') {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         let inner = &s[1..s.len() - 1];
         return Ok(crush_vm::RuntimeValue::String(inner.to_string()));
     }
@@ -174,6 +173,14 @@ mod tests {
         assert_eq!(
             parse_runtime_value("\"hello\"").unwrap(),
             crush_vm::RuntimeValue::String("hello".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_single_quote_does_not_panic() {
+        assert_eq!(
+            parse_runtime_value("\"").unwrap(),
+            crush_vm::RuntimeValue::String("\"".to_string())
         );
     }
 }

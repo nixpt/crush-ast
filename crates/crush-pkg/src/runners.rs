@@ -117,7 +117,12 @@ impl CrushRunner {
             &quotas,
             host_caps.as_ref(),
             &mut |part: &str| {
+                // Flush per part (#636): Rust's stdout is line-buffered, so
+                // an `io.write` frame without a newline would otherwise sit
+                // in the buffer until the next newline or exit, and an
+                // animation that sleeps between frames would show nothing.
                 let _ = stdout.write_all(part.as_bytes());
+                let _ = stdout.flush();
             },
         );
         let _ = stdout.flush();

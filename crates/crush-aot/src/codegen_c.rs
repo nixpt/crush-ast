@@ -370,16 +370,16 @@ static Value _obj_index(Value o, Value k) {
     _crush_arith_error("key not found in map");
     return mk_null();
 }
+static char* _str_new(size_t len);
 static void _obj_index_set(Value o, Value k, Value v) {
     if (k.tag != TAG_STRING) _crush_arith_error("type error: map keys must be strings");
     CrushObject* obj = &_objects[o.obj_idx];
     for (int i = 0; i < obj->field_count; i++)
         if (strcmp(obj->fields[i].key, k.s) == 0) { obj->fields[i].val = v; return; }
-    /* a runtime key string may live in the resettable string arena: keep a copy */
-    size_t n = strlen(k.s) + 1;
-    char* key = (char*)malloc(n);   /* ISO C has no strdup */
-    if (!key) _crush_arith_error("out of memory");
-    memcpy(key, k.s, n);
+    /* keep a GC-managed copy so swept objects never leak map keys */
+    size_t len = strlen(k.s);
+    char* key = _str_new(len);
+    memcpy(key, k.s, len);
     _obj_set(obj, key, v);
 }
 
@@ -664,7 +664,10 @@ static void _gc_collect(void) {
             CrushObject* o = &_objects[v.obj_idx];
             if (o->mark) continue;
             o->mark = true;
-            for (int i = 0; i < o->field_count; i++) _gc_push(o->fields[i].val);
+            for (int i = 0; i < o->field_count; i++) {
+                _gc_mark_string(o->fields[i].key);
+                _gc_push(o->fields[i].val);
+            }
         }
     }
 
@@ -676,6 +679,7 @@ static void _gc_collect(void) {
     _str_block_count = kept;
 
     _array_free = (int*)realloc(_array_free, (_array_count ? _array_count : 1) * sizeof(int));
+    if (!_array_free) { fprintf(stderr, "crush(aotc): out of memory\n"); exit(1); }
     _array_free_count = 0;
     for (int i = 0; i < _array_count; i++) {
         CrushArray* a = &_arrays[i];
@@ -693,10 +697,11 @@ static void _gc_collect(void) {
         else _array_free[_array_free_count++] = i;
     }
     _object_free = (int*)realloc(_object_free, (_object_count ? _object_count : 1) * sizeof(int));
+    if (!_object_free) { fprintf(stderr, "crush(aotc): out of memory\n"); exit(1); }
     _object_free_count = 0;
     for (int i = 0; i < _object_count; i++) {
         CrushObject* o = &_objects[i];
-        if (o->alive && !o->mark) o->alive = false;
+        if (o->alive && !o->mark) { o->alive = false; o->field_count = 0; }
         if (o->alive) live += sizeof(CrushObject);
         else _object_free[_object_free_count++] = i;
     }
@@ -877,6 +882,65 @@ static const char* _composite_text(Value v) {
 static inline void _crush_arith_error(const char *msg) {
     fprintf(stderr, "crush(aotc): %s\n", msg);
     exit(1);
+}
+
+/* CRUSH-zorro-26: the type name the VM's errors use (Value::type_name). */
+static inline const char* _value_type_name(Value v) {
+    switch (v.tag) {
+        case TAG_NULL: return "null";
+        case TAG_BOOL: return "bool";
+        case TAG_INT: return "int";
+        case TAG_FLOAT: return "float";
+        case TAG_STRING: return "str";
+        case TAG_ARRAY: return "array";
+        case TAG_OBJECT: return "map";
+        default: return "value";
+    }
+}
+
+static inline void _crush_type_error(const char *what, Value got) {
+    fprintf(stderr, "crush(aotc): type error: expected %s, got %s\n", what, _value_type_name(got));
+    exit(1);
+}
+
+/* CRUSH-zorro-26: the VM's array-index contract, loud (need_array_index +
+   wrap_index mirrored from scheduler.rs): an Int is required, the valid
+   range is -len..len (negatives wrap), anything else is the VM's bounds
+   error. Never a silent null where the VM errors. */
+static inline int _arr_index(Value idx, int64_t len) {
+    if (idx.tag != TAG_INT) {
+        fprintf(stderr, "crush(aotc): array index must be int, got %s\n", _value_type_name(idx));
+        exit(1);
+    }
+    int64_t i = idx.i;
+    int64_t wrapped = (i < 0) ? len + i : i;
+    if (wrapped < 0 || wrapped >= len) {
+        fprintf(stderr, "crush(aotc): array index out of range: %lld (len %lld)\n", (long long)i, (long long)len);
+        exit(1);
+    }
+    return (int)wrapped;
+}
+
+static inline int _str_char_count(const char* s) {
+    int count = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if ((*p & 0xC0) != 0x80) count++;
+    return count;
+}
+
+/* Index into a UTF-8 string by character, no wrapping (the caller went
+   through _arr_index, so idx is already in range). */
+static inline Value _str_char_at_index(const char* s, int idx) {
+    const unsigned char* p = (const unsigned char*)s;
+    int64_t n = -1;
+    for (; *p; p++) {
+        if ((*p & 0xC0) != 0x80 && ++n == idx) break;
+    }
+    size_t w = 1;
+    while (p[w] && (p[w] & 0xC0) == 0x80) w++;
+    char* out = _str_new(w);
+    memcpy(out, p, w);
+    return mk_string(out);
 }
 
 static const char* _conv_chr(int64_t codepoint) {
@@ -1346,6 +1410,14 @@ static bool _value_eq(Value a, Value b) {
         return true;
     }
     return false;
+}
+
+static int64_t _utf8_char_len(const char* s) {
+    int64_t n = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if ((*p & 0xC0) != 0x80) n++;
+    }
+    return n;
 }
 
 static Value _cmp(Value a, Value b, int op) {
@@ -1869,9 +1941,7 @@ fn emit_c_instr(
         // ── Push ──
         "push_int" => {
             let v = args["value"].as_i64().unwrap_or(0);
-            out.push_str(&format!(
-                "                _push(mk_int({v}LL));\n"
-            ));
+            out.push_str(&format!("                _push(mk_int({v}LL));\n"));
         }
         "push_float" => {
             let v = args["value"].as_f64().unwrap_or(0.0);
@@ -1882,9 +1952,7 @@ fn emit_c_instr(
         }
         "push_bool" => {
             let v = args["value"].as_bool().unwrap_or(false);
-            out.push_str(&format!(
-                "                _push(mk_bool({v}));\n"
-            ));
+            out.push_str(&format!("                _push(mk_bool({v}));\n"));
         }
         "push_null" => {
             out.push_str("                _push(mk_null());\n");
@@ -1939,10 +2007,7 @@ fn emit_c_instr(
                         meta.c_name
                     )),
                     LocalType::Value => {
-                        out.push_str(&format!(
-                            "                {} = _pop();\n",
-                            meta.c_name
-                        ));
+                        out.push_str(&format!("                {} = _pop();\n", meta.c_name));
                     }
                 }
             } else {
@@ -1952,25 +2017,36 @@ fn emit_c_instr(
 
         // ── Arithmetic ──
         "add" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_add(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_add(_a,_b)); }\n",
+            );
         }
         "sub" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_sub(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_sub(_a,_b)); }\n",
+            );
         }
         "mul" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_mul(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_mul(_a,_b)); }\n",
+            );
         }
         "div" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_div(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_div(_a,_b)); }\n",
+            );
         }
         "mod" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_mod(_a,_b)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_mod(_a,_b)); }\n",
+            );
         }
         "neg" => {
             out.push_str("                { Value _v = _pop(); _push(_neg(_v)); }\n");
         }
         "vec_add" => {
-            out.push_str(r#"
+            out.push_str(
+                r#"
                 {
                     Value r = _pop();
                     Value l = _pop();
@@ -1997,10 +2073,12 @@ fn emit_c_instr(
                     }
                    
                 }
-"#);
+"#,
+            );
         }
         "vec_dot" => {
-            out.push_str(r#"
+            out.push_str(
+                r#"
                 {
                     Value r = _pop();
                     Value l = _pop();
@@ -2021,7 +2099,8 @@ fn emit_c_instr(
                     }
                    
                 }
-"#);
+"#,
+            );
         }
         "mat_mul" => {
             out.push_str(r#"
@@ -2099,10 +2178,14 @@ fn emit_c_instr(
         }
         // ── Comparison ──
         "eq" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,0)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,0)); }\n",
+            );
         }
         "ne" => {
-            out.push_str("                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,1)); }\n");
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,1)); }\n",
+            );
         }
         "lt" => {
             out.push_str("                { Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,2)); }\n");
@@ -2157,7 +2240,11 @@ fn emit_c_instr(
         "jmp_if" => {
             if let Some(target) = args["target"].as_u64() {
                 let t = (target as usize).min(total_instrs);
-                let sp = if t <= this_pc { "_gc_safepoint(); " } else { "" };
+                let sp = if t <= this_pc {
+                    "_gc_safepoint(); "
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
                     "                if (_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
@@ -2168,7 +2255,11 @@ fn emit_c_instr(
         "jmp_if_not" => {
             if let Some(target) = args["target"].as_u64() {
                 let t = (target as usize).min(total_instrs);
-                let sp = if t <= this_pc { "_gc_safepoint(); " } else { "" };
+                let sp = if t <= this_pc {
+                    "_gc_safepoint(); "
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
                     "                if (!_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
@@ -2291,13 +2382,13 @@ fn emit_c_instr(
             out.push_str("                { int __ai = _alloc_array(); _push(__ai >= 0 ? mk_array(__ai) : mk_null()); }\n");
         }
         "arr_get" | "index" => {
-            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(_array_get(__a, __wi)); } else { _push(mk_null()); } } else { _push(mk_null()); } } else if (__arr_v.tag == TAG_STRING && __idx_v.tag == TAG_INT) { _push(_str_char_at(__arr_v.s, __idx_v.i)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _push(mk_null()); } }\n");
+            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_STRING) { int __wi = _arr_index(__idx_v, _str_char_count(__arr_v.s)); _push(_str_char_at_index(__arr_v.s, __wi)); } else if (__arr_v.tag == TAG_OBJECT) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array, map, or string\", __arr_v); } }\n");
         }
         "arr_set" => {
-            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } }\n");
+            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array\", __arr_v); } }\n");
         }
         "arr_len" | "len" => {
-            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int((int64_t)strlen(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
+            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int(_utf8_char_len(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
         }
         "map_keys" => {
             {
@@ -2369,10 +2460,21 @@ fn emit_c_instr(
                     out.push_str("                { Value __arr = _pop(); Value __v = mk_null(); if (__arr.tag != TAG_ARRAY) _crush_arith_error(\"pop: expected array\"); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } } _push(__v); } // cap_call pop\n");
                 }
                 "arr_get" => {
-                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _push(_array_get(__a, __wi)); } else { _push(mk_null()); } } else { _push(mk_null()); } } else { _push(mk_null()); } } // cap_call arr_get\n");
+                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_get\n");
                 }
                 "arr_set" => {
-                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) { int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) { _array_set(__a, __wi, __val_v); } } } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } } // cap_call arr_set\n");
+                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_set\n");
+                }
+                "has_key" => {
+                    // CRUSH-347: the presence probe for computed keys — loud on a
+                    // non-map receiver or a non-string key, exact on maps.
+                    out.push_str("                { Value __key = _pop(); Value __m = _pop(); if (__m.tag != TAG_OBJECT || __m.obj_idx < 0 || __m.obj_idx >= _object_count) _crush_arith_error(\"has_key: expected a map\"); if (__key.tag != TAG_STRING) _crush_arith_error(\"has_key: map keys must be strings\"); CrushObject* __o = &_objects[__m.obj_idx]; int __found = 0; for (int __i = 0; __i < __o->field_count; __i++) { if (strcmp(__o->fields[__i].key, __key.s) == 0) { __found = 1; break; } } _push(mk_bool(__found)); } // cap_call has_key\n");
+                }
+                "map_get" => {
+                    // CRUSH-347: map_get(m, k, default) — the value when k is present
+                    // (even when that value is null), else the default. Loud on a
+                    // non-map receiver or a non-string key.
+                    out.push_str("                { Value __def = _pop(); Value __key = _pop(); Value __m = _pop(); if (__m.tag != TAG_OBJECT || __m.obj_idx < 0 || __m.obj_idx >= _object_count) _crush_arith_error(\"map_get: expected a map\"); if (__key.tag != TAG_STRING) _crush_arith_error(\"map_get: map keys must be strings\"); CrushObject* __o = &_objects[__m.obj_idx]; Value __r = __def; for (int __i = 0; __i < __o->field_count; __i++) { if (strcmp(__o->fields[__i].key, __key.s) == 0) { __r = __o->fields[__i].val; break; } } _push(__r); } // cap_call map_get\n");
                 }
                 "make_range" => {
                     // Variadic: 0, 1, or 2 args �� args pushed left-to-right, top of stack = last arg
@@ -2387,8 +2489,13 @@ fn emit_c_instr(
                 "conv.ord" | "str.ord" => {
                     out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"conv.ord: expected string\"); _push(mk_int(_conv_ord(__v.s))); } // cap_call conv.ord\n");
                 }
+                "str.byte_len" => {
+                    out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"str.byte_len: expected string\"); _push(mk_int((int64_t)strlen(__v.s))); } // cap_call str.byte_len\n");
+                }
                 "io.read_line" => {
-                    out.push_str("                { _push(io_read_line_opt()); } // cap_call io.read_line\n");
+                    out.push_str(
+                        "                { _push(io_read_line_opt()); } // cap_call io.read_line\n",
+                    );
                 }
                 "io.print" | "print" => {
                     // Same text as string concatenation (`_to_text_buf`), and pushes null like
@@ -2413,6 +2520,9 @@ fn emit_c_instr(
                 }
                 "io.write" => {
                     out.push_str("                { Value __pv = _pop(); char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pv, __tb), stdout); _push(mk_null()); } // cap_call io.write\n");
+                }
+                "io.flush" => {
+                    out.push_str("                { fflush(stdout); _push(mk_null()); } // cap_call io.flush\n");
                 }
                 "py.print" => {
                     // Python print: space-separated, True/False/None spelling (CRUSH-200).
@@ -2533,9 +2643,8 @@ fn emit_c_instr(
                         out.push_str("                { Value __recv = _pop(); Value __start = _pop(); Value __end = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_slice: expected array\"); _push(_seq_slice(__recv, __start, __end, mk_int(1))); } // call_member arr_slice\n");
                     }
                     _ => {
-                        unsupported = Some(format!(
-                            "`call_member` '{member}' with {argc} arguments"
-                        ));
+                        unsupported =
+                            Some(format!("`call_member` '{member}' with {argc} arguments"));
                     }
                 }
             }

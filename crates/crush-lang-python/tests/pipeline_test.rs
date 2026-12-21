@@ -39,6 +39,17 @@ fn python_range_comprehension_agrees_across_both_doors() {
     assert_eq!(checked, "1");
 }
 
+/// xps-10 review matrix: Python assignments use the same shared helper
+/// contract as Rust/JS. An accumulator updated inside a loop must read the
+/// previous value each iteration and agree across both compile doors.
+#[test]
+fn python_assignment_accumulator_agrees_across_both_doors() {
+    let (checked, walker) =
+        run_both_doors("total = 0\nfor i in range(1, 5):\n    total = total + i\nprint(total)\n");
+    assert_eq!(checked, walker);
+    assert_eq!(checked, "10");
+}
+
 #[test]
 fn python_simple_arithmetic() {
     let source = "x = 42\nprint(x + 1)\n";

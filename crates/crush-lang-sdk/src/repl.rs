@@ -1,16 +1,53 @@
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 use crush_cast::{Expression, Function, Program, Statement};
 use crush_frontend::compiler::Compiler;
 use crush_frontend::optimizer::Optimizer;
 use crush_frontend::parser::{ParseError, Parser};
 use crush_frontend::semantics::SemanticAnalyzer;
-use crush_vm::{PortableVm, Quotas};
+use crush_vm::Quotas;
 
 use crate::cli::MessageFormat;
 use crate::compile;
 use crate::theme::{JsonDiagnostic, JsonDiagnosticExt};
+
+/// Opt-in host capability grants for a REPL session. Every grant defaults to
+/// `false` (never ambient) — matching `crush-run`.
+#[derive(Debug, Clone)]
+pub struct ReplGrants {
+    pub fs: bool,
+    pub fs_root: std::path::PathBuf,
+    pub env: bool,
+    pub time: bool,
+    pub net: bool,
+    pub net_max_response_bytes: usize,
+    pub tcp: bool,
+    pub tcp_listen: bool,
+    pub crypto: bool,
+    pub process: bool,
+    pub term: bool,
+    pub polyglot: bool,
+}
+
+impl Default for ReplGrants {
+    fn default() -> Self {
+        Self {
+            fs: false,
+            fs_root: std::path::PathBuf::from("."),
+            env: false,
+            time: false,
+            net: false,
+            net_max_response_bytes: 1_048_576,
+            tcp: false,
+            tcp_listen: false,
+            crypto: false,
+            process: false,
+            term: false,
+            polyglot: false,
+        }
+    }
+}
 
 pub struct ReplConfig {
     pub quotas: Quotas,
@@ -28,19 +65,77 @@ pub struct ReplConfig {
     /// `CRUSH_PATH`): an `import a.b` line loads `a/b.crush` from the first of
     /// them that has it (CRUSH-110).
     pub import_paths: Vec<std::path::PathBuf>,
+    /// Named capsule packages (from `capsule.toml` + `capsule.lock` or
+    /// `--capsule` / `.capsule`), consulted before `import_paths`.
+    pub packages: Vec<crush_frontend::import_system::ImportPackage>,
+    /// The `packages` entry for the active capsule itself (if any), used for
+    /// same-package visibility checks.
+    pub home_package: Option<String>,
+    /// Opt-in host capability grants (`--fs`, `--net`, `--time`, `--tcp`, etc.).
+    pub grants: ReplGrants,
     /// An index to serve the read-only `codebase.*` capabilities from
     /// (`crush-repl --codebase`). `None` = not granted.
     pub codebase: Option<std::sync::Arc<crush_index::CrushIndex>>,
 }
 
-/// The host capabilities a REPL line runs with: the stdlib when enabled and
-/// the `codebase.*` caps when an index was granted. `None` = bare VM.
+/// The host capabilities a REPL line runs with: stdlib when enabled, plus any
+/// explicitly opted-in grants (`--fs`, `--time`, `--net`, `--tcp`, etc.) and
+/// `--codebase`. `None` = bare VM.
 fn repl_host_caps(config: &ReplConfig) -> Option<crush_vm::HostCaps> {
     let mut builder = crate::HostCapsBuilder::new();
     let mut any = false;
     #[cfg(feature = "stdlib")]
     if config.stdlib {
         builder = builder.stdlib(true);
+        any = true;
+    }
+    let g = &config.grants;
+    if g.fs {
+        builder = builder
+            .fs(true)
+            .fs_root(g.fs_root.to_string_lossy().into_owned());
+        any = true;
+    }
+    if g.env {
+        builder = builder.env(true);
+        any = true;
+    }
+    if g.time {
+        builder = builder.time(true);
+        any = true;
+    }
+    if g.crypto {
+        builder = builder.crypto(true);
+        any = true;
+    }
+    if g.process {
+        builder = builder.process(true);
+        any = true;
+    }
+    if g.polyglot {
+        builder = builder.polyglot(&["python", "javascript", "bash"]);
+        any = true;
+    }
+    #[cfg(feature = "net")]
+    if g.net {
+        builder = builder
+            .net(true)
+            .net_max_response_bytes(g.net_max_response_bytes);
+        any = true;
+    }
+    #[cfg(feature = "tcp")]
+    if g.tcp {
+        builder = builder.tcp(true);
+        any = true;
+    }
+    #[cfg(feature = "tcp")]
+    if g.tcp_listen {
+        builder = builder.tcp_listen(true);
+        any = true;
+    }
+    #[cfg(feature = "term")]
+    if g.term {
+        builder = builder.term(true);
         any = true;
     }
     if let Some(index) = &config.codebase {
@@ -64,17 +159,25 @@ impl Default for ReplConfig {
             stdlib: cfg!(feature = "stdlib"),
             message_format: MessageFormat::Text,
             import_paths: Vec::new(),
+            packages: Vec::new(),
+            home_package: None,
+            grants: ReplGrants::default(),
             codebase: None,
         }
     }
 }
 
+#[derive(Clone)]
 pub struct ReplState {
     pub functions: HashMap<String, Function>,
     pub main_statements: Vec<Statement>,
     /// The `import` lines entered so far: each later line is resolved with
     /// them in scope, so `import facet` then `facet.facet_help(s)` works.
     pub imports: Vec<Statement>,
+    /// Declared structs (name -> field names) from prior REPL lines and
+    /// imported modules, passed to `Parser::parse_with_structs` so struct
+    /// literals like `Point { x: 1, y: 2 }` parse on subsequent lines.
+    pub structs: HashMap<String, Vec<String>>,
 }
 
 impl Default for ReplState {
@@ -89,6 +192,7 @@ impl ReplState {
             functions: HashMap::new(),
             main_statements: Vec::new(),
             imports: Vec::new(),
+            structs: HashMap::new(),
         }
     }
 
@@ -158,10 +262,43 @@ impl ReplState {
 
 fn merge_main_statements(state: &mut ReplState, mut statements: Vec<Statement>) {
     for stmt in statements.drain(..) {
-        if let Statement::VarDecl { name, .. } = &stmt {
-            state.main_statements.retain(
-                |existing| !matches!(existing, Statement::VarDecl { name: old, .. } if old == name),
-            );
+        match &stmt {
+            Statement::VarDecl { name, .. } => {
+                state.main_statements.retain(
+                    |existing| !matches!(existing, Statement::VarDecl { name: old, .. } if old == name),
+                );
+            }
+            Statement::StructDef { name, fields, .. } => {
+                state.structs.insert(
+                    name.clone(),
+                    fields.iter().map(|(f, _)| f.clone()).collect(),
+                );
+                state.main_statements.retain(
+                    |existing| !matches!(existing, Statement::StructDef { name: old, .. } if old == name),
+                );
+            }
+            Statement::TraitDef { name, .. } => {
+                state.main_statements.retain(
+                    |existing| !matches!(existing, Statement::TraitDef { name: old, .. } if old == name),
+                );
+            }
+            Statement::ImplBlock {
+                type_name,
+                trait_name,
+                ..
+            } => {
+                state.main_statements.retain(|existing| {
+                    !matches!(
+                        existing,
+                        Statement::ImplBlock {
+                            type_name: old_ty,
+                            trait_name: old_tr,
+                            ..
+                        } if old_ty == type_name && old_tr == trait_name
+                    )
+                });
+            }
+            _ => {}
         }
         state.main_statements.push(stmt);
     }
@@ -279,21 +416,40 @@ impl From<std::io::Error> for MetaCommandError {
 /// `Json` modes against the same data: themed output via
 /// `theme::render_parse_errors`, NDJSON records via `JsonDiagnostic::parse_error`
 /// + `render_diagnostics_ndjson`.
+#[cfg(test)]
 fn parse_repl_source(source: &str) -> Result<Program, Vec<ParseError>> {
     Parser::parse(source)
 }
 
+fn parse_repl_source_with_structs(
+    source: &str,
+    known_structs: &HashMap<String, Vec<String>>,
+) -> Result<Program, Vec<ParseError>> {
+    Parser::parse_with_structs(source, known_structs)
+}
+
+#[cfg(test)]
 fn parse_single_expr(source: &str) -> Result<Expression, MetaCommandError> {
+    parse_single_expr_with_structs(source, &HashMap::new())
+}
+
+fn parse_single_expr_with_structs(
+    source: &str,
+    known_structs: &HashMap<String, Vec<String>>,
+) -> Result<Expression, MetaCommandError> {
     // Parse errors propagate with the inner source attached so the
     // REPL loop's meta-arm can render them with correct snippet context.
     // Non-parse failures (`expected an expression` / `expected a single
     // expression` structural checks) become `MetaCommandError::Other`
     // — they don't carry parser coordinates, so they don't belong in
     // the `Parse` variant and JSON mode routes them to blanket `E-IO`.
-    let program = parse_repl_source(source).map_err(|errors| MetaCommandError::Parse {
-        source: source.to_string(),
-        errors,
-    })?;
+    let program =
+        parse_repl_source_with_structs(source, known_structs).map_err(|errors| {
+            MetaCommandError::Parse {
+                source: source.to_string(),
+                errors,
+            }
+        })?;
     let main = program
         .functions
         .get("main")
@@ -328,17 +484,49 @@ fn resolve_snippet_imports(
             }
         )
     };
-    let new: Vec<Statement> = snippet
-        .functions
-        .get("main")
-        .map(|m| {
-            m.body
-                .iter()
-                .filter(|s| is_module_import(s))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let same_import = |a: &Statement, b: &Statement| match (a, b) {
+        (
+            Statement::Import {
+                import:
+                    crush_cast::ImportStatement::CrushModule {
+                        module_path: pa,
+                        alias: aa,
+                        selective: sa,
+                    },
+                ..
+            },
+            Statement::Import {
+                import:
+                    crush_cast::ImportStatement::CrushModule {
+                        module_path: pb,
+                        alias: ab,
+                        selective: sb,
+                    },
+                ..
+            },
+        ) => pa == pb && aa == ab && sa == sb,
+        _ => false,
+    };
+    let mut new: Vec<Statement> = Vec::new();
+    if let Some(m) = snippet.functions.get_mut("main") {
+        // Deduplicate new module imports against already-remembered imports
+        // (and within the same snippet) so re-entering `import m { f }` does
+        // not trigger a duplicate-selective-import compile error.
+        let mut filtered_body = Vec::with_capacity(m.body.len());
+        for stmt in m.body.drain(..) {
+            if is_module_import(&stmt) {
+                let already_known = state.imports.iter().any(|s| same_import(s, &stmt))
+                    || new.iter().any(|s| same_import(s, &stmt));
+                if !already_known {
+                    new.push(stmt.clone());
+                    filtered_body.push(stmt);
+                }
+            } else {
+                filtered_body.push(stmt);
+            }
+        }
+        m.body = filtered_body;
+    }
     if new.is_empty() && state.imports.is_empty() {
         return Ok(snippet);
     }
@@ -351,6 +539,8 @@ fn resolve_snippet_imports(
         .join("<repl>");
     let opts = crush_frontend::import_system::ImportOptions {
         search_paths: config.import_paths.clone(),
+        packages: config.packages.clone(),
+        home_package: config.home_package.clone(),
         ..Default::default()
     };
     crush_frontend::import_system::resolve_imports(&mut snippet, &origin, &opts)?;
@@ -370,10 +560,15 @@ fn compile_pipeline(program: Program) -> anyhow::Result<casm::Program> {
 fn print_help() {
     println!(".help               Show this help");
     println!(".quit               Exit the REPL");
+    println!(".reset              Clear session variables, functions, structs & imports");
+    println!(".imports            Show active imports, capsule packages & search paths");
+    println!(".lib <dir>          Add a directory to the import search path");
+    println!(".capsule <dir>      Load a capsule.toml (and its dependencies) into scope");
+    println!(".load <file>        Load and evaluate a .crush file into the session");
     println!(".type <expr>        Show inferred expression type");
     println!(".ast <expr>         Print parsed expression AST");
     println!(".casm <expr>        Print CASM instructions for expression");
-    println!(".caps               Show available capabilities");
+    println!(".caps               Show active capabilities");
     println!(".clear              Clear the screen");
 }
 
@@ -381,7 +576,11 @@ fn is_meta_command(input: &str) -> bool {
     input.starts_with('.')
 }
 
-fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaCommandError> {
+fn handle_meta_command(
+    input: &str,
+    state: &mut ReplState,
+    config: &mut ReplConfig,
+) -> Result<bool, MetaCommandError> {
     let trimmed = input.trim();
     match trimmed {
         ".help" => {
@@ -389,12 +588,104 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
             return Ok(false);
         }
         ".quit" | ".exit" => return Ok(true),
+        ".reset" => {
+            *state = ReplState::new();
+            println!("reset: cleared session state");
+            return Ok(false);
+        }
+        ".imports" => {
+            if config.packages.is_empty() {
+                println!("Capsules: (none)");
+            } else {
+                println!("Capsules:");
+                for pkg in &config.packages {
+                    println!("  {} -> {}", pkg.name, pkg.entry.display());
+                }
+            }
+            if config.import_paths.is_empty() {
+                println!("Search paths: (cwd only)");
+            } else {
+                println!("Search paths:");
+                for p in &config.import_paths {
+                    println!("  {}", p.display());
+                }
+            }
+            if state.imports.is_empty() {
+                println!("Active imports: (none)");
+            } else {
+                println!("Active imports:");
+                for stmt in &state.imports {
+                    if let Statement::Import {
+                        import:
+                            crush_cast::ImportStatement::CrushModule {
+                                module_path,
+                                alias,
+                                selective,
+                            },
+                        ..
+                    } = stmt
+                    {
+                        let mut line = format!("  import {module_path}");
+                        if let Some(a) = alias {
+                            line.push_str(&format!(" as {a}"));
+                        }
+                        if !selective.is_empty() {
+                            line.push_str(&format!(" {{ {} }}", selective.join(", ")));
+                        }
+                        println!("{line}");
+                    }
+                }
+            }
+            return Ok(false);
+        }
         ".caps" => {
             println!("Built-in: io.print, str.concat, str.len");
             #[cfg(feature = "stdlib")]
-            println!(
-                "Stdlib (on unless --no-stdlib): str.*, math.*, conv.*, collections.*, json.*, path.*, regex.*"
-            );
+            if config.stdlib {
+                println!(
+                    "Stdlib (on unless --no-stdlib): str.*, math.*, conv.*, collections.*, json.*, path.*, regex.*, bytes.*, buffer.*, binary.*, result.*"
+                );
+            }
+            let g = &config.grants;
+            let mut active = Vec::new();
+            if g.fs {
+                active.push(format!("fs (root: {})", g.fs_root.display()));
+            }
+            if g.env {
+                active.push("env".into());
+            }
+            if g.time {
+                active.push("time (incl. async.sleep)".into());
+            }
+            if g.net {
+                active.push("net (http)".into());
+            }
+            if g.tcp {
+                active.push("tcp (client + net.resolve)".into());
+            }
+            if g.tcp_listen {
+                active.push("tcp-listen (server)".into());
+            }
+            if g.crypto {
+                active.push("crypto".into());
+            }
+            if g.process {
+                active.push("process".into());
+            }
+            if g.term {
+                active.push("term".into());
+            }
+            if g.polyglot {
+                active.push("polyglot (@python/@javascript/@bash)".into());
+            }
+            if config.codebase.is_some() {
+                active.push("codebase".into());
+            }
+            if active.is_empty() {
+                println!("Granted host caps: (none — pass --fs/--time/--net/--tcp/--env/--crypto/--process/--term/--polyglot)");
+            } else {
+                println!("Granted host caps: {}", active.join(", "));
+            }
             return Ok(false);
         }
         ".clear" => {
@@ -405,9 +696,63 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
         _ => {}
     }
 
+    if let Some(dir_arg) = trimmed.strip_prefix(".lib ") {
+        let dir = std::path::PathBuf::from(dir_arg.trim());
+        if !dir.is_dir() {
+            return Err(MetaCommandError::Other(anyhow::anyhow!(
+                ".lib: not a directory: {}",
+                dir.display()
+            )));
+        }
+        if !config.import_paths.contains(&dir) {
+            config.import_paths.push(dir.clone());
+        }
+        println!("added lib path: {}", dir.display());
+        return Ok(false);
+    }
+
+    if let Some(dir_arg) = trimmed.strip_prefix(".capsule ") {
+        let dir = std::path::PathBuf::from(dir_arg.trim());
+        let Some(ctx) = crate::repl_capsule::discover_capsule(&dir) else {
+            return Err(MetaCommandError::Other(anyhow::anyhow!(
+                ".capsule: no capsule.toml found in {}",
+                dir.display()
+            )));
+        };
+        let mut added = Vec::new();
+        if config.home_package.is_none() {
+            config.home_package = ctx.home_package;
+        }
+        for p in ctx.search_paths {
+            if !config.import_paths.contains(&p) {
+                config.import_paths.push(p);
+            }
+        }
+        for pkg in ctx.packages {
+            if !config.packages.iter().any(|existing| existing.name == pkg.name) {
+                added.push(pkg.name.clone());
+                config.packages.push(pkg);
+            }
+        }
+        for w in ctx.warnings {
+            eprintln!("warning: {w}");
+        }
+        println!("loaded capsule packages: {}", added.join(", "));
+        return Ok(false);
+    }
+
+    if let Some(file_arg) = trimmed.strip_prefix(".load ") {
+        let path = std::path::PathBuf::from(file_arg.trim());
+        let src = std::fs::read_to_string(&path).map_err(|e| {
+            MetaCommandError::Other(anyhow::anyhow!(".load {}: {e}", path.display()))
+        })?;
+        evaluate_input(&src, state, config).map_err(MetaCommandError::Other)?;
+        return Ok(false);
+    }
+
     if let Some(expr_src) = trimmed.strip_prefix(".type ") {
         let source = expr_src.trim().to_string();
-        let expr = parse_single_expr(&source)?;
+        let expr = parse_single_expr_with_structs(&source, &state.structs)?;
         let program = state.to_program();
         let mut analyzer = SemanticAnalyzer::new();
         let ty = analyzer
@@ -419,14 +764,14 @@ fn handle_meta_command(input: &str, state: &mut ReplState) -> Result<bool, MetaC
 
     if let Some(expr_src) = trimmed.strip_prefix(".ast ") {
         let source = expr_src.trim().to_string();
-        let expr = parse_single_expr(&source)?;
+        let expr = parse_single_expr_with_structs(&source, &state.structs)?;
         println!("{:#?}", expr);
         return Ok(false);
     }
 
     if let Some(expr_src) = trimmed.strip_prefix(".casm ") {
         let source = expr_src.trim().to_string();
-        let expr = parse_single_expr(&source)?;
+        let expr = parse_single_expr_with_structs(&source, &state.structs)?;
         let mut preview = state.to_program();
         preview
             .functions
@@ -487,7 +832,7 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
         return eval_result;
     }
 
-    let snippet = match parse_repl_source(source) {
+    let snippet = match parse_repl_source_with_structs(source, &state.structs) {
         Ok(s) => s,
         Err(errors) => {
             let rendered = crate::theme::render_parse_errors(&errors, None, source);
@@ -496,7 +841,11 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
         }
     };
 
-    let snippet = match resolve_snippet_imports(snippet, state, config) {
+    // Stage all mutations on a cloned state and commit only once compile and
+    // execution succeed, so a failing line never poisons the REPL session.
+    let mut next_state = state.clone();
+
+    let snippet = match resolve_snippet_imports(snippet, &mut next_state, config) {
         Ok(s) => s,
         Err(e) => {
             eval_result.error = Some(e.to_string());
@@ -513,8 +862,8 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
         .collect();
     eval_result.defined = defined;
 
-    let had_main_statements = state.merge_snippet(snippet);
-    let (compiled_program, show_result) = state.to_exec_program();
+    let had_main_statements = next_state.merge_snippet(snippet);
+    let (compiled_program, show_result) = next_state.to_exec_program();
 
     let casm = match compile_pipeline(compiled_program) {
         Ok(c) => c,
@@ -533,20 +882,18 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
     };
 
     if had_main_statements {
-        let mut vm = PortableVm::new(vm_program);
-        vm.set_quotas(config.quotas.clone());
-        if let Some(caps) = repl_host_caps(config) {
-            vm.set_host_caps(caps);
-        }
-
-        match vm.run() {
+        let caps = repl_host_caps(config);
+        match crush_vm::run_with_caps(&vm_program, &config.quotas, caps.as_ref()) {
             Ok(result) => {
+                *state = next_state;
                 let mut out_str = String::new();
                 if !result.output.is_empty() {
                     out_str.push_str(&result.output);
                 }
-                if show_result && !result.stack.is_empty() {
-                    let top = crush_vm::value_to_text(result.stack.last().unwrap());
+                if show_result
+                    && let Some(val) = result.return_value.as_ref().or_else(|| result.stack.last())
+                {
+                    let top = crush_vm::value_to_text(val);
                     out_str.push_str(&crate::theme::format_repl_result(&top));
                     out_str.push('\n');
                 }
@@ -567,13 +914,15 @@ pub fn evaluate_silent(source: &str, state: &mut ReplState, config: &ReplConfig)
                 }
             },
         }
+    } else {
+        *state = next_state;
     }
 
     eval_result
 }
 
 fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> anyhow::Result<()> {
-    let snippet = parse_repl_source(source).map_err(|errors| {
+    let snippet = parse_repl_source_with_structs(source, &state.structs).map_err(|errors| {
         // Re-flatten the typed parse-error vector into a `#[error]`-shaped
         // display so `evaluate_input`'s `anyhow::Result<()>` keeps its
         // shape. The REPL loop intercepts this case BEFORE calling
@@ -583,7 +932,8 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
         let rendered = crate::theme::render_parse_errors(&errors, None, source);
         anyhow::anyhow!("{rendered}")
     })?;
-    let snippet = resolve_snippet_imports(snippet, state, config)?;
+    let mut next_state = state.clone();
+    let snippet = resolve_snippet_imports(snippet, &mut next_state, config)?;
     // Functions merged from imported modules are not the line's own.
     let mut defined: Vec<String> = snippet
         .functions
@@ -591,24 +941,23 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
         .filter(|(k, f)| *k != "main" && !f.meta.contains_key("source_file"))
         .map(|(k, _)| k.clone())
         .collect();
-    let had_main_statements = state.merge_snippet(snippet);
-    let (compiled_program, show_result) = state.to_exec_program();
+    let had_main_statements = next_state.merge_snippet(snippet);
+    let (compiled_program, show_result) = next_state.to_exec_program();
     let casm = compile_pipeline(compiled_program)?;
     let vm_program = compile::casm_to_vm(&casm)?;
 
     if had_main_statements {
-        let mut vm = PortableVm::new(vm_program);
-        vm.set_quotas(config.quotas.clone());
-        if let Some(caps) = repl_host_caps(config) {
-            vm.set_host_caps(caps);
-        }
-        match vm.run() {
+        let caps = repl_host_caps(config);
+        match crush_vm::run_with_caps(&vm_program, &config.quotas, caps.as_ref()) {
             Ok(result) => {
+                *state = next_state;
                 if !result.output.is_empty() {
                     print!("{}", result.output);
                 }
-                if show_result && !result.stack.is_empty() {
-                    let top = crush_vm::value_to_text(result.stack.last().unwrap());
+                if show_result
+                    && let Some(val) = result.return_value.as_ref().or_else(|| result.stack.last())
+                {
+                    let top = crush_vm::value_to_text(val);
                     eprintln!("{}", crate::theme::format_repl_result(&top));
                 }
                 if !result.halted {
@@ -623,20 +972,18 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
                         eprint!("{}", crate::theme::render_runtime_error(&e));
                     }
                     MessageFormat::Json => {
-                        // VM errors are not wrapped in `RuntimeError` here
-                        // (the REPL uses `PortableVm` directly, not the
-                        // SDK's `Runtime`). The downcast won't match — fall
-                        // through to the generic I/O code, but use
-                        // `JsonDiagnostic::runtime_error`'s `"E-RT05"`
-                        // arm by wrapping into a synthetic `RuntimeError::Vm`
-                        // — that way editors can branch on the same code
-                        // family they already see from `crush-run`.
+                        // Wrap into a synthetic `RuntimeError::Vm` so editors
+                        // branch on the same `"E-RT05"` code family they see
+                        // from `crush-run`.
                         let diag = JsonDiagnostic::runtime_error(&crate::RuntimeError::Vm(e));
                         eprintln!("{}", diag.to_line());
                     }
                 }
+                return Ok(());
             }
         }
+    } else {
+        *state = next_state;
     }
 
     if !defined.is_empty() {
@@ -647,11 +994,129 @@ fn evaluate_input(source: &str, state: &mut ReplState, config: &ReplConfig) -> a
     Ok(())
 }
 
-pub fn run(config: ReplConfig) -> anyhow::Result<()> {
+#[cfg(feature = "repl-helper")]
+fn collect_completion_symbols(state: &ReplState, config: &ReplConfig) -> Vec<String> {
+    let mut syms = Vec::new();
+    for name in state.functions.keys() {
+        if name == "main" || name.starts_with("__") {
+            continue;
+        }
+        if let Some((prefix, rest)) = name.rsplit_once("::") {
+            let qual = prefix.rsplit("::").next().unwrap_or(prefix);
+            syms.push(qual.to_string());
+            syms.push(format!("{qual}.{rest}"));
+        } else {
+            syms.push(name.clone());
+        }
+    }
+    for stmt in &state.main_statements {
+        if let Statement::VarDecl { name, .. } = stmt
+            && !name.starts_with("__")
+        {
+            syms.push(name.clone());
+        }
+    }
+    for name in state.structs.keys() {
+        syms.push(name.clone());
+    }
+    for pkg in &config.packages {
+        syms.push(pkg.name.clone());
+    }
+    syms
+}
+
+#[cfg(feature = "repl-helper")]
+fn repl_history_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+        })?;
+    Some(base.join("crush").join("repl_history"))
+}
+
+enum ReadOutcome {
+    Line(String),
+    #[cfg(feature = "repl-helper")]
+    Interrupted,
+    Eof,
+}
+
+enum LineReader<'a> {
+    Piped(io::StdinLock<'a>),
+    #[cfg(feature = "repl-helper")]
+    Interactive {
+        editor: Box<rustyline::Editor<crate::repl_helper::CrushHelper>>,
+        history_path: Option<std::path::PathBuf>,
+    },
+}
+
+impl<'a> LineReader<'a> {
+    fn next_line(
+        &mut self,
+        prompt: &str,
+        #[cfg_attr(not(feature = "repl-helper"), allow(unused_variables))] state: &ReplState,
+        #[cfg_attr(not(feature = "repl-helper"), allow(unused_variables))] config: &ReplConfig,
+    ) -> anyhow::Result<ReadOutcome> {
+        match self {
+            LineReader::Piped(input) => {
+                print!("{}", crate::theme::format_repl_prompt(prompt));
+                io::stdout().flush()?;
+                let mut line = String::new();
+                let read = input.read_line(&mut line)?;
+                if read == 0 {
+                    Ok(ReadOutcome::Eof)
+                } else {
+                    Ok(ReadOutcome::Line(
+                        line.trim_end_matches(['\r', '\n']).to_string(),
+                    ))
+                }
+            }
+            #[cfg(feature = "repl-helper")]
+            LineReader::Interactive { editor, .. } => {
+                if let Some(helper) = editor.helper_mut() {
+                    helper.set_prompt(crate::theme::format_repl_prompt(prompt));
+                    helper.set_symbols(collect_completion_symbols(state, config));
+                }
+                match editor.readline(prompt) {
+                    Ok(line) => {
+                        if !line.trim().is_empty() {
+                            editor.add_history_entry(&line);
+                        }
+                        Ok(ReadOutcome::Line(line))
+                    }
+                    Err(rustyline::error::ReadlineError::Interrupted) => {
+                        Ok(ReadOutcome::Interrupted)
+                    }
+                    Err(rustyline::error::ReadlineError::Eof) => Ok(ReadOutcome::Eof),
+                    Err(e) => Err(e.into()),
+                }
+            }
+        }
+    }
+
+    fn save_history(&mut self) {
+        #[cfg(feature = "repl-helper")]
+        if let LineReader::Interactive {
+            editor,
+            history_path: Some(path),
+        } = self
+        {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = editor.save_history(path);
+        }
+    }
+}
+
+pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
     check_stdlib_available(&config)?;
     crate::theme::init_styling();
     let stdin = io::stdin();
-    let mut input = stdin.lock();
     let mut state = ReplState::new();
     let mut pending = String::new();
 
@@ -662,40 +1127,76 @@ pub fn run(config: ReplConfig) -> anyhow::Result<()> {
 | |___ |  _ <| |_| |___) |  _  |
  \____||_| \_\\___/|____/|_| |_|
 "#;
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     for line in banner.lines() {
         if !line.is_empty() {
             println!("\x1b[1;35m{}\x1b[0m", line);
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            if interactive {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
         }
     }
 
     let subtext = "crush-repl — incremental Crush polyglot language REPL";
-    for ch in subtext.chars() {
-        print!("{}", ch);
-        let _ = io::stdout().flush();
-        std::thread::sleep(std::time::Duration::from_millis(15));
+    if interactive {
+        for ch in subtext.chars() {
+            print!("{}", ch);
+            let _ = io::stdout().flush();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        println!();
+    } else {
+        println!("{}", subtext);
     }
-    println!();
     println!("Type \x1b[1;36m.help\x1b[0m for commands, \x1b[1;31m.quit\x1b[0m to exit.\n");
 
-    loop {
-        if pending.is_empty() {
-            print!("{}", crate::theme::format_repl_prompt("crush> "));
-        } else {
-            print!("{}", crate::theme::format_repl_prompt("...> "));
+    let mut reader = {
+        #[cfg(feature = "repl-helper")]
+        {
+            if interactive {
+                match rustyline::Editor::new() {
+                    Ok(mut editor) => {
+                        editor.set_helper(Some(crate::repl_helper::CrushHelper::new()));
+                        let history_path = repl_history_path();
+                        if let Some(ref p) = history_path {
+                            let _ = editor.load_history(p);
+                        }
+                        LineReader::Interactive {
+                            editor: Box::new(editor),
+                            history_path,
+                        }
+                    }
+                    Err(_) => LineReader::Piped(stdin.lock()),
+                }
+            } else {
+                LineReader::Piped(stdin.lock())
+            }
         }
-        io::stdout().flush()?;
+        #[cfg(not(feature = "repl-helper"))]
+        {
+            LineReader::Piped(stdin.lock())
+        }
+    };
 
-        let mut line = String::new();
-        let read = input.read_line(&mut line)?;
-        if read == 0 {
-            break;
-        }
-        let line = line.trim_end_matches(['\r', '\n']).to_string();
+    loop {
+        let prompt = if pending.is_empty() {
+            "crush> "
+        } else {
+            "...> "
+        };
+        let line = match reader.next_line(prompt, &state, &config)? {
+            ReadOutcome::Line(l) => l,
+            #[cfg(feature = "repl-helper")]
+            ReadOutcome::Interrupted => {
+                pending.clear();
+                continue;
+            }
+            ReadOutcome::Eof => break,
+        };
         let trimmed = line.trim();
 
         if pending.is_empty() && is_meta_command(trimmed) {
-            match handle_meta_command(trimmed, &mut state) {
+            match handle_meta_command(trimmed, &mut state, &mut config) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(err) => {
@@ -761,7 +1262,7 @@ pub fn run(config: ReplConfig) -> anyhow::Result<()> {
         // per error) in JSON mode, mirroring `crushc`'s parse-error
         // aggregation. Text mode continues to call `evaluate_input`
         // (which re-flattens the vec for themed rendering).
-        if let Err(errors) = parse_repl_source(&source) {
+        if let Err(errors) = parse_repl_source_with_structs(&source, &state.structs) {
             match config.message_format {
                 MessageFormat::Text => {
                     eprint!(
@@ -802,6 +1303,7 @@ pub fn run(config: ReplConfig) -> anyhow::Result<()> {
         }
     }
 
+    reader.save_history();
     Ok(())
 }
 
@@ -999,7 +1501,124 @@ mod tests {
     #[test]
     fn test_repl_help_and_quit() {
         let mut state = ReplState::new();
-        assert!(handle_meta_command(".quit", &mut state).unwrap());
-        assert!(!handle_meta_command(".help", &mut state).unwrap());
+        let mut config = ReplConfig::default();
+        assert!(handle_meta_command(".quit", &mut state, &mut config).unwrap());
+        assert!(!handle_meta_command(".help", &mut state, &mut config).unwrap());
+    }
+
+    #[test]
+    fn test_failed_line_does_not_poison_repl_state() {
+        let mut state = ReplState::new();
+        let config = ReplConfig::default();
+
+        let r1 = evaluate_silent("let x = 10", &mut state, &config);
+        assert!(r1.error.is_none(), "setup failed: {:?}", r1.error);
+
+        // Compile/semantic error must roll back cleanly.
+        let r2 = evaluate_silent("undefined_var", &mut state, &config);
+        assert!(r2.error.is_some(), "expected compile error");
+
+        // Runtime error (division by zero) must also roll back cleanly.
+        let r3 = evaluate_silent("1 / 0", &mut state, &config);
+        assert!(r3.error.is_some(), "expected runtime error");
+
+        // Subsequent valid line sees `x = 10` without being poisoned.
+        let r4 = evaluate_silent("x + 5", &mut state, &config);
+        assert!(r4.error.is_none(), "unexpected error: {:?}", r4.error);
+        assert!(
+            r4.output.as_deref().unwrap_or("").contains("15"),
+            "expected 15, got {:?}",
+            r4.output
+        );
+    }
+
+    #[test]
+    fn test_struct_and_impl_persist_across_repl_lines() {
+        let mut state = ReplState::new();
+        let config = ReplConfig::default();
+
+        let r1 = evaluate_silent("struct Point { x, y }", &mut state, &config);
+        assert!(r1.error.is_none(), "struct decl failed: {:?}", r1.error);
+
+        let r2 = evaluate_silent(
+            "impl Point { fn sum(self) { return self.x + self.y } }",
+            &mut state,
+            &config,
+        );
+        assert!(r2.error.is_none(), "impl failed: {:?}", r2.error);
+
+        let r3 = evaluate_silent("let p = Point { x: 12, y: 30 }", &mut state, &config);
+        assert!(r3.error.is_none(), "struct literal failed: {:?}", r3.error);
+
+        let r4 = evaluate_silent("p.sum()", &mut state, &config);
+        assert!(r4.error.is_none(), "method call failed: {:?}", r4.error);
+        assert!(
+            r4.output.as_deref().unwrap_or("").contains("42"),
+            "expected 42, got {:?}",
+            r4.output
+        );
+    }
+
+    #[test]
+    fn test_imported_module_struct_and_duplicate_selective_import() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("geom.crush"),
+            "pub struct Boxed { v }\npub fn double(n) { return n * 2 }\n",
+        )
+        .expect("write geom.crush");
+
+        let mut state = ReplState::new();
+        let config = ReplConfig {
+            import_paths: vec![dir.path().to_path_buf()],
+            ..ReplConfig::default()
+        };
+
+        let r1 = evaluate_silent("import geom { double }", &mut state, &config);
+        assert!(r1.error.is_none(), "first import failed: {:?}", r1.error);
+
+        // Re-entering the same selective import must be idempotent.
+        let r2 = evaluate_silent("import geom { double }", &mut state, &config);
+        assert!(
+            r2.error.is_none(),
+            "duplicate import should not error: {:?}",
+            r2.error
+        );
+
+        let r3 = evaluate_silent("let b = Boxed { v: double(21) }", &mut state, &config);
+        assert!(
+            r3.error.is_none(),
+            "imported struct literal failed: {:?}",
+            r3.error
+        );
+
+        let r4 = evaluate_silent("b.v", &mut state, &config);
+        assert!(r4.error.is_none(), "field read failed: {:?}", r4.error);
+        assert!(
+            r4.output.as_deref().unwrap_or("").contains("42"),
+            "expected 42, got {:?}",
+            r4.output
+        );
+    }
+
+    #[test]
+    fn test_repl_runs_scope_with_spawn_via_scheduler() {
+        let mut state = ReplState::new();
+        let config = ReplConfig::default();
+
+        let r1 = evaluate_silent("fn work(x) { yield\n return x * 2 }", &mut state, &config);
+        assert!(r1.error.is_none(), "fn def failed: {:?}", r1.error);
+
+        let r2 = evaluate_silent(
+            "scope { spawn work(3)\n spawn work(4) }",
+            &mut state,
+            &config,
+        );
+        assert!(r2.error.is_none(), "scope failed: {:?}", r2.error);
+        assert!(
+            r2.output.as_deref().unwrap_or("").contains("[6, 8]"),
+            "expected [6, 8], got {:?}",
+            r2.output
+        );
     }
 }

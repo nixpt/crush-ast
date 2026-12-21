@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-xps-12 |
 | **Priority** | P1 |
-| **Status** | In Progress — implementation merged in PR #213 (2026-10-15); three verification criteria are unticked |
+| **Status** | Done — implementation merged in PR #213; review matrix closed 2026-12-04 in PR #644 (supported blocks exact, the rest refused at source) |
 | **Phase** | M2 / Rust parity |
 | **Assignee** | nixp (user-directed) |
 | **Dependencies** | CRUSH-xps-3, CRUSH-xps-5, CRUSH-197 |
@@ -126,3 +126,28 @@ unless a new lowering design has been reviewed.
 ## Survey 2026-10-31 (status)
 
 PR #213 merged 2026-10-15. Three other criteria are still unticked. Previous status: `In review`.
+
+
+## Review closure (2026-12-04, PR #644)
+
+| Case | Proof (test → asserted value) |
+|---|---|
+| Body with declaration, print/effect, update and tail | corpus `hello`, `tail`, `ret`, `binding_initializers` (rustc-compared, ordered stdout) |
+| Explicit early return in one branch | corpus `ret` (rustc-compared) |
+| Empty versus single-tail block | corpus `audit_value_block` (unit versus tail value) |
+| Assigned if with effectful condition/branch tails | `crush-lang-sdk/tests/rust_source.rs::expression_blocks_are_exact_or_rejected_at_their_source_location` → `42`; corpus `if_expr_value` |
+| Shadowed local in nested statement block | corpus `audit_block_shadowing`; `rust_binding_scopes::block_and_loop_locals_do_not_leak` |
+| Multi-statement/semicolon-ending generic value block | same `rust_source` test: four programs rejected with `unsupported Rust block expression at 2:` and no `Undefined function` fallback |
+| Nested expression-position return | `rust_source::returns_in_value_positions_fail_during_lowering` → `unsupported Rust return in a value expression at 2:` |
+| Final serialized CAST | `crush-lang-rust/tests/frontend_test.rs::serialized_cast_has_no_unresolved_private_walker_helpers` (**new**): every `__crush_*` call target is a sanctioned intrinsic or a source-level closure call through its binding identity; `__crush_let__`, `__crush_return__`, `__crush_value_` never survive |
+
+Review exit:
+
+- [x] Matrix mapped; assertions check stdout bytes and return values, not just
+      that a body compiles.
+- [x] SDK/rustc proof recorded (corpus is rustc-compared) and both AOT outcomes
+      stay pinned in `crush-aot/tests/rust_parity.rs`.
+- [x] The conservative value-block boundary is unchanged and documented; the
+      new CAST test pins that no private marker is used to cross it.
+- [x] PR #213 merged 2026-10-15; broader expression-block acceptance still
+      requires its own reviewed slice.

@@ -150,11 +150,14 @@ fn runtime(grants: &Grants, backend: Arc<dyn UiBackend>) -> Runtime {
 }
 
 /// The refusal for `missing`, naming `--ui` for the `ui.*` family (which the
-/// SDK's grant catalog cannot know about: it lives below this crate).
+/// SDK's grant catalog cannot know about: it lives below this crate), and
+/// mapping `--fs-read-only` to `--fs` since `crush-gui` only exposes `--fs`.
 fn refusal(source: &str, mut missing: Vec<MissingGrant>) -> NotGranted {
     for m in &mut missing {
         if caps::is_ui_cap(&m.capability) {
             m.grant = Some(caps::GRANT);
+        } else if m.grant == Some("--fs-read-only") {
+            m.grant = Some("--fs");
         }
     }
     NotGranted {

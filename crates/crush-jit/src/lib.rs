@@ -225,7 +225,10 @@ impl JitEngine {
         // Set the runtime helper dispatch function
         ctx.helper_fn = jit_runtime_helper as *mut std::ffi::c_void;
 
-        compiled.execute(ctx);
+        // SAFETY: `arena`, `program.symbols.strings`, `self.capabilities`,
+        // `self.hal`, and `jit_runtime_helper` are all live and properly
+        // aligned for the duration of this call.
+        unsafe { compiled.execute(ctx) };
 
         // M2 Phase 5 Tier 2: detect host-request yield before error/budget checks.
         // Check saved_pc (not host_request_tag) because CallHost uses tag 0.
@@ -308,7 +311,10 @@ impl JitEngine {
         };
         ctx.push(jit_val);
 
-        compiled.execute(ctx);
+        // SAFETY: `arena`, `program.symbols.strings`, `self.capabilities`,
+        // `self.hal`, and `jit_runtime_helper` are all live and properly
+        // aligned for the duration of this call.
+        unsafe { compiled.execute(ctx) };
 
         if ctx.saved_pc != 0 {
             return Ok(FastYield::Yielded);
