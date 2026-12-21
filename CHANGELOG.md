@@ -11,6 +11,26 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-21
+
+- Merge remote-tracking branch 'origin/main' into fix/630-unknown-stdlib-fn
+- fix(crush-frontend): add 7 pure-module names the 0.15 runtime registers to the stdlib table
+- Merge main into fix/630-unknown-stdlib-fn
+- fix(crush-frontend): leave io. and sys. to the host in the stdlib check
+- fix(crush-frontend): name an unknown stdlib function instead of a capability
+
+
+
+- diagnostics(crush-frontend): calling a function the pure stdlib does not have
+  (`str.slice`, `collections.has_key`) is now a compile error naming the nearest
+  real one (``unknown function `str.slice`; did you mean `str.substring`?``)
+  instead of compiling and then failing as an ungrantable capability. The check
+  covers `str.`, `collections.`, `conv.`, `json.` and `math.` only: `fs.`,
+  `time.`, `net.`, `env.`, `tcp.` are host authority, `io.` and `sys.` are
+  namespaces other hosts extend with their own functions, and plugin exports —
+  and any name the program declares in `@capabilities` — keep reporting as
+  capabilities (crush-ast#630).
+
 ## [0.15.2] - 2026-12-21
 
 - fix(vm): str.split parity across scheduler, PortableVm and FastVM (#444)
