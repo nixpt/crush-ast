@@ -762,6 +762,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/crush-web
+      # crush-web has its own Cargo.lock, so a new registry dependency in a path
+      # crate (flate2 for gzip, 2026-12) leaves it stale and the release's
+      # web package then refuses to build. Same check as artifacts.yml: refresh
+      # the lock and fail if any registry package would change. Path-crate
+      # versions moving with the workspace version are fine.
+      - name: crush-web's Cargo.lock covers its registry packages
+        working-directory: crates/crush-web
+        run: |
+          cargo fetch
+          if git diff -- Cargo.lock | grep -E '^[-+](source|checksum) '; then
+            echo "::error::crates/crush-web/Cargo.lock is stale: run 'cargo fetch' in crates/crush-web and commit the lock"
+            exit 1
+          fi
       - name: Native tests
         working-directory: crates/crush-web
         run: |
