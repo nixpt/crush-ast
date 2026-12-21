@@ -3,16 +3,253 @@
 All notable changes to this project are documented here.
 
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versioning is [SemVer](https://semver.org/), applied automatically by
-`bump-version` (`scripts/bump-version.sh` + `.github/workflows/release.yml`) —
-every push to `main` computes a bump from conventional-commit subjects since
-the last `v*` tag and appends a mechanical entry below. Hand-written entries
-are welcome for anything the mechanical summary won't capture well (a
-behavioral note, a migration hint); the automation appends rather than
-overwrites, so edit this file directly for that and let the next auto-bump
-add its entry after yours.
+Versioning is [SemVer]. Every merged PR is a patch bump (+0.0.1) with a
+mechanical entry appended below at merge time; a release is a minor (or
+major) bump, tagged `vX.Y.0`. Hand-written entries are welcome for anything
+the mechanical summary won't capture well (a behavioural note, a migration
+hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
+
+## [0.14.0] - 2026-12-21
+
+- release: retire the in-repo bump; artifacts and crates.io publish only on vX.Y.0 tags
+- docs: CRUSH-276 re-measure, CRUSH-686/687/688, CRUSH-JS-NOONOO design note (#695)
+- docs(tickets): CRUSH-689..693 runtime/polyglot/walker hardening from the CRUSH-PYHOST review (#694)
+- feat(vm): structured concurrency — dynamic scope membership and child-error propagation (#176) (#679)
+- feat(parser): friendlier error for compound assignment, test pins all forms (#655) (#678)
+- Merge pull request #681 from nixpt/fold/crush-visuals
+- fix(crush-visuals): make the sample program valid Crush
+- feat(crush-visuals): fold the visual debugger into the workspace
+- style(crush-visuals): rustfmt the folded crates
+- Merge crush-visuals history (nixpt/crush-visuals main, 42a7106) into crush-ast
+- Merge pull request #673 from nixpt/agent/satya/CRUSH-617-pheobe-nnp
+- ci(pheobe-review): read the verify excerpt as lines in the no_new_privs probe check
+- ci(pheobe-review): no_new_privs on the whole pheobe tree, pid-based bounded process count, four more controls
+- Merge pull request #672 from nixpt/agent/satya/CRUSH-616-pheobe-isolation-hardening
+- ci(pheobe-review): caps-left control patch must not comment out the rest of the line
+- ci(pheobe-review): the socket snapshot must not trip set -e on abstract sockets
+- ci(pheobe-review): sockets only narrowed, file capabilities removed, thread-aware fail-closed process check
+- Merge pull request #670 from nixpt/agent/satya/CRUSH-615-pheobe-review
+- ci(pheobe-review): gate the model key behind the pheobe environment
+- ci(pheobe-review): allow systemd-udevd's root-checked datagram socket, recorded by owner at setup
+- ci(pheobe-review): print who owns the abstract unix sockets
+- ci(pheobe-review): kill with an explicit option terminator and a direct kill(2); show what kill said
+- ci(pheobe-review): the kill check ignores zombies and prints what is left
+- ci(pheobe-review): no DNS for the model, a kill check that can see, controls that name the defence
+- docs+ci(pheobe-review): README for the hosted-image findings; faster writable check
+- ci(pheobe-review): close the unix sockets the hosted image leaves open to every user
+- ci(pheobe-review): close PATH planting and docker routes; fail-closed kill; socket and IP egress checks
+- test(pheobe-review): probe asserts behaviour, not sudo's wording; hidepid check
+- ci(pheobe-review): run pheobe as an unprivileged user, egress only to the key proxy
+- docs(pheobe-review): model choice and run time
+- ci(pheobe-review): force a tool call when a reply has none
+- ci(pheobe-review): stream through the proxy, retry 5xx, budget the prompt
+- ci(pheobe-review): use a model that serves tool calls
+- ci(pheobe-review): proxy request log, 900 s model timeout
+- ci: pheobe as a PR reviewer (trial, label-gated, key kept out of the model's reach)
+- Merge pull request #671 from nixpt/agent/makalu/CRUSH-zorro-26
+- fix(aot): AOT Rust/C meet the VM's array-index contract — loud bounds errors, never silent nulls (CRUSH-zorro-26)
+- Merge pull request #664 from nixpt/agent/vyoma/FIX-652
+- Merge pull request #669 from nixpt/agent/makalu/CRUSH-347
+- fix(crush-web): restore the polyglot-python-gated set_host_lang_executor import
+- Merge pull request #666 from nixpt/agent/vyoma/HARDEN-SOUNDNESS
+- fix(frontend): out-of-line map-probe lowering (deep-nesting frame) and receiver-cap registration (CRUSH-347 review)
+- feat(vm,aot,frontend): has_key and map_get — computed-key probes with a two-posture map contract (CRUSH-347)
+- fix(safety): raise parser depth limit to 2048 (configurable) and free orphaned termios on CAS failure
+- Merge pull request #668 from nixpt/agent/upkar/CRUSH-614-errand-conformance
+- fix(errand): conformance review fixes (chitra, #668)
+- Merge remote-tracking branch 'origin/main' into agent/vyoma/HARDEN-SOUNDNESS
+- chore(crush-web): fix doc_lazy_continuation and unused import for clippy -D
+- feat(errand): the conformance gate on Crush (P2, CRUSH-614)
+- Merge pull request #661 from nixpt/agent/vyoma/FIX-632
+- Merge pull request #662 from nixpt/agent/makalu/CRUSH-346
+- Merge remote-tracking branch 'origin/main' into agent/vyoma/FIX-652
+- fix(grants): keep preflight hints aligned with each front-end's accepted flags (#652)
+- Merge remote-tracking branch 'origin/main' into agent/vyoma/FIX-632
+- fix(rust-walker,aot): lower Rust str/String .len() to str.byte_len (#632)
+- Merge pull request #665 from nixpt/agent/makalu/CRUSH-456
+- test(semantics): discriminating test for the else-branch narrowing leak (CRUSH-346 review)
+- Merge pull request #663 from nixpt/agent/makalu/CRUSH-345
+- test(grants): update diagnostics golden and imports_cli for --fs-read-only hint (#652)
+- fix(semantics): give each if branch its own narrowing scope (CRUSH-346 review)
+- fix(safety): harden JIT/FFI/AOT/term soundness and add parser depth limit
+- fix(semantics): allow the intentional unreachable wildcard; move the test mod to file end (CRUSH-456)
+- fix(semantics): collapse nested if for clippy::collapsible_if (CRUSH-346)
+- fix(examples): homepage.crush runs now that maps span lines (CRUSH-345)
+- docs(str): align help text, caps, decisions, changelog, and tickets with char units (#632)
+- docs(CRUSH-456): ticket in review, resolution + evidence
+- fix(semantics): name every Statement variant in the checker; loud unhandled arm (CRUSH-456)
+- docs(CRUSH-345): ticket in review, resolution + evidence
+- feat(grants): add --fs-read-only, --cap fs.<name>, and fs-read family (#652)
+- fix(parser): array and map literals span lines (CRUSH-345)
+- docs(CRUSH-346): ticket in review, resolution + evidence
+- fix(semantics): optional vs null compares and if-branch null-narrowing (CRUSH-346)
+- Merge pull request #660 from nixpt/agent/vyoma/FIX-620
+- fix(str): use char indices consistently across str caps and len (#632)
+- Merge pull request #659 from nixpt/agent/vyoma/REPL-UX
+- fix(vm): compare Int operands in exact i64 instead of lossy f64 (#620)
+- feat(repl): wire rustyline interactive editor, history, smart tab completion & word-boundary highlighting
+- Merge pull request #658 from nixpt/agent/vyoma/REPL-CAPSULES
+- fix(tui): fill default fields on ReplConfig initializer
+- Merge pull request #657 from nixpt/agent/vyoma/REPL-CORRECTNESS
+- feat(repl): capsule.toml/lock discovery, opt-in capability grants & .load/.lib/.capsule/.imports/.reset
+- fix(repl): rollback on error, persist struct/impl across lines, dedup imports & use scheduler VM
+- Merge pull request #656 from nixpt/agent/vyoma/CRUSH-176
+- docs(async): document lexical scope limit and pin helper-spawn behaviour (#176)
+- feat(async): structured concurrency scope { ... } (#176)
+- Merge pull request #655 from pranix/bro/crush-378-native-bitwise
+- Merge pull request #638 from nixpt/agent/vyoma/CRUSH-ASYNC-RFC
+- Merge pull request #651 from nixpt/agent/makalu/xps-8-ops2
+- Merge pull request #653 from nixpt/agent/makalu/errand
+- ci(hygiene): install crush via nixpt/setup-crush@v1 (review of #653)
+- fix(rust): total u32 wrapping_mul and wrapping i64 shifts (xps-8 review)
+- feat(rust): exact wrapping_* methods and the unsuffixed-literal boundary (xps-8)
+- docs(rust): record the shift and division contract (xps-8 PR #650)
+- feat(rust): mask shift counts and refuse the division edges rustc refuses (xps-8 tail)
+- feat(async): Track A core — non-blocking HostCap::start_async, WaitState::Cap & async sleep/TCP
+- feat(parser): native Crush parses bitwise operators & | ^ << >> ~ (CRUSH-378)
+- Merge pull request #654 from nixpt/agent/vega/release-latest
+- Merge pull request #649 from nixpt/agent/makalu/646
+- Merge pull request #647 from nixpt/agent/makalu/645
+- release: every release is a normal release marked latest, also before 1.0
+- feat(errand): repo hygiene on Crush — the xtask replacement (P1)
+- Merge pull request #644 from nixpt/agent/makalu/xps-10-12
+- Merge pull request #643 from nixpt/agent/vyoma/HOST-ESSENTIALS
+- fix(sdk): name NaN, inf, bigint and object outputs (review of #646)
+- fix(sdk): skip bash comments when collecting @bash variable references (#645)
+- Merge pull request #642 from nixpt/agent/vyoma/STDLIB-ESSENTIALS
+- fix(vm): report unrepresentable polyglot outputs as polyglot failures (#646)
+- fix(sdk): track double quotes when collecting @bash variable references (#645)
+- feat(host): granted synchronous FS, env, crypto, process & TCP/TLS/DNS primitives
+- feat(stdlib): pure stdlib essentials (bytes hex/base64, math, int.parse, gzip, err.*, io.is_tty)
+- test(rust): close the xps-10/11/12 review matrices with exact-output cases
+- Merge pull request #637 from nixpt/agent/makalu/636
+- feat(sdk): term.* terminal capabilities, io.flush and --term grant (#636)
+- Merge pull request #633 from nixpt/agent/makalu/606
+- Merge pull request #625 from nixpt/agent/makalu/624
+- fix(c): switch fallthrough refused, nested breaks and dead code correct
+- fix(rust): wrap unproven narrow arithmetic at width, don't refuse
+- fix(c): silent drops and erasures in the switch desugar and casts
+- fix(rust): i32/u32 arithmetic wraps at width like rustc -O (#624)
+- Merge pull request #623 from nixpt/agent/makalu/xps-8
+- fix(rust): narrow integer arithmetic wraps at its width like rustc -O
+- Merge pull request #621 from nixpt/agent/makalu/616
+- fix(frontend): comment quotes no longer corrupt @lang body capture
+- Merge pull request #612 from nixpt/agent/vyoma/CRUSH-AOTC-UNBOXED-ARR
+- test(aot/c): add runtime unboxed int-array promotion & GC-stress test
+- perf(crush-aot): unboxed int64_t array fast path with lazy boxing in C backend
+- Merge pull request #610 from nixpt/agent/vyoma/CRUSH-BENCH-DOCS
+- Merge pull request #609 from nixpt/agent/vyoma/CRUSH-MATH-TRUNC-ESC
+- Merge pull request #608 from nixpt/agent/vyoma/CRUSH-604-JS-SILENT
+- Merge pull request #607 from nixpt/agent/vyoma/CRUSH-605-PY-SILENT
+- Merge pull request #601 from nixpt/agent/vyoma/CRUSH-JIT-PERF
+- Merge pull request #600 from nixpt/agent/vyoma/CRUSH-VM-PERF
+- Merge pull request #599 from nixpt/agent/vyoma/CRUSH-WALL-HARDEN
+- Merge pull request #602 from nixpt/agent/vyoma/CRUSH-AOT-RUST-PERF
+- Merge pull request #611 from nixpt/agent/vyoma/CRUSH-AOTC-DISPATCH-OPT
+- docs(benchmarks): drop unmeasured baseline multipliers, record #602 SHA 2109eab4, frame sieve bandwidth as hypothesis
+- docs(jit): clarify 48-bit JIT vs 64-bit FastVM int overflow comment
+- test(vm): exercise PortableVm::new().run() directly for string indexing
+- test(vm/wall): add Scheduler and PortableVm cap-dispatch expired-deadline tests
+- fix(lexer): refuse U+0000 in unicode escapes (\u0000, \u{0}, \U00000000)
+- fix(vm/wall): decouple FastVM wall check from GC counter, wire wall::enter on run_fastvm*, add dispatch-site tests
+- test(python): add supported-neighbour & def-inside-async-def lowering tests
+- test(vm): cover ASCII/Unicode/negative/OOB string indexing across PortableVm, Scheduler, and FastVM
+- test(aot/rust): add live Rust AOT test for pooled stacks, recursion, and string indexing
+- docs(benchmarks): normalize same-machine baselines, fix ratios, add hardware/toolchain/commit metadata
+- fix(lexer,stdlib): drop \0 escape (C AOT NUL safety), add \u/\U & math.trunc edge tests
+- fix(jit): propagate opt_level error, assert compilation_count, add fallback & overflow parity tests
+- refactor(aot/c): omit _pc fallthrough in emit_c_instr directly (no .replace) + tests
+- test(js): remove ops_optional_chain from KNOWN_LOUD and BOA_FIXED
+- perf(crush-aot): pooled per-frame stacks, arg handoff without temp Vec, and basic-block fusion in Rust backend
+- perf(crush-aot): direct goto control flow and hoisted GC safepoints in C backend
+- docs(benchmarks): log 2026-12-03 CPython/Node results and add slow-vs-fast path analysis
+- fix(crush-lang-js): allow nested pure optional-chain receivers (o?.a?.b)
+- fix(stdlib,lexer): register math.trunc and support unicode/nul string escapes
+- fix(crush-lang-js): short-circuit optional chaining and refuse silent miscompiles in lower_swc (#604)
+- fix(crush-lang-python): refuse unsupported def params, nested async def, multi/aliased imports, and slice assign (#605)
+- perf(crush-aot): flat local slots, O(1) ASCII string index, and math/arr_get fixes
+- perf(crush-jit): Cranelift speed opt, inline int add/cmp fast paths, fix OP_INDEX aliasing
+- perf(crush-vm,stdlib): flat FrameSlots, O(1) ASCII string indexing, safe str.substring
+- fix(crush-vm): harden wall-clock budget across wall, PortableVm, scheduler, and FastVM
+- feat(source-bridge): port to crates.io crush-ast 0.8.0 (#2)
+- feat(trace): wire CLI trace subcommand to DebuggerTraceAdapter
+- Revert "chore(cli): drop unused uuid dep (salvaged from buffy's clip-uuid-dep worktree, s412)"
+- fix(source-bridge): cover Statement::Assign + 5 new Expression variants (VISUALS-9 drift repair)
+- chore(cli): drop unused uuid dep (salvaged from buffy's clip-uuid-dep worktree, s412)
+- chore: update crush-ast path-deps for crush-workspace/ relocation
+- feat(egui): mustang-style GPU effect emulation in HTML viewer + SVG enhancements
+- crush-visuals-cli: wire source-bridge into graph/dot + egui renderer into serve
+- crush-visuals-egui v0: deterministic AST Mind Map layout + interactive HTML renderer
+- crush-visuals-source-bridge v0: SourceAdapter over crush-frontend → AstMindMap + Dataflow views
+- crush-visuals: initial scaffold + debug-bridge
+
+
+
+### Summary of changes since v0.13.0
+
+**Behaviour changes (read before upgrading)**
+
+- String length and indexing use Unicode character units everywhere: `len(s)`,
+  `str.len`, `str.index_of`, `str.substring`, `str.pad_left`/`str.pad_right`
+  agree across VM, JIT, AOT (Rust/C) and stdlib (#632). Use `str.byte_len(s)`
+  for the UTF-8 byte length; the Rust walker lowers `.len()` on strings to it.
+- Int comparisons are exact `i64`, not lossy `f64` (#620).
+- AOT Rust and C follow the VM's array-index contract: an out-of-range index
+  is a loud error, never a silent null.
+- The lexer drops the `\0` escape and refuses U+0000 in `\u`/`\U` escapes (NUL
+  safety in the C backend); `\u`/`\U` escapes are otherwise supported.
+- The parser depth limit is 2048 (configurable).
+
+**Language and runtime**
+
+- Structured concurrency: `scope { ... }` joins every task spawned inside it,
+  including from helpers and lambdas, and a child's unhandled error reaches the
+  enclosing `try`/`catch` after all children are joined (#176). Non-blocking
+  host capabilities underneath (async sleep and TCP).
+- Native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence.
+- Array and map literals can span lines; friendlier parse error for compound
+  assignment (#655).
+- `has_key` and `map_get`: computed-key map probes.
+- Type checker: optional-vs-null comparisons, per-branch null narrowing, every
+  statement kind handled.
+
+**Stdlib and capabilities**
+
+- Pure stdlib essentials: bytes hex/base64, math (incl. `math.trunc`),
+  `int.parse`, gzip, `err.*`, `io.is_tty`, `io.flush`.
+- Granted synchronous filesystem, env, crypto, process and TCP/TLS/DNS
+  primitives; `term.*` terminal capabilities behind `--term` (#636).
+- New grants `--fs-read-only`, `--cap fs.<name>` and the fs-read family (#652).
+
+**Polyglot front-ends**
+
+- Rust: narrow integer arithmetic wraps at its width like `rustc -O`, exact
+  `wrapping_*` methods, masked shift counts, division edges refused as rustc
+  does.
+- C: switch fallthrough refused; nested breaks, dead code and casts corrected.
+- Python and JavaScript: unsupported forms are refused instead of miscompiled;
+  optional chaining short-circuits (#604, #605).
+- `@bash` blocks: variable collection ignores comments and quotes (#645);
+  unrepresentable polyglot outputs fail loudly (#646).
+
+**Performance**
+
+- VM: flat frame slots, O(1) ASCII string indexing.
+- JIT (Cranelift): inline int add/compare fast paths.
+- AOT: pooled per-frame stacks and basic-block fusion (Rust backend); direct
+  goto control flow, hoisted GC safepoints and unboxed int64 arrays (C backend).
+- Wall-clock budgets hold across every VM path.
+
+**Tools**
+
+- REPL: line editor with history, tab completion and highlighting; capsule
+  discovery and opt-in grants; rollback on error.
+- The visual debugger is now part of the workspace (`crush-visuals-*` crates).
+- `errand`: repo hygiene and the conformance gate, written in Crush.
+- Releases: every release is a normal GitHub release marked latest. Versions are
+  bumped at merge time; only `vX.Y.0` tags build artifacts and publish.
 
 - **Behaviour change** — `len(s)`, `str.len(s)`, `str.index_of`, `str.substring`, and `str.pad_left`/`str.pad_right` now use Unicode character (scalar value) units consistently across VM, JIT, AOT (Rust/C), and stdlib (#632, CRUSH-467, ruling 3); use `str.byte_len(s)` for UTF-8 byte length.
 - feat(parser): native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence, matching CPython on the #425 cases (CRUSH-378)

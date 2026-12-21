@@ -8,7 +8,7 @@ project: {
   lifecycle: "active" @verified { at: "2026-10-14", by: "mile-seed" }
   home: "main"
   ticket_prefix: "CRUSH"
-  summary: "the Crush language toolchain (CAST, CVM/FastVM/JIT/AOT, polyglot walkers); v0.8.0 tagged 2026-10-30 (e142a5c) and on crates.io; M0 and M1 done, M2/M5 and the publish lane still open in parallel, walker and stdlib work landing under the test-drive sweep"
+  summary: "the Crush language toolchain (CAST, CVM/FastVM/JIT/AOT, polyglot walkers); v0.13.0 tagged and published to crates.io 2026-12-03; from v0.14.0 versions are bumped at merge time and only vX.Y.0 tags build artifacts and publish (2026-12-21); M0 and M1 done, M2/M5 and the publish lane still open in parallel, walker and stdlib work landing under the test-drive sweep"
   north_star: "write in your language, ship at C speed: AI-native, polyglot, capability-sandboxed"
   stewards: ["foreman"]
   stale_after_days: 14
