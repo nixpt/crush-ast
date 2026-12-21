@@ -2,13 +2,12 @@ name: publish
 
 # Publish the workspace's crates to crates.io from a release tag.
 #
-# How to release: run `release` (bumps the version and pushes tag vX.Y.Z),
-# then run this workflow from main with the `tag` input set to vX.Y.Z. It
-# checks out and publishes exactly that tag; the workflow file itself comes
-# from main, so fixes to this file apply to tags cut before them. A tag
-# pushed by release.yml doesn't start this workflow by itself (GitHub doesn't
-# trigger workflows from a workflow token's events); a tag you push by hand
-# does, and then publishes that tag.
+# When it runs (captain, 2026-12-21): only for release tags vX.Y.0, never
+# for patch tags. merge-bump --bump minor/major pushes tag vX.Y.0 (with a real
+# user's credentials, so the push starts this workflow) and the crates are
+# published from that tag. merge-bump's +0.0.1 patch tags publish nothing.
+# workflow_dispatch stays for a re-run (tag input) and for verify_auth.
+# crates.io versions are permanent: a minor/major merge is a publish.
 #
 # What gets published: every publishable workspace crate that is already on
 # crates.io, dependencies first, skipping versions already there (so a re-run
@@ -27,11 +26,11 @@ name: publish
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.0"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (vX.Y.Z)"
+        description: "Release tag to publish (vX.Y.0)"
         type: string
         required: false
       verify_auth:
@@ -58,12 +57,10 @@ jobs:
       - name: refuse anything but a release tag
         if: inputs.verify_auth != true
         run: |
-          case "$RELEASE_TAG" in
-            v[0-9]*) ;;
-            *)
-              echo "::error::publish needs a release tag (vX.Y.Z); got '$RELEASE_TAG' — set the 'tag' input"
-              exit 1 ;;
-          esac
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.0$ ]]; then
+            echo "::error::publish takes release tags vX.Y.0 only; got '$RELEASE_TAG' (patch tags never publish)"
+            exit 1
+          fi
 
       - uses: actions/checkout@v4
         with:

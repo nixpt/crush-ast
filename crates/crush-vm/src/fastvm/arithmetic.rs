@@ -169,6 +169,10 @@ pub fn compare_rtv<F>(a: &RuntimeValue, b: &RuntimeValue, cmp: F) -> Result<Runt
 where
     F: FnOnce(f64, f64) -> bool,
 {
+    // Issue #620: compare two Ints in exact i64, never through lossy f64.
+    if let (RuntimeValue::Int(x), RuntimeValue::Int(y)) = (a, b) {
+        return Ok(RuntimeValue::Bool(cmp(x.cmp(y) as i8 as f64, 0.0)));
+    }
     require_numeric(a, b)?;
     Ok(RuntimeValue::Bool(cmp(to_f64(a), to_f64(b))))
 }
@@ -214,5 +218,31 @@ fn rtv_as_text(v: &RuntimeValue, arena: &Arena) -> String {
             Some(Object::Str(s)) => s.clone(),
             _ => format!("@{idx}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fastvm_int_ordering_is_exact_near_i64_extremes() {
+        let cases = [
+            (i64::MIN, i64::MIN + 1),
+            (i64::MAX - 1, i64::MAX),
+            ((1i64 << 53), (1i64 << 53) + 1),
+        ];
+        for (lo, hi) in cases {
+            let vlo = RuntimeValue::Int(lo);
+            let vhi = RuntimeValue::Int(hi);
+            assert_eq!(compare_rtv(&vlo, &vhi, |a, b| a < b).unwrap(), RuntimeValue::Bool(true));
+            assert_eq!(compare_rtv(&vlo, &vhi, |a, b| a <= b).unwrap(), RuntimeValue::Bool(true));
+            assert_eq!(compare_rtv(&vlo, &vhi, |a, b| a > b).unwrap(), RuntimeValue::Bool(false));
+            assert_eq!(compare_rtv(&vlo, &vhi, |a, b| a >= b).unwrap(), RuntimeValue::Bool(false));
+            assert_eq!(compare_rtv(&vhi, &vlo, |a, b| a > b).unwrap(), RuntimeValue::Bool(true));
+            assert_eq!(compare_rtv(&vhi, &vlo, |a, b| a >= b).unwrap(), RuntimeValue::Bool(true));
+            assert_eq!(compare_rtv(&vhi, &vlo, |a, b| a < b).unwrap(), RuntimeValue::Bool(false));
+            assert_eq!(compare_rtv(&vhi, &vlo, |a, b| a <= b).unwrap(), RuntimeValue::Bool(false));
+        }
     }
 }

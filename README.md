@@ -177,6 +177,21 @@ print(next())
 2
 ```
 
+**Maps: two reads, two postures.** Dot access is lenient — a missing key is
+`null` (`m.name`); bracket access is strict — a missing key is a catchable
+error (`m["name"]`), so a typo in a computed key fails loudly instead of
+silently reading `null`. When a key is computed at runtime, probe it first:
+`has_key(m, k)` is `true`/`false`, and `map_get(m, k, default)` returns the
+value when the key is present — even when that value is `null` — and the
+default when it is absent:
+
+```crush
+let v = map_get(config, key, null)
+if v != null {
+    print(v.name)
+}
+```
+
 Capabilities are opt-in per run. The standard library (`str.*`, `math.*`,
 `json.*`, …) is on by default; everything that touches the host needs a flag
 (`--fs`, `--net`, `--tcp`, `--env`, `--time`, `--process`, `--polyglot`, …), and a program
@@ -185,6 +200,11 @@ that needs an ungranted capability is refused before it runs.
 Raw sockets (`tcp.*`, crate `crush-net`) have their own grants: `--tcp` for
 outbound client sockets and a separate, stronger `--tcp-listen` for being a
 server; `--net` is HTTP-client only and grants neither.
+
+These checks are made by the VM. AOT-compiled native code (`crush-aot`) does
+not check capabilities yet (#473) and is not a sandbox: run it under the same
+OS sandbox as any untrusted native binary. See
+[docs/aot-trust-boundary.md](docs/aot-trust-boundary.md).
 
 ## ⚙️ Compilation Pipeline
 

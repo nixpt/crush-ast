@@ -24,7 +24,7 @@ crush-ast/
 ├── xtask/         # CI audits: lint-dejavue, ticket-id (unique CRUSH-N IDs)
 ├── docs/          # design docs, CAST reference, planning (RELEASE-1.0-CRITERIA.md)
 ├── examples/      # 50+ .crush programs; examples/verified/ conformance corpus
-├── scripts/       # bump-version.sh, publish-crates.py, release helpers
+├── scripts/       # publish-crates.py, release helpers
 ├── .dejavue/      # architectural memory (why)
 └── .jagent/       # planning board (what/when): ROADMAP, MILESTONES, BACKLOG-INDEX, tickets/
 ```

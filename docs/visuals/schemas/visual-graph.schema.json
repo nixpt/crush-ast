@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Crush VisualGraph",
+  "type": "object",
+  "required": ["id", "title", "view", "nodes", "edges"],
+  "properties": {
+    "id": { "type": "string" },
+    "title": { "type": "string" },
+    "view": {
+      "enum": [
+        "hybrid",
+        "ast_mind_map",
+        "dataflow",
+        "compiler_pipeline",
+        "runtime_topology",
+        "vm_board",
+        "memory_graph",
+        "capability_tree",
+        "timeline"
+      ]
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "label"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string" },
+          "label": { "type": "string" },
+          "source_span": { "type": ["object", "null"] },
+          "ports": { "type": "array" },
+          "state": { "type": "object" },
+          "data": { "type": "object" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "from", "to", "kind"],
+        "properties": {
+          "id": { "type": "string" },
+          "from": { "type": "object" },
+          "to": { "type": "object" },
+          "kind": { "type": "string" },
+          "label": { "type": ["string", "null"] },
+          "state": { "type": "object" }
+        }
+      }
+    },
+    "groups": { "type": "array" },
+    "meta": { "type": "object" }
+  }
+}

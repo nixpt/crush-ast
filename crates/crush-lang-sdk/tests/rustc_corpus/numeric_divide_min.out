@@ -1,0 +1,1 @@
+rustc refuses `i32::MIN / -1` at compile time (deny unconditional_panic).

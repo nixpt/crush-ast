@@ -65,3 +65,29 @@ fn optional_chain_length() {
     let out = run_js("let s = \"abcd\"; console.log(s?.length);");
     assert_eq!(out, "4");
 }
+
+#[test]
+fn optional_chain_short_circuits_null() {
+    let out = run_js("let s = null; console.log(s?.length); console.log(s?.x);");
+    assert_eq!(out, "null\nnull");
+}
+
+#[test]
+fn lower_swc_refuses_silent_miscompile_forms() {
+    for (src, needle) in [
+        ("const f = async () => 1;", "async"),
+        ("const f = async function() { return 1; };", "async"),
+        ("class C { async m() { return 1; } }", "async"),
+        ("import { a as b } from \"m\";", "aliased named import"),
+        ("export { a } from \"m\";", "re-export"),
+        ("export * from \"m\";", "re-export"),
+        ("let x = o.#secret;", "private field"),
+        ("let x = f()?.a;", "optional chaining"),
+    ] {
+        let err = js_to_cast(src, "js").expect_err(&format!("expected error for `{src}`"));
+        assert!(
+            err.to_string().contains(needle),
+            "expected `{needle}` in error for `{src}`, got: {err}"
+        );
+    }
+}

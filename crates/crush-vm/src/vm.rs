@@ -100,6 +100,17 @@ pub enum VmError {
     /// just didn't succeed (CRUSH-241 / GitHub #370).
     #[error("{cap}: {message}")]
     CapFailed { cap: String, message: String },
+    /// A granted capability's own `timeout_ms` option fired before it
+    /// finished (`tcp.recv(c, {timeout_ms: 150})`). Not a refusal: catchable
+    /// (#464, captain's ruling on #507/#508), unlike `CapFailed` and unlike
+    /// `CapTimeout` (the VM's wall budget ran out). Displays like
+    /// `CapFailed`: `tcp.recv: timed out after 150 ms`.
+    #[error("{cap}: {message}")]
+    CapTimedOut {
+        cap: String,
+        timeout_ms: u64,
+        message: String,
+    },
     /// A `throw` that no enclosing `try` caught. The payload is the thrown
     /// value's text. (Was reported as `UnknownCap`, CRUSH-127.)
     #[error("uncaught error: {0}")]
@@ -171,6 +182,23 @@ impl VmError {
         VmError::CapFailed { cap, message }
     }
 
+    /// Build a [`VmError::CapTimedOut`] from a cap's own `timeout_ms` firing,
+    /// with the cap's leading name stripped from `message` as for
+    /// [`VmError::cap_failed`], so all engines show the same text.
+    pub fn cap_timed_out(
+        cap: impl Into<String>,
+        timeout_ms: u64,
+        message: impl AsRef<str>,
+    ) -> Self {
+        let cap = cap.into();
+        let message = strip_cap_prefix(&cap, message.as_ref()).to_string();
+        VmError::CapTimedOut {
+            cap,
+            timeout_ms,
+            message,
+        }
+    }
+
     /// Whether a `try` frame may catch this fault (CRUSH-369). A catchable
     /// fault raised while a `try` handler is active in the current task
     /// unwinds to that handler as a caught `Value::Error` (see
@@ -186,10 +214,12 @@ impl VmError {
     /// - `TypeError` — an operand of the wrong type at run time;
     /// - `NotCallable` / `FuncArity` / `ApplyArgsType` — calling a non-function
     ///   or a function with the wrong argument count;
-    /// - `CapFailed` / `CapArity` — a **registered, granted** capability ran
-    ///   and failed (`fs.read` of a missing file — CRUSH-241/#370's wording)
-    ///   or was given the wrong argument count. A CLI can catch these, report,
-    ///   and exit with its own status (#369);
+    /// - `CapArity` — a registered capability was given the wrong argument
+    ///   count (a program bug, like `FuncArity`);
+    /// - `CapTimedOut` — a granted capability's own `timeout_ms` option fired
+    ///   (`tcp.recv`, `tcp.accept`, `net.*`). A timeout is not a refusal
+    ///   (#464, captain's ruling on #507/#508): the handler binds
+    ///   `<cap>: timed out after N ms` and the program can retry;
     /// - `Io` — a capability's I/O failed;
     /// - `Parallel` — a `parallel_map` worker or item failed (#175) with a
     ///   fault that is itself catchable (`ParallelFatal` is the rest);
@@ -200,8 +230,15 @@ impl VmError {
     ///   `WallTimeQuota`, `CallDepthQuota`) — the sandbox's own limits, not
     ///   the program's;
     /// - `UnknownCap` / `CapDenied` / `CapNotDeclared` — capability-security
-    ///   decisions (an ungranted or undeclared name), unlike a *failing
-    ///   granted* capability, which is `CapFailed` above (#67's distinction);
+    ///   decisions (an ungranted or undeclared name);
+    /// - `CapFailed` — a **registered, granted** capability ran and refused
+    ///   or failed (`fs.read` of a missing file, an fs-sandbox refusal, a bad
+    ///   option). Ruling 5 (#427, #464): a capability or sandbox refusal is
+    ///   fatal, like `CapDenied`, and is never swallowed by `try`. This
+    ///   reverses #369, which made `CapFailed` catchable; a program that must
+    ///   survive a missing file checks first (`fs.exists`);
+    /// - `CapTimeout` — a capability ran past the VM's wall budget
+    ///   (`max_wall_time_ms`): the sandbox's limit, like the quotas;
     /// - `ParallelFatal` — any fatal fault from inside a `parallel_map` item;
     /// - `Exit` — a deliberate `sys.exit(code)` must end the run: a CLI's
     ///   own exit status is not trappable;
@@ -230,8 +267,8 @@ impl VmError {
                 | VmError::BadIndex(_)
                 | VmError::DivByZero
                 | VmError::ArithmeticOverflow
-                | VmError::CapFailed { .. }
                 | VmError::CapArity { .. }
+                | VmError::CapTimedOut { .. }
         )
     }
 }
@@ -246,6 +283,12 @@ pub enum LangFailurePhase {
     /// The guest program actually ran (in a real or sandboxed interpreter)
     /// and exited non-zero on its own — a bug in the guest's own code.
     GuestException,
+    /// The guest ran and exited successfully, but a declared output came
+    /// back as a value the Crush value model cannot hold (JS `undefined` or
+    /// a function, a Python set or custom object, …), so the block could not
+    /// hand its output back (#646). Still a polyglot-block failure — not a
+    /// missing capability, which is what `UnknownCap` means.
+    OutputMarshalling,
     /// The buckets-sandboxed provisioning/spawn step (CRUSH-20's 4th
     /// execution path) failed before the guest program ever started:
     /// dependency resolution/fetch failed (network, unknown package,
@@ -259,6 +302,7 @@ impl std::fmt::Display for LangFailurePhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LangFailurePhase::GuestException => write!(f, "raised a runtime error"),
+            LangFailurePhase::OutputMarshalling => write!(f, "could not hand back its output"),
             LangFailurePhase::SandboxSetup => write!(f, "sandbox setup failed"),
         }
     }
@@ -891,6 +935,89 @@ pub fn raise_fault_to_handler<F>(
     Err(err)
 }
 
+/// Deliver a scope-registered child's captured failure in the parent task
+/// (#176): the nearest `try` handler catches it as `Value::Error(<text>)`;
+/// with no handler the run fails with the child's original error. Returns
+/// the handler ip to jump to, or `Err` when the run must fail. Shared by the
+/// scheduler and PortableVm (one implementation, both engines call into it).
+///
+/// A child's `throw` is a [`VmError::Uncaught`], which
+/// [`VmError::is_catchable`] excludes, so it cannot go through
+/// [`raise_fault_to_handler`] — it is delivered like a `throw` instead
+/// (same `escaping_throw` check for inline-lowered polyglot blocks, same
+/// unwind). Catchable VM faults go through `raise_fault_to_handler`.
+pub fn deliver_child_error<F>(
+    try_stack: &mut Vec<TryHandler>,
+    call_stack: &mut Vec<F>,
+    stack: &mut Vec<Value>,
+    captures: &mut Vec<crate::block_capture::OutputCapture>,
+    err: VmError,
+    thrown: Option<Value>,
+) -> Result<usize, (VmError, Option<Value>)> {
+    // The error path carries the original thrown value too, so it survives
+    // any number of scope boundaries (the caller re-captures the pair).
+    match err {
+        VmError::Uncaught(text) => {
+            // Keep the child's ORIGINAL thrown value when known; fall back to
+            // the text form only if it was not captured.
+            let value = thrown.unwrap_or_else(|| Value::Error(text.clone()));
+            let handler_depth = try_stack.last().map(|h| h.call_depth);
+            if let Some(block_failed) =
+                crate::block_capture::escaping_throw(captures, handler_depth, &value)
+            {
+                return Err((block_failed, None));
+            }
+            if let Some(handler) = try_stack.pop() {
+                call_stack.truncate(handler.call_depth);
+                stack.truncate(handler.stack_len);
+                stack.push(value);
+                Ok(handler.handler_ip)
+            } else {
+                Err((VmError::Uncaught(text), Some(value)))
+            }
+        }
+        err => raise_fault_to_handler(err, try_stack, call_stack, stack, captures)
+            .map_err(|e| (e, None)),
+    }
+}
+
+/// Why a green thread is currently parked in the scheduler.
+pub enum WaitState {
+    None,
+    /// Parked in `AWAIT` waiting for green thread `id` to finish.
+    Task(u64),
+    /// Parked in `SCOPE_END`/`SCOPE_DRAIN` waiting for green thread `id`
+    /// (the first unfinished child of the innermost scope frame) to finish
+    /// (#176). Unlike [`WaitState::Task`], waking this wait pushes NOTHING:
+    /// the scope op re-runs and collects the children's results itself.
+    Scope(u64),
+    /// Parked on a non-blocking host capability (`HostCap::start_async`).
+    Cap {
+        cap_name: String,
+        #[cfg(feature = "transcript")]
+        recorded_args: Vec<Value>,
+        op: Box<dyn crate::host::PendingCapOp>,
+        wake_at: Option<std::time::Instant>,
+    },
+}
+
+impl WaitState {
+    pub fn is_none(&self) -> bool {
+        matches!(self, WaitState::None)
+    }
+}
+
+/// One live `scope { ... }` frame on a task's runtime scope stack (#176).
+/// `spawn` while this frame is innermost registers the child here, so tasks
+/// spawned by helper functions or lambdas called from inside the scope are
+/// joined by that scope. Frames are strictly nested: only the innermost
+/// frame receives registrations.
+#[derive(Debug)]
+pub struct ScopeFrame {
+    /// Child task handles in spawn order.
+    pub children: Vec<u64>,
+}
+
 /// Per-thread execution state for the green-thread scheduler.
 pub struct GreenThread {
     pub ip: usize,
@@ -900,12 +1027,35 @@ pub struct GreenThread {
     pub steps: usize,
     pub done: bool,
     pub yielded: bool,
-    pub waiting_for: Option<u64>,
+    pub wait: WaitState,
     pub return_value: Option<Value>,
     pub out_parts: Vec<String>,
     pub out_len: usize,
     /// Open `lang.capture_begin`s of inline-lowered polyglot blocks (#312).
     pub captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176): one frame per live
+    /// scope on this task. A child task starts with an empty stack — its own
+    /// spawns are its own, not its parent scope's.
+    pub scope_stack: Vec<ScopeFrame>,
+    /// True when this task was spawned while its spawner had a scope frame
+    /// open (#176): its unhandled catchable faults are captured for the
+    /// enclosing scope instead of aborting the run.
+    pub in_scope: bool,
+    /// A catchable fault this task died with, captured for its enclosing
+    /// scope (#176). Taken (`.take()`) by the scope join that throws it, so
+    /// it is delivered exactly once. A direct `await` on a failed child
+    /// does NOT take it (it yields `Null`, as for any dead task); the scope
+    /// join still throws it at exit. `None` for a task that finished
+    /// normally (or whose failure was already delivered).
+    pub error: Option<VmError>,
+    /// The ORIGINAL value of an unhandled `throw` in this task, stashed by
+    /// `THROW` just before it returns [`VmError::Uncaught`] (whose payload is
+    /// only text). Taken when the fault is captured for the enclosing scope
+    /// so the scope end rethrows the same value, not `Value::Error(text)`.
+    pub last_thrown: Option<Value>,
+    /// The original thrown value of the captured `error` (#176), when the
+    /// child died by `throw`. Delivered, then cleared, by the scope join.
+    pub error_value: Option<Value>,
 }
 
 impl GreenThread {
@@ -915,18 +1065,23 @@ impl GreenThread {
             stack: Vec::new(),
             call_stack: vec![Frame {
                 return_ip: None,
-                memory: HashMap::new(),
+                memory: FrameSlots::new(),
                 on_ret: RetValue::Keep,
             }],
             try_stack: Vec::new(),
             steps: 0,
             done: false,
             yielded: false,
-            waiting_for: None,
+            wait: WaitState::None,
             return_value: None,
             out_parts: Vec::new(),
             out_len: 0,
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            in_scope: false,
+            error: None,
+            last_thrown: None,
+            error_value: None,
         }
     }
 
@@ -937,18 +1092,23 @@ impl GreenThread {
             stack: args,
             call_stack: vec![Frame {
                 return_ip: None,
-                memory: HashMap::new(),
+                memory: FrameSlots::new(),
                 on_ret: RetValue::Keep,
             }],
             try_stack: Vec::new(),
             steps: 0,
             done: false,
             yielded: false,
-            waiting_for: None,
+            wait: WaitState::None,
             return_value: None,
             out_parts: Vec::new(),
             out_len: 0,
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            in_scope: false,
+            error: None,
+            last_thrown: None,
+            error_value: None,
         }
     }
 }
@@ -1125,9 +1285,70 @@ pub struct VmResult {
     pub return_value: Option<Value>,
 }
 
+/// Dense-fast local variable storage for a VM call frame.
+///
+/// Slots `0..INLINE_SLOTS` live in a flat `Vec<Option<Value>>` so `LOAD` and
+/// `STORE` compile to a bounds-checked array index with zero hashing. Higher
+/// sparse slot numbers (e.g. hand-written `.casm` `STORE 65000`) fall back to
+/// a lazy `HashMap<u16, Value>` without allocating a 65k-element table.
+#[derive(Debug, Clone, Default)]
+pub struct FrameSlots {
+    inline: Vec<Option<Value>>,
+    sparse: Option<HashMap<u16, Value>>,
+}
+
+impl FrameSlots {
+    const INLINE_LIMIT: usize = 256;
+
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn get(&self, slot: &u16) -> Option<&Value> {
+        let idx = *slot as usize;
+        if idx < Self::INLINE_LIMIT {
+            self.inline.get(idx).and_then(|v| v.as_ref())
+        } else {
+            self.sparse.as_ref().and_then(|m| m.get(slot))
+        }
+    }
+
+    #[inline]
+    pub fn insert(&mut self, slot: u16, value: Value) {
+        let idx = slot as usize;
+        if idx < Self::INLINE_LIMIT {
+            if idx >= self.inline.len() {
+                self.inline.resize(idx + 1, None);
+            }
+            self.inline[idx] = Some(value);
+        } else {
+            self.sparse
+                .get_or_insert_with(HashMap::new)
+                .insert(slot, value);
+        }
+    }
+
+    pub fn keys_sorted(&self) -> Vec<u16> {
+        let mut out: Vec<u16> = self
+            .inline
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.as_ref().map(|_| i as u16))
+            .collect();
+        if let Some(m) = &self.sparse {
+            let mut extra: Vec<u16> = m.keys().copied().collect();
+            extra.sort_unstable();
+            out.extend(extra);
+        }
+        out
+    }
+}
+
 pub struct Frame {
     pub return_ip: Option<usize>,
-    pub memory: HashMap<u16, Value>,
+    pub memory: FrameSlots,
     /// What this frame's `RET` does with the callee's return value.
     /// Ordinary calls keep it (it is the call's result). An accessor
     /// call — run as an ordinary call on the same stack since the
@@ -1217,6 +1438,11 @@ pub fn run_fastvm_with_caps(
     let hal = Arc::new(DummyHal {});
 
     let mut vm = crate::fastvm::FastVM::new(lowered, capabilities, hal);
+
+    // Install a wall-clock guard (inheriting any stricter enclosing deadline),
+    // covering `run_fastvm`, `run_fastvm_with_caps`, and `run_casm_json`.
+    let _wall_guard = crate::wall::effective_deadline(Quotas::default().max_wall_time_ms)
+        .map(|(deadline, limit_ms)| crate::wall::enter(deadline, limit_ms));
 
     // Give it a large budget to run to completion
     Ok(vm.run(1_000_000))
@@ -1397,5 +1623,19 @@ mod cap_prefix_tests {
             matches!(&e, VmError::CapFailed { cap, message } if cap == "fs.read" && message == "No such file")
         );
         assert_eq!(e.to_string(), "fs.read: No such file");
+    }
+
+    #[test]
+    fn frame_slots_handles_dense_and_sparse_slots() {
+        use super::{FrameSlots, Value};
+        let mut slots = FrameSlots::new();
+        assert!(slots.get(&0).is_none());
+        slots.insert(3, Value::Int(30));
+        slots.insert(0, Value::Int(10));
+        slots.insert(60_000, Value::Int(99));
+        assert_eq!(slots.get(&0), Some(&Value::Int(10)));
+        assert_eq!(slots.get(&3), Some(&Value::Int(30)));
+        assert_eq!(slots.get(&60_000), Some(&Value::Int(99)));
+        assert_eq!(slots.keys_sorted(), vec![0, 3, 60_000]);
     }
 }

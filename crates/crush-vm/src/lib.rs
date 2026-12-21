@@ -41,6 +41,7 @@ pub mod marshal;
 pub mod num_text;
 pub mod parallel;
 pub mod portable_vm;
+pub mod receiver_builtins;
 pub mod rust_debug;
 pub mod rust_debug_core;
 pub mod rust_methods;
@@ -62,7 +63,9 @@ pub use caps::{CapabilitySpec, capabilities, is_privileged as cap_is_privileged}
 pub use debug::{
     DebugStop, DebugVisibility, FrameSnapshot, Redactor, StepMode, ValueView, WatchId, WatchScope,
 };
-pub use host::{HostCap, HostCapSpec, HostCaps, polyglot_gate};
+pub use host::{
+    HostCap, HostCapPoll, HostCapSpec, HostCaps, PendingCapOp, PendingPoll, polyglot_gate,
+};
 pub use io_read::InputSource;
 pub use lang_exec::{
     PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor, polyglot_executor_fn,

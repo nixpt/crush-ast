@@ -82,6 +82,10 @@ struct Args {
     #[arg(long)]
     fs: bool,
 
+    /// Enable read-only filesystem host capabilities, confined to --fs-root (#652).
+    #[arg(long = "fs-read-only")]
+    fs_read_only: bool,
+
     /// Enable polyglot execution (@python / @javascript / @bash blocks).
     #[arg(long)]
     polyglot: bool,
@@ -205,6 +209,7 @@ impl Args {
                 &[]
             })
             .fs(self.fs)
+            .fs_read_only(self.fs_read_only)
             .fs_root(self.fs_root.to_string_lossy())
             .env(self.env)
             .time(self.time)
@@ -368,5 +373,17 @@ fn main() {
             }
         }
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_fs_read_only_flag_named_by_preflight() {
+        let args = Args::try_parse_from(["crush-debug", "--fs-read-only", "prog.crush"])
+            .expect("crush-debug must accept --fs-read-only");
+        assert!(args.fs_read_only && !args.fs);
     }
 }

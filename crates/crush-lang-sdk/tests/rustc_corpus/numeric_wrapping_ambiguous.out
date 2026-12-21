@@ -1,0 +1,1 @@
+rustc refuses method calls on ambiguous numeric types (E0689); annotate the receiver type or drop the wrapping form.

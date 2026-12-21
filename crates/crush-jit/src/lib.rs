@@ -44,14 +44,39 @@ impl JitEngine {
     /// catch was raised while a try handler was still active, the message says loudly that this backend
     /// can't catch VM faults inside try (CRUSH-369) — the CVM1 engines catch
     /// the same fault — instead of diverging silently.
+    /// The indices a host can set on a `JitContext` before `run_with_ctx` or
+    /// `resume`, checked before any compiled code or helper uses them.
+    fn context_out_of_range(ctx: &JitContext) -> Option<FastYield> {
+        use crate::runtime::{JIT_MAX_CALL_DEPTH, JIT_STACK_SIZE};
+        let ok = ctx.stack_top <= JIT_STACK_SIZE
+            && ctx.call_stack_top <= JIT_MAX_CALL_DEPTH
+            && ctx.handler_stack_top <= ctx.handler_stack.len();
+        (!ok).then(|| {
+            FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(
+                "JIT context out of range (stack, call or handler index)".to_string(),
+            ))
+        })
+    }
+
     fn error_message(ctx: &JitContext) -> String {
-        use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_UNINIT};
+        use crate::runtime::{
+            ERR_ARITH_OVERFLOW, ERR_COSM, ERR_DIV_ZERO, ERR_FRAME, ERR_PANIC, ERR_STACK, ERR_UNINIT,
+        };
         let msg = if ctx.error == ERR_COSM || ctx.error == ERR_UNINIT {
             crate::runtime::take_error_message().unwrap_or_else(|| "COSM error".to_string())
+        } else if ctx.error == ERR_PANIC {
+            "internal panic in a JIT runtime helper".to_string()
         } else if ctx.error == ERR_DIV_ZERO {
             "division by zero".to_string()
         } else if ctx.error == ERR_ARITH_OVERFLOW {
             "arithmetic overflow".to_string()
+        } else if ctx.error == ERR_STACK {
+            format!(
+                "JIT value stack overflow or underflow (limit {} values)",
+                crate::runtime::JIT_STACK_SIZE
+            )
+        } else if ctx.error == ERR_FRAME {
+            "JIT call frame out of range".to_string()
         } else if ctx.error == 3 {
             "Uncaught exception (no handler)".to_string()
         } else if ctx.error == 4 {
@@ -182,6 +207,9 @@ impl JitEngine {
             }
         };
         self.compilation_count.set(self.compilation_count.get() + 1);
+        if let Some(e) = Self::context_out_of_range(ctx) {
+            return Ok(e);
+        }
 
         // Store arena pointer
         ctx.arena = arena as *mut Arena as *mut std::ffi::c_void;
@@ -197,7 +225,10 @@ impl JitEngine {
         // Set the runtime helper dispatch function
         ctx.helper_fn = jit_runtime_helper as *mut std::ffi::c_void;
 
-        compiled.execute(ctx);
+        // SAFETY: `arena`, `program.symbols.strings`, `self.capabilities`,
+        // `self.hal`, and `jit_runtime_helper` are all live and properly
+        // aligned for the duration of this call.
+        unsafe { compiled.execute(ctx) };
 
         // M2 Phase 5 Tier 2: detect host-request yield before error/budget checks.
         // Check saved_pc (not host_request_tag) because CallHost uses tag 0.
@@ -255,6 +286,9 @@ impl JitEngine {
         budget: u64,
     ) -> anyhow::Result<FastYield> {
         let compiled = self.get_or_compile(program)?;
+        if let Some(e) = Self::context_out_of_range(ctx) {
+            return Ok(e);
+        }
 
         ctx.budget = budget;
         ctx.arena = arena as *mut Arena as *mut std::ffi::c_void;
@@ -277,7 +311,10 @@ impl JitEngine {
         };
         ctx.push(jit_val);
 
-        compiled.execute(ctx);
+        // SAFETY: `arena`, `program.symbols.strings`, `self.capabilities`,
+        // `self.hal`, and `jit_runtime_helper` are all live and properly
+        // aligned for the duration of this call.
+        unsafe { compiled.execute(ctx) };
 
         if ctx.saved_pc != 0 {
             return Ok(FastYield::Yielded);
@@ -1555,19 +1592,61 @@ mod tests {
     }
 
     #[test]
-    fn test_cap_call_no_caps_fallback() {
-        // When no capabilities registered, CapCall should push null (not crash)
+    fn test_cap_call_no_caps_fails_closed() {
+        // With no capability at the index, CapCall stops the run with an
+        // error, like FastVM's InvalidCapability, instead of pushing null.
         let prog = make_prog(vec![
             (FastOp::PushInt, 7, 0),
             (FastOp::CapCall, 0, 1),
             (FastOp::Halt, 0, 0),
         ]);
+        assert!(matches!(
+            run_fastvm(&prog),
+            FastYield::Error(crush_vm::fastvm::FastError::InvalidCapability(0))
+        ));
         let result = run_jit(&prog);
-        // Should not crash — capability lookup will fail and push null
         assert!(
-            matches!(result, FastYield::Finished(Some(RuntimeValue::Null))),
-            "CapCall without caps should push null, got {:?}",
+            matches!(
+                &result,
+                FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                    if m.contains("Invalid capability index: 0")
+            ),
+            "CapCall without caps should fail closed, got {:?}",
             result
+        );
+    }
+
+    /// A capability whose call panics.
+    #[derive(Debug)]
+    struct PanicCap;
+    impl Capability for PanicCap {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        fn call(
+            &self,
+            _arena: &mut Arena,
+            _args: Vec<RuntimeValue>,
+            _hal: Arc<dyn Hal>,
+        ) -> anyhow::Result<RuntimeValue> {
+            panic!("injected capability panic");
+        }
+    }
+
+    #[test]
+    fn test_cap_call_panic_is_error_not_abort() {
+        // A panicking capability must come back as an error result; before
+        // the helper caught panics, this aborted the whole process.
+        let prog = make_prog(vec![
+            (FastOp::PushInt, 7, 0),
+            (FastOp::CapCall, 0, 1),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let result = run_jit_with_caps(&prog, vec![Arc::new(PanicCap)]);
+        assert!(
+            matches!(&result, FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                if m == "internal panic in a JIT runtime helper"),
+            "a panicking capability should give the internal-panic error, got {result:?}"
         );
     }
 
@@ -3076,14 +3155,12 @@ mod tests {
             // Stack manipulation
             FastOp::Rot,
             FastOp::Pick,
-            FastOp::Roll,
             // Math
             FastOp::MathSqrt,
             FastOp::MathAbs,
             FastOp::MathRound,
             FastOp::MathFloor,
             FastOp::MathCeil,
-            FastOp::MathPow,
             // Arena (runtime helpers)
             FastOp::MakeList,
             FastOp::MakeMap,
@@ -3094,6 +3171,7 @@ mod tests {
             FastOp::ArrayPush,
             FastOp::ArrayPop,
             FastOp::ArrayPopValue,
+            FastOp::CallArrayMember,
             FastOp::ArrSet,
             // String (runtime helpers)
             FastOp::StrContains,
@@ -3154,6 +3232,10 @@ mod tests {
             FastOp::BitNot,
             FastOp::Shl,
             FastOp::Shr,
+            // No pow helper yet — falls back to FastVM, which computes powf
+            FastOp::MathPow,
+            // Roll moves a value (variable-length shift) — falls back to FastVM
+            FastOp::Roll,
             // Polyglot — falls back to FastVM, which yields the full request (CRUSH-133)
             FastOp::ExecLang,
             FastOp::CrossLangCall,
@@ -3408,6 +3490,212 @@ mod tests {
         assert_eq!(
             expected, actual,
             "simple supported program should match FastVM"
+        );
+    }
+
+    #[test]
+    fn inline_int_add_48bit_overflow_errors() {
+        // INT48_MAX = (1 << 47) - 1; the JIT NaN-boxes 48-bit ints, so adding 1
+        // must set ERR_ARITH_OVERFLOW ("arithmetic overflow") rather than wrapping
+        // (note: FastVM uses full i64 and yields Int(1 << 47) here).
+        let int48_max: i64 = (1i64 << 47) - 1;
+        let prog = make_prog(vec![
+            (FastOp::PushInt, int48_max as u64, 0),
+            (FastOp::PushInt, 1, 0),
+            (FastOp::Add, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let res = run_jit_compiled(&prog);
+        assert!(
+            matches!(
+                &res,
+                FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                    if m == "arithmetic overflow"
+            ),
+            "48-bit int add overflow must return `arithmetic overflow`, got {res:?}"
+        );
+
+        // Also check negative overflow: INT48_MIN + (-1) -> "arithmetic overflow".
+        let int48_min: i64 = -(1i64 << 47);
+        let under = make_prog(vec![
+            (FastOp::PushInt, int48_min as u64, 0),
+            (FastOp::PushInt, (-1i64) as u64, 0),
+            (FastOp::Add, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        let ures = run_jit_compiled(&under);
+        assert!(
+            matches!(
+                &ures,
+                FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
+                    if m == "arithmetic overflow"
+            ),
+            "48-bit int add underflow must return `arithmetic overflow`, got {ures:?}"
+        );
+    }
+
+    #[test]
+    fn inline_int_comparisons_handle_negative_and_boundary_values() {
+        let int48_min: i64 = -(1i64 << 47);
+        let int48_max: i64 = (1i64 << 47) - 1;
+        let cases: Vec<(i64, i64, FastOp, bool)> = vec![
+            (-5, 3, FastOp::Lt, true),
+            (3, -5, FastOp::Lt, false),
+            (-5, -5, FastOp::Le, true),
+            (-5, -5, FastOp::Ge, true),
+            (-5, -5, FastOp::Eq, true),
+            (-5, -5, FastOp::Ne, false),
+            (int48_min, int48_max, FastOp::Lt, true),
+            (int48_max, int48_min, FastOp::Gt, true),
+            (int48_min, int48_max, FastOp::Eq, false),
+            (int48_min, int48_max, FastOp::Ne, true),
+        ];
+        for (a, b, op, want) in cases {
+            let prog = make_prog(vec![
+                (FastOp::PushInt, a as u64, 0),
+                (FastOp::PushInt, b as u64, 0),
+                (op, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]);
+            assert_eq!(
+                run_jit_compiled(&prog),
+                FastYield::Finished(Some(RuntimeValue::Bool(want))),
+                "mismatch for {a} {op:?} {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_fastpath_non_int_fallbacks_match_fastvm() {
+        // Float + Float, Int + Float, Float + Int
+        let arith_cases = vec![
+            make_prog(vec![
+                (FastOp::PushFloat, 1.5_f64.to_bits(), 0),
+                (FastOp::PushFloat, 2.25_f64.to_bits(), 0),
+                (FastOp::Add, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]),
+            make_prog(vec![
+                (FastOp::PushInt, 2, 0),
+                (FastOp::PushFloat, 0.5_f64.to_bits(), 0),
+                (FastOp::Add, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]),
+            make_prog(vec![
+                (FastOp::PushFloat, 0.5_f64.to_bits(), 0),
+                (FastOp::PushInt, 2, 0),
+                (FastOp::Add, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]),
+        ];
+        for prog in &arith_cases {
+            assert_eq!(run_jit_compiled(prog), run_fastvm(prog));
+        }
+
+        // Float / mixed / null / bool comparisons through the slow-path fallback
+        let cmp_cases = vec![
+            (FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::Lt),
+            (FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::Eq),
+            (FastOp::PushFloat, f64::NAN.to_bits(), FastOp::PushFloat, f64::NAN.to_bits(), FastOp::Eq),
+            (FastOp::PushFloat, f64::NAN.to_bits(), FastOp::PushFloat, f64::NAN.to_bits(), FastOp::Ne),
+            (FastOp::PushInt, 2, FastOp::PushFloat, 2.0_f64.to_bits(), FastOp::Eq),
+            (FastOp::PushInt, 2, FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::Lt),
+            (FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::PushInt, 2, FastOp::Gt),
+            (FastOp::PushNull, 0, FastOp::PushNull, 0, FastOp::Eq),
+            (FastOp::PushBool, 1, FastOp::PushBool, 0, FastOp::Ne),
+        ];
+        for (op_a, a, op_b, b, cmp) in cmp_cases {
+            let prog = make_prog(vec![
+                (op_a, a, 0),
+                (op_b, b, 0),
+                (cmp, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]);
+            assert_eq!(
+                run_jit_compiled(&prog),
+                run_fastvm(&prog),
+                "fallback mismatch for {op_a:?}({a}) {cmp:?} {op_b:?}({b})"
+            );
+        }
+
+        // String + String and String comparisons (Ref operands)
+        let mut s_add = make_prog(vec![
+            (FastOp::PushStr, 0, 0),
+            (FastOp::PushStr, 1, 0),
+            (FastOp::Add, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        s_add.symbols.strings.push("ab".to_string());
+        s_add.symbols.strings.push("cd".to_string());
+        let engine = JitEngine::new().unwrap();
+        let mut arena = Arena::new();
+        let mut ctx = crate::runtime::JitContext::new();
+        let out = engine.run_with_ctx(&s_add, &mut ctx, &mut arena).unwrap();
+        assert_eq!(engine.compilation_count(), 1);
+        let FastYield::Finished(Some(RuntimeValue::Ref(r))) = out else {
+            panic!("expected string ref from Add fallback, got {out:?}");
+        };
+        assert_eq!(
+            arena.get(r),
+            Some(&crush_vm::memory::Object::Str("abcd".to_string()))
+        );
+
+        for cmp in [FastOp::Eq, FastOp::Ne, FastOp::Lt, FastOp::Le, FastOp::Gt, FastOp::Ge] {
+            let mut s_cmp = make_prog(vec![
+                (FastOp::PushStr, 0, 0),
+                (FastOp::PushStr, 1, 0),
+                (cmp, 0, 0),
+                (FastOp::Halt, 0, 0),
+            ]);
+            s_cmp.symbols.strings.push("abc".to_string());
+            s_cmp.symbols.strings.push("abd".to_string());
+            assert_eq!(
+                run_jit_compiled(&s_cmp),
+                run_fastvm(&s_cmp),
+                "string cmp mismatch for {cmp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn op_index_ascii_and_unicode_strings() {
+        let mut prog = make_prog(vec![
+            (FastOp::PushStr, 0, 0),
+            (FastOp::PushInt, (-1i64) as u64, 0),
+            (FastOp::Index, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        prog.symbols.strings.push("abcdef".to_string());
+        let engine = JitEngine::new().unwrap();
+        let mut arena = Arena::new();
+        let mut ctx = crate::runtime::JitContext::new();
+        let out = engine.run_with_ctx(&prog, &mut ctx, &mut arena).unwrap();
+        assert_eq!(engine.compilation_count(), 1);
+        let FastYield::Finished(Some(RuntimeValue::Ref(r))) = out else {
+            panic!("expected string ref, got {out:?}");
+        };
+        assert_eq!(
+            arena.get(r),
+            Some(&crush_vm::memory::Object::Str("f".to_string()))
+        );
+
+        let mut uprog = make_prog(vec![
+            (FastOp::PushStr, 0, 0),
+            (FastOp::PushInt, 1, 0),
+            (FastOp::Index, 0, 0),
+            (FastOp::Halt, 0, 0),
+        ]);
+        uprog.symbols.strings.push("αβγ".to_string());
+        let mut uarena = Arena::new();
+        let mut uctx = crate::runtime::JitContext::new();
+        let uout = engine.run_with_ctx(&uprog, &mut uctx, &mut uarena).unwrap();
+        assert_eq!(engine.compilation_count(), 2);
+        let FastYield::Finished(Some(RuntimeValue::Ref(ur))) = uout else {
+            panic!("expected unicode string ref, got {uout:?}");
+        };
+        assert_eq!(
+            uarena.get(ur),
+            Some(&crush_vm::memory::Object::Str("β".to_string()))
         );
     }
 }

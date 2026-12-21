@@ -77,7 +77,7 @@ pub struct Frame {
     /// Return instruction pointer (None for entry function).
     pub return_ip: Option<usize>,
     /// Local memory slots.
-    pub memory: std::collections::HashMap<u16, Value>,
+    pub memory: crate::vm::FrameSlots,
     /// What this frame's `RET` does with the callee's return value (see
     /// `crate::vm::RetValue`): accessor calls run as ordinary calls on
     /// this stack since the CRUSH-285 review.
@@ -88,7 +88,7 @@ impl Frame {
     pub fn new(return_ip: Option<usize>) -> Self {
         Self {
             return_ip,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         }
     }
@@ -107,6 +107,9 @@ struct TaskCtx {
     ip: usize,
     try_stack: Vec<crate::vm::TryHandler>,
     captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176); per task, like
+    /// `try_stack`/`captures`.
+    scope_stack: Vec<crate::vm::ScopeFrame>,
 }
 
 /// One cooperative green task (#161).
@@ -119,6 +122,22 @@ struct GreenTask {
     result: Option<Value>,
     /// Handle id this task is blocked on in `AWAIT`.
     waiting_for: Option<usize>,
+    /// True when this task is parked in `SCOPE_END`/`SCOPE_DRAIN` (#176):
+    /// waking it pushes NOTHING — the scope op re-runs and collects the
+    /// children's results itself.
+    waiting_scope: bool,
+    /// True when this task was spawned while its spawner had a scope frame
+    /// open (#176): its unhandled catchable faults are captured for the
+    /// enclosing scope instead of aborting the run.
+    in_scope: bool,
+    /// A catchable fault this task died with, captured for its enclosing
+    /// scope (#176). Taken (`.take()`) by the scope join that throws it, so
+    /// it is delivered exactly once. `None` for a task that finished
+    /// normally (or whose failure was already delivered).
+    error: Option<VmError>,
+    /// Original thrown value of `error` when the child died by `throw`
+    /// (#176), so the scope end rethrows it unchanged.
+    error_value: Option<Value>,
 }
 
 /// Portable bytecode interpreter.
@@ -181,6 +200,12 @@ pub struct PortableVm {
     /// Open `lang.capture_begin`s of inline-lowered polyglot blocks (#312),
     /// innermost last; per task, like `try_stack`.
     captures: Vec<crate::block_capture::OutputCapture>,
+    /// Runtime scope stack for `scope { ... }` (#176), innermost last; per
+    /// task, like `try_stack`/`captures` — saved into `TaskCtx` on switch.
+    scope_stack: Vec<crate::vm::ScopeFrame>,
+    /// Original value of the last unhandled `THROW`, stashed just before
+    /// `VmError::Uncaught` (text only) is returned (#176).
+    last_thrown: Option<Value>,
     /// Green tasks (#161), indexed by handle id; `tasks[0]` is main. Empty
     /// until the first `SPAWN`, so programs that never spawn pay nothing.
     /// The running task's context lives in `stack` / `call_stack` / `ip` /
@@ -263,7 +288,7 @@ impl PortableVm {
         // Initialize call stack with entry frame
         let call_stack = vec![Frame {
             return_ip: None,
-            memory: std::collections::HashMap::new(),
+            memory: crate::vm::FrameSlots::new(),
             on_ret: crate::vm::RetValue::Keep,
         }];
 
@@ -298,6 +323,8 @@ impl PortableVm {
             privileged_allowed: false,
             try_stack: Vec::new(),
             captures: Vec::new(),
+            scope_stack: Vec::new(),
+            last_thrown: None,
             tasks: Vec::new(),
             current_task: 0,
             slice_remaining: TASK_SLICE,
@@ -550,15 +577,14 @@ impl PortableVm {
             Some(callee) => callee.return_ip?,
             None => self.ip,
         };
-        let mut slots: Vec<u16> = frame.memory.keys().copied().collect();
-        slots.sort_unstable();
+        let slots = frame.memory.keys_sorted();
         Some(crate::debug::FrameSnapshot {
             depth,
             function: self.function_at(ip).map(str::to_string),
             ip,
             locals: slots
                 .into_iter()
-                .map(|slot| (slot, redactor.view(&frame.memory[&slot])))
+                .filter_map(|slot| Some((slot, redactor.view(frame.memory.get(&slot)?))))
                 .collect(),
         })
     }
@@ -704,12 +730,13 @@ impl PortableVm {
         self.check_step_quota()?;
         let limit_ms = self.quotas.max_wall_time_ms;
         if self.wall_deadline.is_none() && self.steps == 0 {
-            self.wall_deadline = crate::wall::deadline_in(limit_ms);
+            self.wall_deadline = crate::wall::effective_deadline(limit_ms).map(|(d, _)| d);
         }
         if let Some(deadline) = self.wall_deadline
             && self.steps.is_multiple_of(crate::wall::CHECK_EVERY)
         {
-            crate::wall::check(deadline, limit_ms)?;
+            let report_limit = crate::wall::limit_ms().unwrap_or(limit_ms);
+            crate::wall::check(deadline, report_limit)?;
         }
         self.check_stack_quota()?;
 
@@ -752,14 +779,41 @@ impl PortableVm {
         // a caught `Value::Error` instead of aborting the run — the same unwind
         // a `THROW` would do (shared with the scheduler).
         if let Err(err) = self.execute_instruction(opcode, next_ip) {
-            let handler_ip = crate::vm::raise_fault_to_handler(
+            match crate::vm::raise_fault_to_handler(
                 err,
                 &mut self.try_stack,
                 &mut self.call_stack,
                 &mut self.stack,
                 &mut self.captures,
-            )?;
-            self.jump_to(handler_ip);
+            ) {
+                Ok(handler_ip) => self.jump_to(handler_ip),
+                Err(err) => {
+                    // #176: a `throw` or catchable fault in a scope-registered
+                    // child is captured for the enclosing scope instead of
+                    // aborting the run: record it on the child, mark the child
+                    // done, wake its waiters with Null, and keep running. The
+                    // scope join throws the first undelivered failure after
+                    // joining all children. Uncatchable faults (quotas,
+                    // `sys.exit`, capability refusals, …) still abort the run,
+                    // as does any fault in a task that is not in a scope.
+                    if (matches!(err, VmError::Uncaught(_)) || err.is_catchable())
+                        && self
+                            .tasks
+                            .get(self.current_task)
+                            .map(|t| t.in_scope)
+                            .unwrap_or(false)
+                    {
+                        let thrown = if matches!(err, VmError::Uncaught(_)) {
+                            self.last_thrown.take()
+                        } else {
+                            None
+                        };
+                        self.finish_task_with_error(err, thrown);
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
         }
         if let Some(args) = self.lang_yield.take() {
             // A deferred `@lang` block: this EXEC_LANG runs again once the
@@ -1472,13 +1526,17 @@ impl PortableVm {
                     }
                     Value::Str(s) => {
                         let idx = need_array_index(&idx_v)?;
-                        let len = s.chars().count();
-                        let actual = wrap_index(idx, len)?;
-                        let ch = s
-                            .chars()
-                            .nth(actual)
-                            .map(|c| c.to_string())
-                            .unwrap_or_default();
+                        let ch = if s.is_ascii() {
+                            let actual = wrap_index(idx, s.len())?;
+                            (s.as_bytes()[actual] as char).to_string()
+                        } else {
+                            let len = s.chars().count();
+                            let actual = wrap_index(idx, len)?;
+                            s.chars()
+                                .nth(actual)
+                                .map(|c| c.to_string())
+                                .unwrap_or_default()
+                        };
                         self.push(Value::Str(ch));
                     }
                     _ => {
@@ -1527,8 +1585,8 @@ impl PortableVm {
                     Value::Array(arr_rc) => {
                         self.push(Value::Int(arr_rc.borrow().len() as i64));
                     }
-                    // CRUSH-114: len() accepts strings (byte length, shared
-                    // with str.len and every other backend via crate::str_len).
+                    // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
+                    // length, shared with str.len and every other backend via crate::str_len).
                     Value::Str(s) => {
                         self.push(Value::Int(crate::str_len::str_len(&s)));
                     }
@@ -1750,6 +1808,14 @@ impl PortableVm {
                         self.call_callee(callee, next_ip)?
                     }
                     crate::cosm_rt::MemberCall::Done(v) => self.push(v),
+                    crate::cosm_rt::MemberCall::Builtin => {
+                        let mut args = Vec::with_capacity(argc);
+                        for _ in 0..argc {
+                            args.push(self.pop()?);
+                        }
+                        let v = crate::receiver_builtins::call_array_member(&recv, &name, &args)?;
+                        self.push(v);
+                    }
                 }
             }
             CONSTRUCT => {
@@ -1864,7 +1930,9 @@ impl PortableVm {
                     self.push(err_val);
                     return Ok(());
                 }
-                return Err(VmError::Uncaught(value_to_text(&err_val)));
+                let text = value_to_text(&err_val);
+                self.last_thrown = Some(err_val);
+                return Err(VmError::Uncaught(text));
             }
             STR_CONTAINS | STR_STARTS_WITH | STR_ENDS_WITH => {
                 let needle = self.pop()?;
@@ -1893,8 +1961,9 @@ impl PortableVm {
             STR_SPLIT => {
                 let delim = self.pop()?;
                 let s = self.pop()?;
-                let text = value_to_text(&s);
-                let d = value_to_text(&delim);
+                // #444: `Display`, as the scheduler VM's STR_SPLIT does.
+                let text = s.to_string();
+                let d = delim.to_string();
                 let parts: Vec<Value> = if d.is_empty() {
                     text.chars().map(|c| Value::Str(c.to_string())).collect()
                 } else {
@@ -2067,9 +2136,9 @@ impl PortableVm {
                                 outputs: &outputs,
                                 deps: &deps,
                                 gate: &gate,
-                                deadline_ms: crate::wall::remaining_ms(
+                                deadline_ms: crate::wall::remaining_ms_checked(
                                     self.quotas.max_wall_time_ms,
-                                ),
+                                )?,
                                 crush_line,
                             };
                             let executor = self
@@ -2144,7 +2213,7 @@ impl PortableVm {
                     operands,
                     self.host_caps.as_ref(),
                     &self.quotas,
-                    crate::wall::remaining_ms(self.quotas.max_wall_time_ms),
+                    crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
                 );
                 // CRUSH-165 hook: an AI opcode, as cap `ai_native.<kind>`.
                 #[cfg(feature = "transcript")]
@@ -2173,7 +2242,7 @@ impl PortableVm {
                     kind,
                     self.host_caps.as_ref(),
                     &self.quotas,
-                    crate::wall::remaining_ms(self.quotas.max_wall_time_ms),
+                    crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
                 );
                 // CRUSH-165 hook: a DOM opcode, as cap `dom_native.<kind>`.
                 #[cfg(feature = "transcript")]
@@ -2205,6 +2274,16 @@ impl PortableVm {
                             self.tasks.push(GreenTask::default()); // main, running
                         }
                         let id = self.tasks.len();
+                        // #176: a spawn while a scope frame is open registers
+                        // the child in the innermost frame, so the scope
+                        // joins it even when the spawn happens in a helper
+                        // function or lambda called from the scope.
+                        let in_scope = if let Some(frame) = self.scope_stack.last_mut() {
+                            frame.children.push(id as u64);
+                            true
+                        } else {
+                            false
+                        };
                         self.tasks.push(GreenTask {
                             ctx: Some(TaskCtx {
                                 stack: args,
@@ -2212,7 +2291,9 @@ impl PortableVm {
                                 ip: entry,
                                 try_stack: Vec::new(),
                                 captures: Vec::new(),
+                                scope_stack: Vec::new(),
                             }),
+                            in_scope,
                             ..GreenTask::default()
                         });
                         self.push(Value::Handle(id as u64));
@@ -2257,6 +2338,17 @@ impl PortableVm {
                     other => self.push(other),
                 }
             }
+            // #176: runtime scope frames for `scope { ... }`.
+            SCOPE_BEGIN => {
+                // Push a frame; `spawn` while it is innermost registers the
+                // child in it (dynamic membership — a helper or lambda
+                // called from the scope joins it too).
+                self.scope_stack.push(crate::vm::ScopeFrame {
+                    children: Vec::new(),
+                });
+            }
+            SCOPE_END => self.scope_join(false)?,
+            SCOPE_DRAIN => self.scope_join(true)?,
             // HALT in a spawned task ends only that task (owner decision
             // 2026-10-15), like the scheduler; main's HALT ends the program.
             HALT if self.current_task != 0 => {
@@ -2370,6 +2462,10 @@ impl PortableVm {
                     self.emit_part(text);
                     Ok(None)
                 }
+                // Issue #636: a barrier — everything emitted before this is
+                // already handed to the host; the streaming runners flush
+                // per part, so there is nothing left to push here.
+                "io.flush" => Ok(None),
                 "py.print_sep_end" => {
                     crate::vm::reject_func_print(&args)?;
                     let line = crate::io_print::format_py_print_sep_end(&args);
@@ -2439,8 +2535,9 @@ impl PortableVm {
                     .map(Some)
                     .map_err(VmError::Io),
                 "str.split" => {
-                    let s = value_to_text(&args[0]);
-                    let delim = value_to_text(&args[1]);
+                    // #444: `Display`, as the scheduler VM's `str.split` does.
+                    let s = args[0].to_string();
+                    let delim = args[1].to_string();
                     let parts: Vec<Value> = if delim.is_empty() {
                         s.chars().map(|c| Value::Str(c.to_string())).collect()
                     } else {
@@ -2507,100 +2604,10 @@ impl PortableVm {
                     }
                     Ok(Some(Value::Int(character as i64)))
                 }
-                "arr_slice" => crate::seq::arr_slice_values(cap, &args).map(Some),
                 "make_range" => crate::make_range::make_range_values(&args).map(Some),
-                "append" | "push" => {
-                    if args.len() < 2 {
-                        return Err(VmError::CapArity {
-                            cap: cap.to_string(),
-                            expected: 2,
-                            got: args.len(),
-                        });
-                    }
-                    match &args[0] {
-                        Value::Array(elems) => {
-                            elems.borrow_mut().push(args[1].clone());
-                            Ok(Some(args[0].clone()))
-                        }
-                        _ => Err(VmError::TypeError {
-                            expected: "array",
-                            got: args[0].type_name(),
-                        }),
-                    }
-                }
-                "pop" => {
-                    // The method-call form's value is the removed element
-                    // (CRUSH-391) — not the array: `let x = a.pop()` wants the
-                    // element, and the compiler compensates the ARR_POP
-                    // opcode's [array, value] pair only on the opcode path.
-                    if args.len() != 1 {
-                        return Err(VmError::CapArity {
-                            cap: cap.to_string(),
-                            expected: 1,
-                            got: args.len(),
-                        });
-                    }
-                    match &args[0] {
-                        Value::Array(elems) => {
-                            Ok(Some(elems.borrow_mut().pop().unwrap_or(Value::Null)))
-                        }
-                        _ => Err(VmError::TypeError {
-                            expected: "array",
-                            got: args[0].type_name(),
-                        }),
-                    }
-                }
-                "arr_set" => {
-                    if args.len() < 3 {
-                        return Err(VmError::CapArity {
-                            cap: cap.to_string(),
-                            expected: 3,
-                            got: args.len(),
-                        });
-                    }
-                    match &args[0] {
-                        Value::Array(elems) => {
-                            // Same contract as the ARR_SET opcode (#442): a negative
-                            // index counts from the end, out of range is a bounds error
-                            // and a non-Int index is BadIndex. This used to truncate the
-                            // index to usize and drop the write silently.
-                            let idx = need_array_index(&args[1])?;
-                            let mut arr = elems.borrow_mut();
-                            let actual = wrap_index(idx, arr.len())?;
-                            arr[actual] = args[2].clone();
-                            Ok(Some(args[0].clone()))
-                        }
-                        Value::Map(map) => {
-                            let key = crate::map_ops::map_key_string(&args[1])?;
-                            map.borrow_mut().insert(key, args[2].clone());
-                            Ok(Some(args[0].clone()))
-                        }
-                        _ => Err(VmError::TypeError {
-                            expected: "array or map",
-                            got: args[0].type_name(),
-                        }),
-                    }
-                }
-                "arr_get" => {
-                    if args.len() < 2 {
-                        return Err(VmError::CapArity {
-                            cap: cap.to_string(),
-                            expected: 2,
-                            got: args.len(),
-                        });
-                    }
-                    match &args[0] {
-                        // #446: the `index` op's contract, through the same helper.
-                        Value::Array(elems) => Ok(Some(array_get(&elems.borrow(), &args[1])?)),
-                        Value::Map(map) => {
-                            let key = crate::map_ops::map_key_string(&args[1])?;
-                            Ok(Some(crate::map_ops::map_get(&map.borrow(), &key)?))
-                        }
-                        _ => Err(VmError::TypeError {
-                            expected: "array or map",
-                            got: args[0].type_name(),
-                        }),
-                    }
+                "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
+                | "map_get" => {
+                    crate::receiver_builtins::call_cap(cap, &args).map(Some)
                 }
                 _ => Err(VmError::UnknownCap(cap.to_string())),
             };
@@ -2627,9 +2634,14 @@ impl PortableVm {
                     got: args.len(),
                 });
             }
+            // PortableVm intentionally uses the synchronous `call_with_deadline`
+            // fallback rather than `HostCap::start_async`: it is single-threaded
+            // and runs on targets such as `wasm32-unknown-unknown` without an OS
+            // thread-parking scheduler loop. Non-blocking green-thread parking
+            // (`start_async` / `WaitState::Cap`) lives in `scheduler.rs`.
             return match handler.call_with_deadline(
                 args,
-                crate::wall::remaining_ms(self.quotas.max_wall_time_ms),
+                crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
             ) {
                 // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
                 // leaves Null: the compiler only knows the built-ins' arity, so it pops
@@ -2641,6 +2653,10 @@ impl PortableVm {
                     limit_ms: self.quotas.max_wall_time_ms,
                 }),
                 Err(crate::host::HostCapError::Message(msg)) => Err(VmError::cap_failed(cap, msg)),
+                Err(crate::host::HostCapError::TimedOut {
+                    timeout_ms,
+                    message,
+                }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
                 Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
             };
         }
@@ -2693,6 +2709,7 @@ impl PortableVm {
             let entry = self.get_function_entry(f)?;
             let mut vm = PortableVm::new(self.program.clone());
             vm.quotas = self.quotas.clone();
+            vm.wall_deadline = self.wall_deadline;
             vm.ip = entry;
             vm.stack = vec![recv];
             // CRUSH-165: the hook's instructions go into this VM's chain, as
@@ -2819,21 +2836,126 @@ impl PortableVm {
         Ok(())
     }
 
+    /// Join the innermost runtime scope frame (#176): block until its
+    /// children finish, then collect their results (`drain: false`) or
+    /// discard them (`drain: true`, unwinding on `throw`/`return`/`break`/
+    /// `continue`). Parks on the first unfinished child by jumping to the
+    /// current ip without advancing, so the instruction re-runs when woken
+    /// (a scope wait pushes nothing on wake).
+    fn scope_join(&mut self, drain: bool) -> Result<(), VmError> {
+        if self.scope_stack.is_empty() {
+            return Err(VmError::Unsupported(
+                "scope_end/scope_drain with no live scope frame".to_string(),
+            ));
+        }
+        let children: Vec<u64> = self.scope_stack.last().unwrap().children.clone();
+        let unfinished = children.iter().copied().find(|&id| {
+            self.tasks
+                .get(id as usize)
+                .map(|t| !t.done)
+                .unwrap_or(false)
+        });
+        if let Some(child_id) = unfinished {
+            let me = self.current_task;
+            self.tasks[me].waiting_for = Some(child_id as usize);
+            self.tasks[me].waiting_scope = true;
+            self.jump_to(self.ip);
+            self.switch_requested = true;
+            return Ok(());
+        }
+        // All children done: pop the frame.
+        self.scope_stack.pop();
+        if drain {
+            // Discard results and failures: the in-flight throw/return that
+            // is unwinding the scope wins.
+            return Ok(());
+        }
+        // Collect results in spawn order; remember the first undelivered
+        // child failure (if any) to throw after joining all children.
+        let mut results = Vec::with_capacity(children.len());
+        let mut first_err: Option<(VmError, Option<Value>)> = None;
+        for &child_id in &children {
+            let Some(child) = self.tasks.get_mut(child_id as usize) else {
+                results.push(Value::Null);
+                continue;
+            };
+            if first_err.is_none()
+                && let Some(e) = child.error.take()
+            {
+                first_err = Some((e, child.error_value.take()));
+            }
+            results.push(child.result.clone().unwrap_or(Value::Null));
+        }
+        match first_err {
+            Some((err, thrown)) => {
+                // Propagate the child's failure in this task (the scope
+                // produces no value on this path). With no handler the run
+                // fails with the child's error.
+                match crate::vm::deliver_child_error(
+                    &mut self.try_stack,
+                    &mut self.call_stack,
+                    &mut self.stack,
+                    &mut self.captures,
+                    err,
+                    thrown,
+                ) {
+                    Ok(handler_ip) => self.jump_to(handler_ip),
+                    Err((err, thrown)) => {
+                        // Carry the original thrown value in the error
+                        // path: the caller's capture (an enclosing scope)
+                        // takes it from `last_thrown`, set right here.
+                        self.last_thrown = thrown;
+                        return Err(err);
+                    }
+                }
+            }
+            None => self.push(Value::new_array(results)),
+        }
+        Ok(())
+    }
+
     /// The running task finished with `result`: record it, wake its waiters,
     /// and switch away.
     fn finish_task(&mut self, result: Value) {
+        self.finish_task_inner(Some(result), None, None);
+    }
+
+    /// The running task died with a catchable fault while registered in a
+    /// scope (#176): record the failure for the enclosing scope, wake its
+    /// waiters with `Null` (as for any dead task), and switch away. The
+    /// scope join throws the first undelivered failure after joining all
+    /// children.
+    fn finish_task_with_error(&mut self, err: VmError, thrown: Option<Value>) {
+        self.finish_task_inner(None, Some(err), thrown);
+    }
+
+    /// Mark the running task finished: record `result` (or a captured
+    /// `error`), wake its waiters, and switch away.
+    fn finish_task_inner(
+        &mut self,
+        result: Option<Value>,
+        error: Option<VmError>,
+        error_value: Option<Value>,
+    ) {
         let me = self.current_task;
         for (i, t) in self.tasks.iter_mut().enumerate() {
             if i != me && t.waiting_for == Some(me) {
                 t.waiting_for = None;
-                if let Some(ctx) = t.ctx.as_mut() {
-                    ctx.stack.push(result.clone());
+                // #176: a scope join re-runs its instruction and collects
+                // the children's results itself — wake it without pushing.
+                if !t.waiting_scope
+                    && let Some(ctx) = t.ctx.as_mut()
+                {
+                    ctx.stack.push(result.clone().unwrap_or(Value::Null));
                 }
+                t.waiting_scope = false;
             }
         }
         let task = &mut self.tasks[me];
         task.done = true;
-        task.result = Some(result);
+        task.result = result;
+        task.error = error;
+        task.error_value = error_value;
         self.switch_requested = true;
     }
 
@@ -2870,6 +2992,7 @@ impl PortableVm {
             ip: self.ip,
             try_stack: std::mem::take(&mut self.try_stack),
             captures: std::mem::take(&mut self.captures),
+            scope_stack: std::mem::take(&mut self.scope_stack),
         };
         if !self.tasks[cur].done {
             self.tasks[cur].ctx = Some(parked);
@@ -2880,6 +3003,7 @@ impl PortableVm {
         self.ip = ctx.ip;
         self.try_stack = ctx.try_stack;
         self.captures = ctx.captures;
+        self.scope_stack = ctx.scope_stack;
         self.current_task = next;
     }
 
@@ -2943,7 +3067,6 @@ fn wrap_index(idx: i64, len: usize) -> Result<usize, VmError> {
         Ok(u)
     }
 }
-
 
 fn to_f64_p(v: &Value) -> f64 {
     match v {
@@ -3145,8 +3268,8 @@ mod tests {
 
     #[test]
     fn test_portable_arr_len_string() {
-        // CRUSH-114 parity: len() accepts strings (byte length, shared via
-        // crate::str_len) — mirrors arr_len_accepts_strings in src/tests.
+        // CRUSH-114 / #632 parity: len() accepts strings (character length,
+        // shared via crate::str_len) — mirrors arr_len_accepts_strings.
         let program = assemble("PUSH_STR \"abc\"\nARR_LEN\nHALT", None, Some("test")).unwrap();
         let mut vm = PortableVm::new(program);
         let result = vm.run().unwrap();
@@ -3154,7 +3277,7 @@ mod tests {
         let program = assemble("PUSH_STR \"héllo\"\nARR_LEN\nHALT", None, Some("test")).unwrap();
         let mut vm = PortableVm::new(program);
         let result = vm.run().unwrap();
-        assert_eq!(result.stack, vec![Value::Int(6)]);
+        assert_eq!(result.stack, vec![Value::Int(5)]);
     }
 
     // ── parity tests (mirror canonical src/tests.rs for these opcodes) ─────

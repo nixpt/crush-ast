@@ -11,30 +11,71 @@
 //!
 //! Generate the C header via cbindgen or use the handwritten `crush_vm.h`.
 
+use std::cell::RefCell;
 use std::ffi::{CStr, c_char};
-use std::sync::{LazyLock, Mutex};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard};
 
-/// Opaque VM state.
-struct CrushVmState {
-    output: Vec<String>,
-    last_error: Option<String>,
+/// Process-wide output of finished runs.
+static OUTPUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Lock `OUTPUT`, recovering from poisoning (a panic elsewhere must not make
+/// every later call fail).
+fn output() -> MutexGuard<'static, Vec<String>> {
+    OUTPUT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-static VM_STATE: LazyLock<Mutex<CrushVmState>> = LazyLock::new(|| {
-    Mutex::new(CrushVmState {
-        output: Vec::new(),
-        last_error: None,
-    })
-});
+/// Per-thread error state: the last error and the NUL-terminated buffer
+/// handed out by `crush_vm_last_error`.
+struct ErrorState {
+    last_error: Option<String>,
+    buf: Vec<u8>,
+}
+
+thread_local! {
+    static ERROR: RefCell<ErrorState> = const {
+        RefCell::new(ErrorState { last_error: None, buf: Vec::new() })
+    };
+}
+
+fn set_error(msg: impl Into<String>) {
+    let msg = msg.into();
+    // `try_with`: during thread teardown the slot may be gone; dropping the
+    // message there is better than panicking at the C boundary.
+    let _ = ERROR.try_with(|e| e.borrow_mut().last_error = Some(msg));
+}
+
+fn clear_error() {
+    let _ = ERROR.try_with(|e| e.borrow_mut().last_error = None);
+}
+
+/// Run `body` so that a panic never unwinds into the C caller: it becomes
+/// `on_panic` with "internal panic" in this thread's last error.
+fn guard<T>(on_panic: T, body: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(v) => v,
+        Err(_) => {
+            set_error("internal panic");
+            on_panic
+        }
+    }
+}
+
+// Test-only fault injection: when set on the calling thread, the run path panics.
+#[cfg(test)]
+thread_local! {
+    static INJECT_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Initialize the CrushVM runtime. Call once before any other function.
 /// Returns 0 on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn crush_vm_init() -> i32 {
-    let mut state = VM_STATE.lock().unwrap();
-    state.output.clear();
-    state.last_error = None;
-    0
+    guard(-1, || {
+        output().clear();
+        clear_error();
+        0
+    })
 }
 
 /// Load and execute a CASM JSON program.
@@ -50,44 +91,41 @@ pub extern "C" fn crush_vm_init() -> i32 {
 /// the duration of the call, or be null (which is rejected with `-1`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crush_vm_run_casm(casm_json: *const c_char) -> i32 {
-    if casm_json.is_null() {
-        let mut state = VM_STATE.lock().unwrap();
-        state.last_error = Some("null pointer passed to crush_vm_run_casm".to_string());
-        return -1;
-    }
-
-    let c_str = unsafe { CStr::from_ptr(casm_json) };
-    let json_str = match c_str.to_str() {
-        Ok(s) => s,
-        Err(e) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = Some(format!("Invalid UTF-8: {}", e));
+    guard(-2, || {
+        if casm_json.is_null() {
+            set_error("null pointer passed to crush_vm_run_casm");
             return -1;
         }
-    };
 
-    let program: casm::Program = match serde_json::from_str(json_str) {
-        Ok(p) => p,
-        Err(e) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = Some(format!("CASM parse error: {}", e));
-            return -1;
-        }
-    };
+        let c_str = unsafe { CStr::from_ptr(casm_json) };
+        let json_str = match c_str.to_str() {
+            Ok(s) => s,
+            Err(e) => {
+                set_error(format!("Invalid UTF-8: {}", e));
+                return -1;
+            }
+        };
 
-    match run_casm_program(&program) {
-        Ok(rendered) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = None;
-            state.output.push(rendered);
-            0
+        let program: casm::Program = match serde_json::from_str(json_str) {
+            Ok(p) => p,
+            Err(e) => {
+                set_error(format!("CASM parse error: {}", e));
+                return -1;
+            }
+        };
+
+        match run_casm_program(&program) {
+            Ok(rendered) => {
+                clear_error();
+                output().push(rendered);
+                0
+            }
+            Err(msg) => {
+                set_error(msg);
+                -2
+            }
         }
-        Err(msg) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = Some(msg);
-            -2
-        }
-    }
+    })
 }
 
 /// A stdout `io.print` capability for the C API (the bare FastVM has none), so
@@ -143,70 +181,144 @@ fn run_casm_program(program: &casm::Program) -> Result<String, String> {
 /// the duration of the call, or be null (which is rejected with `-1`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crush_vm_run_asm(asm_source: *const c_char) -> i32 {
-    if asm_source.is_null() {
-        let mut state = VM_STATE.lock().unwrap();
-        state.last_error = Some("null pointer passed to crush_vm_run_asm".to_string());
-        return -1;
-    }
-
-    let c_str = unsafe { CStr::from_ptr(asm_source) };
-    let source = match c_str.to_str() {
-        Ok(s) => s,
-        Err(e) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = Some(format!("Invalid UTF-8: {}", e));
+    guard(-2, || {
+        if asm_source.is_null() {
+            set_error("null pointer passed to crush_vm_run_asm");
             return -1;
         }
-    };
 
-    let program = match crush_vm::assemble(source, None, None) {
-        Ok(p) => p,
-        Err(e) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = Some(format!("Assembly error: {}", e));
-            return -1;
-        }
-    };
+        let c_str = unsafe { CStr::from_ptr(asm_source) };
+        let source = match c_str.to_str() {
+            Ok(s) => s,
+            Err(e) => {
+                set_error(format!("Invalid UTF-8: {}", e));
+                return -1;
+            }
+        };
 
-    let quotas = crush_vm::vm::Quotas::default();
+        let program = match crush_vm::assemble(source, None, None) {
+            Ok(p) => p,
+            Err(e) => {
+                set_error(format!("Assembly error: {}", e));
+                return -1;
+            }
+        };
 
-    match crush_vm::vm::run(&program, &quotas) {
-        Ok(result) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = None;
-            state.output.push(format!("{:?}", result));
-            0
+        let quotas = crush_vm::vm::Quotas::default();
+
+        #[cfg(test)]
+        if INJECT_PANIC.with(|p| p.get()) {
+            panic!("injected panic in the run path");
         }
-        Err(e) => {
-            let mut state = VM_STATE.lock().unwrap();
-            state.last_error = Some(format!("VM execution error: {}", e));
-            -2
+
+        match crush_vm::vm::run(&program, &quotas) {
+            Ok(result) => {
+                clear_error();
+                output().push(format!("{:?}", result));
+                0
+            }
+            Err(e) => {
+                set_error(format!("VM execution error: {}", e));
+                -2
+            }
         }
-    }
+    })
 }
 
-/// Get the last error message. Returns a pointer to a null-terminated string,
-/// or null if no error occurred. The pointer is valid until the next API call.
+/// Get the calling thread's last error message. Returns a pointer to a
+/// null-terminated string, or null if no error occurred on this thread.
+///
+/// The error state is per-thread: a thread never sees another thread's
+/// errors, and the pointer stays valid until the *same thread's* next call
+/// into this API (other threads' calls do not invalidate it).
 ///
 /// The caller must NOT free this pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn crush_vm_last_error() -> *const c_char {
-    static ERROR_BUF: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let state = VM_STATE.lock().unwrap();
-    match &state.last_error {
-        Some(err) => {
-            let mut buf = ERROR_BUF.lock().unwrap();
-            buf.clear();
-            buf.extend_from_slice(err.as_bytes());
-            buf.push(0); // null terminator
-            buf.as_ptr() as *const c_char
-        }
-        None => std::ptr::null(),
-    }
+    guard(std::ptr::null(), || {
+        ERROR.with(|e| {
+            let mut st = e.borrow_mut();
+            match st.last_error.clone() {
+                Some(err) => {
+                    st.buf.clear();
+                    st.buf.extend_from_slice(err.as_bytes());
+                    st.buf.push(0); // null terminator
+                    st.buf.as_ptr() as *const c_char
+                }
+                None => std::ptr::null(),
+            }
+        })
+    })
 }
 
 /// Get the CrushVM library version string.
 #[unsafe(no_mangle)]
 pub extern "C" fn crush_vm_version() -> *const c_char {
-    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
+    guard(std::ptr::null(), || {
+        concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn err_text() -> Option<String> {
+        let p = crush_vm_last_error();
+        if p.is_null() {
+            None
+        } else {
+            Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        }
+    }
+
+    #[test]
+    fn last_error_is_per_thread() {
+        let (to_b, from_a) = std::sync::mpsc::channel::<()>();
+        let (to_a, from_b) = std::sync::mpsc::channel::<()>();
+
+        let a = std::thread::spawn(move || {
+            let bad = CString::new("not valid casm json").unwrap();
+            assert_eq!(unsafe { crush_vm_run_casm(bad.as_ptr()) }, -1);
+            let p = crush_vm_last_error();
+            let before = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+            assert!(before.starts_with("CASM parse error"), "{before}");
+            // Let B fail with a much longer error and fetch it, then re-read
+            // our own pointer: it must be intact and still our error.
+            to_b.send(()).unwrap();
+            from_b.recv().unwrap();
+            let after = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+            assert_eq!(before, after);
+            assert_eq!(err_text().as_deref(), Some(before.as_str()));
+        });
+
+        let b = std::thread::spawn(move || {
+            from_a.recv().unwrap();
+            // B has no error of its own yet, even though A has one.
+            assert!(err_text().is_none(), "thread saw another thread's error");
+            let long = CString::new(format!("{{\"x\": \"{}\"", "y".repeat(4000))).unwrap();
+            assert_eq!(unsafe { crush_vm_run_casm(long.as_ptr()) }, -1);
+            let e = err_text().unwrap();
+            assert!(e.starts_with("CASM parse error"), "{e}");
+            to_a.send(()).unwrap();
+        });
+
+        a.join().unwrap();
+        b.join().unwrap();
+    }
+
+    #[test]
+    fn panic_in_run_path_is_an_error_not_an_abort() {
+        let src = CString::new("PUSH 42\nHALT").unwrap();
+        assert_eq!(crush_vm_init(), 0);
+        INJECT_PANIC.with(|p| p.set(true));
+        let rc = unsafe { crush_vm_run_asm(src.as_ptr()) };
+        INJECT_PANIC.with(|p| p.set(false));
+        assert_eq!(rc, -2);
+        assert_eq!(err_text().as_deref(), Some("internal panic"));
+        // The API still works afterwards.
+        assert_eq!(unsafe { crush_vm_run_asm(src.as_ptr()) }, 0);
+        assert!(err_text().is_none());
+    }
 }

@@ -45,9 +45,12 @@ pub(crate) fn unwind_to_frame(
 /// detail: `DivisionByZero`, `ArithmeticOverflow`, `TypeMismatch`/`TypeError`,
 /// `ArrayBounds`, `BadIndex` (the counterparts of the CVM1 engines' catchable
 /// `DivByZero` / `ArithmeticOverflow` / `TypeError` / `ArrayBounds` /
-/// `BadIndex`; the last two since #445). Everything else stays fatal:
+/// `BadIndex`; the last two since #445), and `CapTimedOut`, a granted
+/// capability's own `timeout_ms` firing (#464). Everything else stays fatal:
 /// `ResourceLimitExceeded` is the quota (never catchable, as on the CVM1
-/// engines), `InvalidCapability` is a security decision, and
+/// engines), `InvalidCapability` is a security decision, `CapFailed` is a
+/// granted capability that failed (fatal by ruling 5, #464, as on the CVM1
+/// engines), and
 /// `StackUnderflow`/`InvalidLocal`/`InvalidFunction`/`InternalError` are
 /// broken VM state; `Unimplemented`/`ExecutionError` are backend gaps, not
 /// program faults.
@@ -60,6 +63,7 @@ pub(crate) fn is_catchable_fault(err: &FastError) -> bool {
             | FastError::TypeError { .. }
             | FastError::ArrayBounds { .. }
             | FastError::BadIndex(_)
+            | FastError::CapTimedOut { .. }
     )
 }
 
@@ -111,9 +115,15 @@ fn index_str(s: &str, key: &RuntimeValue, arena: &mut Arena) -> Result<RuntimeVa
     let RuntimeValue::Int(idx) = *key else {
         return Err(FastError::BadIndex(cvm1_type_name(key, arena)));
     };
-    let len = s.chars().count();
-    let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
-    let c = s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default();
+    let c = if s.is_ascii() {
+        let len = s.len();
+        let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+        (s.as_bytes()[i] as char).to_string()
+    } else {
+        let len = s.chars().count();
+        let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+        s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default()
+    };
     Ok(RuntimeValue::Ref(arena.alloc(Object::Str(c))))
 }
 
@@ -283,13 +293,30 @@ pub fn execute_one(
             }
             args.reverse();
 
-            // Call capability (this is where we exit the fast path to native code)
+            // Call capability (this is where we exit the fast path to native code).
+            // A failing capability is a fatal `CapFailed`, as on the CVM1
+            // engines (ruling 5, #464): nothing is pushed, and `try` does not
+            // catch it (`is_catchable_fault` leaves it out); a `timeout_ms`
+            // that fired is the catchable `CapTimedOut`. FastVM used to push
+            // the error text as the call's result and carry on.
             match cap.call(arena, args, hal.clone()) {
                 Ok(result) => stack.push(result),
                 Err(e) => {
-                    // TODO: Better error handling
-                    let err_str = arena.alloc(Object::Str(e.to_string()));
-                    stack.push(RuntimeValue::Ref(err_str));
+                    let name = cap.name().to_string();
+                    let message = crate::vm::strip_cap_prefix(&name, &e.to_string()).to_string();
+                    // A capability raises a timeout by returning a
+                    // `HostCapError::TimedOut` (it is a `std::error::Error`):
+                    // catchable, unlike every other failure (#464).
+                    if let Some(crate::host::HostCapError::TimedOut { timeout_ms, .. }) =
+                        e.downcast_ref::<crate::host::HostCapError>()
+                    {
+                        return Err(FastError::CapTimedOut {
+                            cap: name,
+                            timeout_ms: *timeout_ms,
+                            message,
+                        });
+                    }
+                    return Err(FastError::CapFailed { cap: name, message });
                 }
             }
         }
@@ -734,6 +761,18 @@ pub fn execute_one(
             }
         }
 
+        FastOp::CallArrayMember => {
+            let name = symbols.strings[instr.arg as usize].as_str();
+            let argc = instr.arg2 as usize;
+            let recv = stack.pop().ok_or(FastError::StackUnderflow)?;
+            let mut args = Vec::with_capacity(argc);
+            for _ in 0..argc {
+                args.push(stack.pop().ok_or(FastError::StackUnderflow)?);
+            }
+            let result = exec_array_member(arena, name, recv, &args)?;
+            stack.push(result);
+        }
+
         FastOp::TuplePush => {
             let val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let arr_ref = stack.pop().ok_or(FastError::StackUnderflow)?;
@@ -995,30 +1034,21 @@ pub fn execute_one(
             let delim_val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let str_val = stack.pop().ok_or(FastError::StackUnderflow)?;
 
-            let delim = match delim_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
+            // #444: both arguments render as text the way the scheduler VM
+            // renders them (`Display`), through FastVM's io.print formatter,
+            // which mirrors it; an empty delimiter splits into chars. Parity
+            // only: whether non-strings should be refused is the open H4.
+            let delim = crate::io_print::runtime_value_to_text(&delim_val, arena);
+            let target_string = crate::io_print::runtime_value_to_text(&str_val, arena);
 
-            let target_string = if let RuntimeValue::Ref(ptr) = str_val {
-                if let Some(Object::Str(s)) = arena.get(ptr) {
-                    s.clone()
-                } else {
-                    return Err(FastError::TypeMismatch);
-                }
+            let pieces: Vec<String> = if delim.is_empty() {
+                target_string.chars().map(|c| c.to_string()).collect()
             } else {
-                return Err(FastError::TypeMismatch);
+                target_string.split(&delim).map(str::to_string).collect()
             };
-
-            let parts: Vec<RuntimeValue> = target_string
-                .split(&delim)
-                .map(|p| {
-                    let sp = arena.alloc(Object::Str(p.to_string()));
-                    RuntimeValue::Ref(sp)
-                })
+            let parts: Vec<RuntimeValue> = pieces
+                .into_iter()
+                .map(|p| RuntimeValue::Ref(arena.alloc(Object::Str(p))))
                 .collect();
             let ptr = arena.alloc(Object::Array(parts));
             stack.push(RuntimeValue::Ref(ptr));
@@ -1422,6 +1452,113 @@ pub fn execute_one(
     }
 
     Ok(None)
+}
+
+/// Shared built-in array `call_member` implementation for FastVM and the JIT
+/// (#559). Runs the array operation when `recv` is an arena `Object::Array`;
+/// refuses loudly on any non-array receiver (maps/objects, ints, etc.) so a
+/// map receiver never silently indexes or drops a call.
+pub fn exec_array_member(
+    arena: &mut Arena,
+    name: &str,
+    recv: RuntimeValue,
+    args: &[RuntimeValue],
+) -> Result<RuntimeValue, FastError> {
+    let ptr = match recv {
+        RuntimeValue::Ref(ptr) if matches!(arena.get(ptr), Some(Object::Array(_))) => ptr,
+        _ => {
+            return Err(FastError::ExecutionError(format!(
+                "`.{name}(…)` on a {}: member calls on non-array values need Kinds/maps \
+                 (run on the scheduler VM or PortableVm)",
+                cvm1_type_name(&recv, arena)
+            )));
+        }
+    };
+    let arity_err = |expected: usize| {
+        Err(FastError::ExecutionError(format!(
+            "array.{name} expects {expected} argument(s), got {}",
+            args.len()
+        )))
+    };
+    match name {
+        "append" | "push" => {
+            if args.len() != 1 {
+                return arity_err(1);
+            }
+            if let Ok(Object::Array(arr)) = arena.get_mut(ptr) {
+                arr.push(args[0].clone());
+                Ok(RuntimeValue::Ref(ptr))
+            } else {
+                Err(FastError::TypeMismatch)
+            }
+        }
+        "pop" => {
+            if !args.is_empty() {
+                return arity_err(0);
+            }
+            if let Ok(Object::Array(arr)) = arena.get_mut(ptr) {
+                Ok(arr.pop().unwrap_or(RuntimeValue::Null))
+            } else {
+                Err(FastError::TypeMismatch)
+            }
+        }
+        "arr_get" => {
+            if args.len() != 1 {
+                return arity_err(1);
+            }
+            let RuntimeValue::Int(idx) = args[0] else {
+                return Err(FastError::BadIndex(cvm1_type_name(&args[0], arena)));
+            };
+            let Some(Object::Array(arr)) = arena.get(ptr) else {
+                return Err(FastError::TypeMismatch);
+            };
+            let len = arr.len();
+            let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+            Ok(arr[i].clone())
+        }
+        "arr_set" => {
+            if args.len() != 2 {
+                return arity_err(2);
+            }
+            let RuntimeValue::Int(idx) = args[0] else {
+                return Err(FastError::BadIndex(cvm1_type_name(&args[0], arena)));
+            };
+            let Ok(Object::Array(arr)) = arena.get_mut(ptr) else {
+                return Err(FastError::TypeMismatch);
+            };
+            let len = arr.len();
+            let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+            arr[i] = args[1].clone();
+            Ok(RuntimeValue::Ref(ptr))
+        }
+        "arr_slice" => {
+            if args.is_empty() || args.len() > 2 {
+                return arity_err(2);
+            }
+            let bound = |v: &RuntimeValue| match v {
+                RuntimeValue::Int(i) => Ok(Some(*i)),
+                RuntimeValue::Null => Ok(None),
+                _ => Err(FastError::TypeMismatch),
+            };
+            let start = bound(&args[0])?;
+            let end = match args.get(1) {
+                Some(v) => bound(v)?,
+                None => None,
+            };
+            let sliced: Vec<RuntimeValue> = {
+                let Some(Object::Array(arr)) = arena.get(ptr) else {
+                    return Err(FastError::TypeMismatch);
+                };
+                let indices = crate::seq::slice_indices(arr.len() as i64, start, end, 1);
+                indices.into_iter().map(|i| arr[i as usize].clone()).collect()
+            };
+            let new_ptr = arena.alloc(Object::Array(sliced));
+            Ok(RuntimeValue::Ref(new_ptr))
+        }
+        _ => Err(FastError::ExecutionError(format!(
+            "`.{name}(…)` on an array: unsupported member call"
+        ))),
+    }
 }
 
 /// A Python-style index into a sequence of `len` items: a negative index

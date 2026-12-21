@@ -2,7 +2,9 @@
 //! into the program through their walkers — no grant, no executor — and a
 //! construct the walker can't lower is a compile error, never a fallback.
 
-use crush_web::{execute_with_options, set_host_lang_executor, RunOptions};
+#[cfg(feature = "polyglot-python")]
+use crush_web::set_host_lang_executor;
+use crush_web::{execute_with_options, RunOptions};
 
 fn lower() -> RunOptions {
     RunOptions { polyglot: Some("lower".into()), ..Default::default() }

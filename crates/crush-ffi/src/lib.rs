@@ -23,10 +23,31 @@ pub struct FfiString {
 }
 
 impl FfiString {
-    pub fn as_str<'a>(self) -> Option<&'a str> {
+    /// Borrow the bytes as a `&str`. Returns `None` if they are not UTF-8; a
+    /// null pointer or zero length yields `Some("")`.
+    ///
+    /// This is `unsafe` because `FfiString` is a plain `(ptr, len)` pair with
+    /// public fields: safe code can build one that points anywhere, and the
+    /// returned lifetime `'a` is chosen by the caller. A safe dereference
+    /// would therefore reach undefined behaviour from safe code.
+    ///
+    /// # Safety
+    ///
+    /// If `ptr` is non-null and `len > 0`, `ptr` must be valid for reads of
+    /// `len` bytes, and those bytes must not be mutated or freed for the whole
+    /// of `'a`.
+    ///
+    /// Calling it without an `unsafe` block does not compile:
+    ///
+    /// ```compile_fail
+    /// let s = crush_ffi::FfiString::from_str("hi");
+    /// let _ = s.as_str();
+    /// ```
+    pub unsafe fn as_str<'a>(self) -> Option<&'a str> {
         if self.ptr.is_null() || self.len == 0 {
             return Some("");
         }
+        // SAFETY: the caller upholds the contract documented above.
         unsafe {
             let slice = std::slice::from_raw_parts(self.ptr as *const u8, self.len);
             std::str::from_utf8(slice).ok()
@@ -138,8 +159,31 @@ impl FfiValue {
 /// suitable implementation for dynamically formatted results.
 ///
 /// Returns true on success. On failure, write a string error to `out_result`.
-pub type CrushPluginFunc =
-    extern "C" fn(args: *const FfiValue, arg_count: usize, out_result: *mut FfiValue) -> bool;
+///
+/// The type is `unsafe extern "C" fn` because implementations dereference
+/// `args` (for `arg_count` elements) and `out_result`; a safe fn pointer would
+/// let safe code call an export with arbitrary pointers.
+///
+/// # Safety
+///
+/// The caller must pass `args` valid for reads of `arg_count` `FfiValue`s
+/// (it may be dangling only when `arg_count == 0`), with any string pointers
+/// inside them valid for their `len`, and `out_result` valid for a write of
+/// one `FfiValue`.
+///
+/// Calling an export without an `unsafe` block does not compile:
+///
+/// ```compile_fail
+/// fn call(f: crush_ffi::CrushPluginFunc) {
+///     let mut out = crush_ffi::FfiValue::null();
+///     f(std::ptr::null(), 0, &mut out);
+/// }
+/// ```
+pub type CrushPluginFunc = unsafe extern "C" fn(
+    args: *const FfiValue,
+    arg_count: usize,
+    out_result: *mut FfiValue,
+) -> bool;
 
 #[repr(C)]
 pub struct CrushPluginExport {

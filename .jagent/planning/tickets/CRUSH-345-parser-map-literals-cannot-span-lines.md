@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-345 |
 | **Priority** | P3 |
-| **Status** | Backlog |
+| **Status** | In review (PR #663 open, makalu 2026-12-04) |
 | **Phase** | M2 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
@@ -53,11 +53,11 @@ single-line form (`return { ok: true, n: 1 }`) is the only one accepted.
 
 ## Success criteria
 
-- [ ] `{` … newline … `key: value,` … `}` parses in every expression position
+- [x] `{` … newline … `key: value,` … `}` parses in every expression position
       (let, return, call argument, array element, nested).
-- [ ] Trailing comma before `}` on its own line is accepted (or rejected with
+- [x] Trailing comma before `}` on its own line is accepted (or rejected with
       a targeted message, consistently for arrays and maps).
-- [ ] A regression test covers multi-line maps nested inside a multi-line
+- [x] A regression test covers multi-line maps nested inside a multi-line
       array of maps.
 
 ## Technical approach
@@ -78,3 +78,37 @@ single-line form (`return { ok: true, n: 1 }`) is the only one accepted.
 
 - Allowing bare `key: value` object syntax outside braces (JS-walker territory).
 - Changes to expression-terminating newline rules elsewhere.
+
+## Resolution (2026-12-04, makalu — PR #663)
+
+Repro re-verified on current `main` `5b12ff96` first (RULES §1): the ticket's
+program failed with the four documented parse errors. **Finding while
+verifying:** the ticket's premise "arrays span lines happily" no longer held —
+on 0.13.0/`5b12ff96`, `[1,` + newline, `[` + newline, and a newline trailing
+comma all fail with `unexpected token in expression: newline`. Same-line
+trailing commas (`[1, 2,]`, `{a: 1,}`) parse on both. Since the third success
+criterion demands multi-line maps inside a multi-line array, both literal
+parsers got the same fix.
+
+**Fix** (`crates/crush-frontend/src/parser/mod.rs`): `parse_object_literal`
+and `parse_array_literal` now skip newlines (and comments, via the existing
+`skip_newlines`) where an element/property is expected and before the
+`,`/close decision after each item; the loop re-checks the closer after the
+skip, so a trailing comma before `}` / `]` on its own line parses, consistent
+for arrays and maps (accepted, matching the pre-existing same-line behavior).
+Call argument lists are untouched; statement/block `{` handling is untouched
+(the object-literal parser is only reached from expression prefix position).
+
+**Evidence.**
+
+- `crates/crush-frontend/tests/multi_line_map_literals.rs` — 10 tests: the
+  repro in return/let/call-argument positions; multi-line maps nested inside
+  a multi-line array of maps; trailing commas across lines (map and array);
+  an empty map across lines; multi-line arrays of scalars; single-line
+  controls for both forms.
+- `cargo test -p crush-frontend`: 434 passed, 0 failed.
+- `cargo clippy -p crush-frontend --all-targets`: clean.
+- e2e (`crush-run`, fix branch): the repro prints `true`; a multi-line array
+  of multi-line maps prints `2`; the single-line forms print unchanged.
+
+PR head: `8efd3349` on `agent/makalu/CRUSH-345`.

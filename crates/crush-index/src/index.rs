@@ -810,6 +810,9 @@ fn collect_calls_in_expr(
                 collect_calls_in_stmts(&arm.body, module, caller_fn, out);
             }
         }
+        Expression::Scope { body, .. } => {
+            collect_calls_in_stmts(body, module, caller_fn, out);
+        }
         Expression::IntLiteral { .. }
         | Expression::FloatLiteral { .. }
         | Expression::StringLiteral { .. }

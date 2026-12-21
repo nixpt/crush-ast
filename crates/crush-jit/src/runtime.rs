@@ -132,6 +132,9 @@ pub(crate) const OP_CMP_EQUAL: i64 = 43;
 /// removed element — the method-call form's value (unlike OP_ARRAY_POP,
 /// which keeps [array, value] for the `array.pop(a)` opcode path).
 pub(crate) const OP_ARRAY_POP_VALUE: i64 = 44;
+/// `call_member <name> <argc>` for built-in array members (#559):
+/// `arg` packs `(argc << 32) | (name_idx & 0xffff_ffff)`.
+pub(crate) const OP_CALL_ARRAY_MEMBER: i64 = 45;
 
 /// `ctx.error` for a load of an unassigned local; the message is in
 /// [`take_error_message`] (CRUSH-zorro-55).
@@ -143,6 +146,16 @@ pub(crate) const ERR_DIV_ZERO: i32 = 7;
 /// `ctx.error` for an arithmetic overflow, e.g. the 48-bit int payload check
 /// on `i64::MIN / -1`'s analog (CRUSH-213).
 pub(crate) const ERR_ARITH_OVERFLOW: i32 = 8;
+/// `ctx.error` when an operation would read or write outside `ctx.stack`
+/// (more than [`JIT_STACK_SIZE`] live values, or a pop/peek below the
+/// bottom). The compiled code checks every stack slot it touches and stops
+/// the run with this code; [`JitContext::push`] does the same.
+pub(crate) const ERR_STACK: i32 = 9;
+/// `ctx.error` for a panic caught inside [`jit_runtime_helper`].
+pub(crate) const ERR_PANIC: i32 = 10;
+/// `ctx.error` when a local access or a call would use a call frame outside
+/// `ctx.locals` / `ctx.call_stack`.
+pub(crate) const ERR_FRAME: i32 = 11;
 
 /// Default no-op helper (used when no helper is registered).
 unsafe extern "C" fn jit_helper_noop(_ctx: *mut JitContext, _opcode: i64, _arg: i64) {}
@@ -250,6 +263,21 @@ fn jit_vec_to_rtv(items: Vec<JitValue>) -> Vec<RuntimeValue> {
 /// point to a live `Vec<String>` (or be null). Its `arena` must point to a
 /// live `Arena` (or be null).
 pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, arg: i64) {
+    // A panic must not unwind across the `extern "C"` boundary (that aborts the
+    // host). Catch it and surface it as a runtime error with its own
+    // code ([`ERR_PANIC`]).
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: same contract as this function.
+        unsafe { jit_runtime_helper_inner(ctx, opcode, arg) }
+    }));
+    if caught.is_err() && !ctx.is_null() {
+        // SAFETY: `ctx` is valid per this function's contract.
+        unsafe { (*ctx).error = ERR_PANIC };
+    }
+}
+
+/// Body of [`jit_runtime_helper`]; see there for the safety contract.
+unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) {
     // SAFETY: `ctx` is guaranteed valid by the JIT caller.
     let ctx = unsafe { &mut *ctx };
     let strings: Option<&Vec<String>> = if ctx.strings_ptr.is_null() {
@@ -283,7 +311,15 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
         // OP_MAKE_LIST (1)
         // ════════════════════════════════════════════════════════════════════
         OP_MAKE_LIST => {
+            if arg < 0 {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let count = arg as usize;
+            if count > ctx.stack_top {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 items.push(ctx.pop().unwrap_or(JitValue::null()));
@@ -304,7 +340,15 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
         // OP_MAKE_MAP (2)
         // ════════════════════════════════════════════════════════════════════
         OP_MAKE_MAP => {
+            if arg < 0 {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let count = arg as usize;
+            if count.saturating_mul(2) > ctx.stack_top {
+                ctx.error = ERR_STACK;
+                return;
+            }
             let arena = match arena_mut(ctx.arena) {
                 Some(a) => a,
                 None => {
@@ -330,43 +374,54 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
         OP_INDEX => {
             let key = ctx.pop().unwrap_or(JitValue::null());
             let container = ctx.pop().unwrap_or(JitValue::null());
-            let arena = match arena_ref(ctx.arena) {
-                Some(a) => a,
-                None => {
-                    ctx.push(JitValue::null());
-                    return;
-                }
-            };
-            let result = match container.to_ref() {
-                Some(ref_idx) => match arena.get(ref_idx) {
-                    Some(Object::Array(items)) => match key.to_int() {
-                        Some(idx) => wrap_index(idx, items.len())
-                            .and_then(|i| items.get(i))
+            let mut indexed_char: Option<char> = None;
+            let result = {
+                let arena = match arena_ref(ctx.arena) {
+                    Some(a) => a,
+                    None => {
+                        ctx.push(JitValue::null());
+                        return;
+                    }
+                };
+                match container.to_ref() {
+                    Some(ref_idx) => match arena.get(ref_idx) {
+                        Some(Object::Array(items)) => match key.to_int() {
+                            Some(idx) => wrap_index(idx, items.len())
+                                .and_then(|i| items.get(i))
+                                .map(rtv_to_jit)
+                                .unwrap_or(JitValue::null()),
+                            None => JitValue::null(),
+                        },
+                        Some(Object::Map(map)) => jit_val_to_string(key, arena)
+                            .and_then(|s| map.get(&s))
                             .map(rtv_to_jit)
                             .unwrap_or(JitValue::null()),
-                        None => JitValue::null(),
-                    },
-                    Some(Object::Map(map)) => jit_val_to_string(key, arena)
-                        .and_then(|s| map.get(&s))
-                        .map(rtv_to_jit)
-                        .unwrap_or(JitValue::null()),
-                    Some(Object::Str(s)) => match key.to_int() {
-                        Some(idx) => wrap_index(idx, s.chars().count())
-                            .and_then(|i| s.chars().nth(i))
-                            .map(|c| {
-                                if let Some(a) = arena_mut(ctx.arena) {
-                                    let cp = a.alloc(Object::Str(c.to_string()));
-                                    JitValue::from_ref(cp)
+                        Some(Object::Str(s)) => {
+                            if let Some(idx) = key.to_int() {
+                                indexed_char = if s.is_ascii() {
+                                    wrap_index(idx, s.len()).map(|i| s.as_bytes()[i] as char)
                                 } else {
-                                    JitValue::null()
-                                }
-                            })
-                            .unwrap_or(JitValue::null()),
-                        None => JitValue::null(),
+                                    wrap_index(idx, s.chars().count())
+                                        .and_then(|i| s.chars().nth(i))
+                                };
+                            }
+                            JitValue::null()
+                        }
+                        _ => JitValue::null(),
                     },
-                    _ => JitValue::null(),
-                },
-                None => JitValue::null(),
+                    None => JitValue::null(),
+                }
+            };
+            let result = if let Some(c) = indexed_char {
+                // Shared borrow of `ctx.arena` has ended; safe to take `&mut Arena`.
+                if let Some(a) = arena_mut(ctx.arena) {
+                    let cp = a.alloc(Object::Str(c.to_string()));
+                    JitValue::from_ref(cp)
+                } else {
+                    JitValue::null()
+                }
+            } else {
+                result
             };
             ctx.push(result);
         }
@@ -529,6 +584,36 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
                 None => {
                     ctx.error = 1; // FastVM: TypeMismatch
                 }
+            }
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        // OP_CALL_ARRAY_MEMBER (45) — call_member array fallback (#559)
+        // ════════════════════════════════════════════════════════════════════
+        OP_CALL_ARRAY_MEMBER => {
+            let name_idx = (arg & 0xffff_ffff) as usize;
+            let argc = ((arg as u64) >> 32) as usize;
+            let name = if ctx.strings_ptr.is_null() {
+                String::new()
+            } else {
+                let strings = unsafe { &*(ctx.strings_ptr as *const Vec<String>) };
+                strings.get(name_idx).cloned().unwrap_or_default()
+            };
+            let recv = jit_to_rtv(ctx.pop().unwrap_or(JitValue::null()));
+            let mut args = Vec::with_capacity(argc);
+            for _ in 0..argc {
+                args.push(jit_to_rtv(ctx.pop().unwrap_or(JitValue::null())));
+            }
+            if let Some(arena) = arena_mut(ctx.arena) {
+                match crush_vm::fastvm::execution::exec_array_member(arena, &name, recv, &args) {
+                    Ok(v) => ctx.push(rtv_to_jit(&v)),
+                    Err(e) => {
+                        set_error_message(e.to_string());
+                        ctx.error = ERR_COSM;
+                    }
+                }
+            } else {
+                ctx.error = 1;
             }
         }
 
@@ -939,10 +1024,22 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
             }
             args_rtv.reverse();
 
+            // Fail closed, like FastVM's `InvalidCapability`: a missing
+            // capability table, arena or index stops the run with an error
+            // instead of pushing null and carrying on. `CapCall` is lowered
+            // through `emit_helper_call_checked`, so the error halts here.
+            let invalid = |ctx: &mut JitContext| {
+                set_error_message(format!("Invalid capability index: {cap_idx}"));
+                ctx.error = ERR_COSM;
+                ctx.push(JitValue::null());
+            };
+
             // Get arena
             let arena = match arena_mut(ctx.arena) {
                 Some(a) => a,
                 None => {
+                    set_error_message("capability call without a JIT arena".to_string());
+                    ctx.error = ERR_COSM;
                     ctx.push(JitValue::null());
                     return;
                 }
@@ -950,7 +1047,7 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
 
             // Look up capability from context
             if ctx.capabilities.is_null() {
-                ctx.push(JitValue::null());
+                invalid(ctx);
                 return;
             }
             let caps: &Vec<std::sync::Arc<dyn crush_vm::fastvm::Capability>> = unsafe {
@@ -980,7 +1077,7 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
                     }
                 }
             } else {
-                ctx.push(JitValue::null());
+                invalid(ctx);
             }
         }
 
@@ -1202,6 +1299,11 @@ pub unsafe extern "C" fn jit_runtime_helper(ctx: *mut JitContext, opcode: i64, a
         // OP_THROW (37): find handler, unwind call stack, store error + handler_pc
         // ════════════════════════════════════════════════════════════════════
         OP_THROW => {
+            // An error already raised in this run (e.g. a value push dropped
+            // with ERR_STACK) must not be turned into a catchable throw.
+            if ctx.error != 0 {
+                return;
+            }
             let err_val = ctx.pop().unwrap_or(JitValue::null());
 
             // Walk handler stack top-to-bottom to find the nearest handler
@@ -1657,31 +1759,36 @@ impl JitContext {
 
     /// Push a value onto the shadow stack.
     #[inline]
+    ///
+    /// When the stack is full the value is dropped and `error` is set to
+    /// `ERR_STACK`, which stops the run; nothing outside `stack` is written.
     pub fn push(&mut self, val: JitValue) {
-        debug_assert!(self.stack_top < JIT_STACK_SIZE, "JIT stack overflow");
-        self.stack[self.stack_top] = val;
-        self.stack_top += 1;
+        match self.stack.get_mut(self.stack_top) {
+            Some(slot) => {
+                *slot = val;
+                self.stack_top += 1;
+            }
+            None => {
+                if self.error == 0 {
+                    self.error = ERR_STACK;
+                }
+            }
+        }
     }
 
     /// Pop a value from the shadow stack.
     #[inline]
     pub fn pop(&mut self) -> Option<JitValue> {
-        if self.stack_top == 0 {
-            None
-        } else {
-            self.stack_top -= 1;
-            Some(self.stack[self.stack_top])
-        }
+        let i = self.stack_top.checked_sub(1)?;
+        let v = *self.stack.get(i)?;
+        self.stack_top = i;
+        Some(v)
     }
 
     /// Peek at the top of the stack.
     #[inline]
     pub fn top(&self) -> Option<JitValue> {
-        if self.stack_top == 0 {
-            None
-        } else {
-            Some(self.stack[self.stack_top - 1])
-        }
+        self.stack.get(self.stack_top.checked_sub(1)?).copied()
     }
 
     /// Read the result value.

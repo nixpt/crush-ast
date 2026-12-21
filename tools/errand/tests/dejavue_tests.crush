@@ -1,0 +1,91 @@
+// dejavue_tests.crush — the timeline lint's suite: the ported rules from
+// xtask/src/lint_dejavue.rs against fixtures, plus the end-to-end behaviors
+// (missing file is a loud skip with exit 0; violations are NDJSON records).
+
+import dejavue
+import diag
+
+fn expect_true(failures, label, cond) {
+  if cond == false {
+    failures.push(label)
+    io.eprint("FAIL: " + label)
+  }
+  return cond
+}
+
+fn expect_eq(failures, label, actual, expected) {
+  if actual != expected {
+    failures.push(label)
+    io.eprint("FAIL: " + label + " got=[" + conv.to_str(actual) + "] want=[" + conv.to_str(expected) + "]")
+    return false
+  }
+  return true
+}
+
+fn main() {
+  let failures = []
+
+  // is_resolved_type_classifies
+  expect_true(failures, "resolved flagged", dejavue.is_resolved_type("workspace_rustls_resolved"))
+  expect_true(failures, "mid resolved flagged", dejavue.is_resolved_type("foo_resolved_bar"))
+  expect_true(failures, "suffix excluded", dejavue.is_resolved_type("workspace_rustls_resolved_superseded") == false)
+  expect_true(failures, "final excluded", dejavue.is_resolved_type("workspace_rustls_resolved_v3_final") == false)
+  expect_true(failures, "prefix excluded", dejavue.is_resolved_type("supersedes_workspace_rustls_resolved") == false)
+  expect_true(failures, "no resolved substring", dejavue.is_resolved_type("workspace_rustls_investigated") == false)
+
+  // time_to_unix_seconds_offset_correctness: same instant, same seconds
+  let a = dejavue.ts_to_unix("2026-06-19T00:00:00-05:00")
+  expect_eq(failures, "offset -05", a, dejavue.ts_to_unix("2026-06-19T05:00:00Z"))
+  expect_eq(failures, "offset +00", a, dejavue.ts_to_unix("2026-06-19T05:00:00+00:00"))
+  expect_eq(failures, "offset +01", a, dejavue.ts_to_unix("2026-06-19T06:00:00+01:00"))
+  expect_true(failures, "ballpark", a > 1700000000 && a < 1900000000)
+
+  // time_to_unix_seconds_bad_input
+  expect_eq(failures, "no time", dejavue.ts_to_unix("2026-06-19"), -1)
+  expect_eq(failures, "garbage", dejavue.ts_to_unix("not-a-ts"), -1)
+  expect_eq(failures, "empty", dejavue.ts_to_unix(""), -1)
+  expect_eq(failures, "date only T", dejavue.ts_to_unix("2026-06-19T"), -1)
+
+  // is_within_window_bounds
+  expect_true(failures, "within", dejavue.is_within_window("2026-06-19T22:35:00-05:00", "2026-06-19T22:36:00-05:00", 3600))
+  expect_true(failures, "exactly 1h", dejavue.is_within_window("2026-06-19T22:35:00-05:00", "2026-06-19T23:35:00-05:00", 3600))
+  expect_true(failures, "just past 1h", dejavue.is_within_window("2026-06-19T22:35:00-05:00", "2026-06-19T23:36:00-05:00", 3600) == false)
+  expect_true(failures, "before", dejavue.is_within_window("2026-06-19T22:35:00-05:00", "2026-06-19T22:34:00-05:00", 3600) == false)
+
+  // is_within_window_cross_day
+  expect_true(failures, "1min past midnight", dejavue.is_within_window("2026-06-19T23:59:30-05:00", "2026-06-20T00:00:30-05:00", 3600))
+  expect_true(failures, "2h past midnight", dejavue.is_within_window("2026-06-19T23:00:00-05:00", "2026-06-20T01:00:00-05:00", 3600) == false)
+
+  // lint over fixtures
+  let fx = "tools/errand/tests/fixtures/dejavue/"
+  expect_eq(failures, "empty passes", collections.len(dejavue.lint_file(fx + "empty.jsonl")), 0)
+  expect_eq(failures, "ok passes", collections.len(dejavue.lint_file(fx + "ok.jsonl")), 0)
+  expect_eq(failures, "final passes", collections.len(dejavue.lint_file(fx + "empty.jsonl")), 0)
+  let v = dejavue.lint_file(fx + "violation.jsonl")
+  expect_eq(failures, "violation count", collections.len(v), 1)
+  expect_true(failures, "violation names event", str.contains(v[0], "lonely_resolved"))
+  expect_eq(failures, "outside window", collections.len(dejavue.lint_file(fx + "outside-window.jsonl")), 1)
+  expect_true(failures, "outside reason", str.contains(dejavue.lint_file(fx + "outside-window.jsonl")[0], "OUTSIDE"))
+  expect_eq(failures, "junk line skipped", collections.len(dejavue.lint_file(fx + "junk-line.jsonl")), 1)
+
+  // e2e: missing file is a loud skip with exit 0; violations exit 1 with
+  // the E-LINT record; clean runs emit the OK note.
+  let base = ["run", "--fs", "--fs-root", "tools/errand", "-L", "tools/errand/src", "tools/errand/tasks/dejavue.crush", "--"]
+  let missing = process.exec("crush-run", base + ["tests/fixtures/dejavue/nope.jsonl"])
+  expect_eq(failures, "missing exit", missing["exit_code"], 0)
+  expect_true(failures, "missing skipped line", str.contains(missing["stdout"], "skipped: tests/fixtures/dejavue/nope.jsonl not found"))
+  let bad = process.exec("crush-run", base + ["tests/fixtures/dejavue/violation.jsonl"])
+  expect_eq(failures, "violation exit", bad["exit_code"], 1)
+  expect_true(failures, "violation record", str.contains(bad["stderr"], "\"code\":\"E-LINT\""))
+  expect_true(failures, "violation ts/event", str.contains(bad["stderr"], "ts=2026-06-19T22:35:00-05:00 event=lonely_resolved"))
+  let good = process.exec("crush-run", base + ["tests/fixtures/dejavue/ok.jsonl"])
+  expect_eq(failures, "ok exit", good["exit_code"], 0)
+  expect_true(failures, "ok note record", str.contains(good["stderr"], "OK: timeline passes lint"))
+
+  if collections.len(failures) > 0 {
+    io.eprint("dejavue_tests: " + conv.to_str(collections.len(failures)) + " failing")
+    sys.exit(1)
+  }
+  print("dejavue_tests: ok")
+  sys.exit(0)
+}

@@ -6,7 +6,7 @@
 //! - [`execute`]: compiles Crush source via
 //!   `crush-lang-sdk::compile_crush_source` (parse + polyglot-marshaling-prep
 //!   + CASM lowering + casm-to-VM-program assembly — the same pipeline
-//!   `crush-run`/`crushc` use natively) and runs it, in one call.
+//!     `crush-run`/`crushc` use natively) and runs it, in one call.
 //! - [`run_blob`]: skips compilation entirely and runs a pre-compiled `.cvm`
 //!   blob (`crush_vm::Program::to_blob()`'s format — the same file
 //!   `crush-pkg build` writes to `target/<name>.cvm`). Ship that instead of
@@ -142,9 +142,16 @@ fn granted_caps(args: Vec<String>, grants: &[String]) -> Result<HostCaps, String
 /// `caps` does not register, before any of it runs, with the same message
 /// (one line per missing grant, named by the `crush-run` flag that grants it).
 fn refuse_ungranted(program: &crush_vm::Program, caps: &HostCaps) -> Result<(), String> {
-    let missing = crush_lang_sdk::effects::missing_grants(program, Some(caps)).map_err(|e| e.to_string())?;
+    let mut missing =
+        crush_lang_sdk::effects::missing_grants(program, Some(caps)).map_err(|e| e.to_string())?;
     if missing.is_empty() {
         return Ok(());
+    }
+    // `crush-web` only exposes the single `fs` (in-memory) grant, not `--fs-read-only`.
+    for m in &mut missing {
+        if m.grant == Some("--fs-read-only") {
+            m.grant = Some("--fs");
+        }
     }
     Err(format!(
         "this program needs capabilities this run does not grant; nothing was run:\n{}",

@@ -44,6 +44,22 @@ pub struct Metadata {
     pub modified: std::time::SystemTime,
 }
 
+/// Mode for [`FsBackend::open_handle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenMode {
+    Read,
+    Write,
+    Append,
+    ReadWrite,
+}
+
+/// An open streaming/random-access handle owned by [`FileHandleTable`](crate::fs_handles::FileHandleTable).
+pub trait FsHandle: Send {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    fn write_chunk(&mut self, data: &[u8]) -> io::Result<usize>;
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64>;
+}
+
 /// The storage primitives the file caps use. Paths are absolute: the
 /// sandbox has already resolved them under its root.
 pub trait FsBackend: Send + Sync {
@@ -58,6 +74,10 @@ pub trait FsBackend: Send + Sync {
     fn metadata(&self, path: &Path) -> io::Result<Metadata>;
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     fn read_to_string(&self, path: &Path) -> io::Result<String>;
+    /// Read raw bytes from `path` without UTF-8 decoding (binary I/O).
+    fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.read_to_string(path).map(String::into_bytes)
+    }
     /// Create or truncate `path` and write `data` (`open_for_write(path, true)`).
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()>;
     /// Create `path` if it is missing, append `data` if not
@@ -75,6 +95,15 @@ pub trait FsBackend: Send + Sync {
     /// Copy a file's contents (and, on disk, its permissions) to `to`,
     /// opened as [`FsBackend::write`] opens it.
     fn copy_file(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Open a streaming/random-access file handle without following symlinks.
+    fn open_handle(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsHandle>>;
+    /// Set Unix permission bits (`mode & 0o777`) without following symlinks.
+    fn set_permissions(&self, path: &Path, mode: u32) -> io::Result<()>;
+    /// Create a symbolic link at `link` pointing to `target`.
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()>;
+    /// Create a brand-new empty file (`O_CREAT | O_EXCL`); fails with
+    /// `AlreadyExists` if `path` already exists.
+    fn create_new_empty(&self, path: &Path) -> io::Result<()>;
 }
 
 // ── the host's disk ──────────────────────────────────────────────────────────
@@ -118,6 +147,20 @@ impl FsBackend for DiskFs {
     }
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+    fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let limit = crate::stdlib::MAX_STDLIB_ALLOC_BYTES;
+        let file = crate::host_caps::open_for_read_nofollow(path)?;
+        let mut out = Vec::new();
+        file.take((limit as u64) + 1).read_to_end(&mut out)?;
+        if out.len() > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("file exceeds the {limit}-byte read limit"),
+            ));
+        }
+        Ok(out)
     }
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
         crate::host_caps::open_for_write(path, true)
@@ -165,6 +208,94 @@ impl FsBackend for DiskFs {
         let mut dst = crate::host_caps::open_for_write(to, true)?;
         io::copy(&mut src, &mut dst)?;
         dst.set_permissions(permissions)
+    }
+
+    fn open_handle(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsHandle>> {
+        let (file, append) = match mode {
+            OpenMode::Read => (crate::host_caps::open_for_read_nofollow(path)?, false),
+            OpenMode::Write => (
+                crate::host_caps::open_for_write_opts(path, false, true)?,
+                false,
+            ),
+            OpenMode::Append => {
+                use std::io::{Seek, SeekFrom};
+                let mut f = crate::host_caps::open_for_write_opts(path, false, false)?;
+                f.seek(SeekFrom::End(0))?;
+                (f, true)
+            }
+            OpenMode::ReadWrite => (
+                crate::host_caps::open_for_write_opts(path, true, false)?,
+                false,
+            ),
+        };
+        Ok(Box::new(DiskHandle { file, append }))
+    }
+
+    fn set_permissions(&self, path: &Path, mode: u32) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // Open with O_NOFOLLOW so chmod never follows a symlink, then
+            // apply permissions via fchmod on the open fd.
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)?;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fs.chmod: not supported on this platform",
+            ))
+        }
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (target, link);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fs.symlink: not supported on this platform",
+            ))
+        }
+    }
+
+    fn create_new_empty(&self, path: &Path) -> io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        Ok(())
+    }
+}
+
+struct DiskHandle {
+    file: std::fs::File,
+    append: bool,
+}
+
+impl FsHandle for DiskHandle {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut self.file, buf)
+    }
+
+    fn write_chunk(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.append {
+            io::Seek::seek(&mut self.file, io::SeekFrom::End(0))?;
+        }
+        io::Write::write(&mut self.file, data)
+    }
+
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        io::Seek::seek(&mut self.file, pos)
     }
 }
 
@@ -287,7 +418,7 @@ impl Node {
 /// long as the capability registry that holds it (one per run in crush-web).
 #[derive(Debug)]
 pub struct MemFs {
-    root: std::sync::Mutex<Node>,
+    root: std::sync::Arc<std::sync::Mutex<Node>>,
     /// Read each time a node changes (where `SystemTime::now()` was read).
     clock: Clock,
 }
@@ -328,7 +459,7 @@ impl MemFs {
     /// An empty tree whose modification times come from `clock` (#534).
     pub fn with_clock(clock: Clock) -> Self {
         Self {
-            root: std::sync::Mutex::new(Node::dir(clock)),
+            root: std::sync::Arc::new(std::sync::Mutex::new(Node::dir(clock))),
             clock,
         }
     }
@@ -419,12 +550,24 @@ impl FsBackend for MemFs {
         self.kind(path)?;
         Err(einval())
     }
-    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+    fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
         let names = names(path)?;
-        let bytes = self.with(|root, _| match lookup(root, &names)? {
-            Node::File { bytes, .. } => Ok(bytes.clone()),
+        let limit = crate::stdlib::MAX_STDLIB_ALLOC_BYTES;
+        self.with(|root, _| match lookup(root, &names)? {
+            Node::File { bytes, .. } => {
+                if bytes.len() > limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("file exceeds the {limit}-byte read limit"),
+                    ));
+                }
+                Ok(bytes.clone())
+            }
             Node::Dir { .. } => Err(eisdir()),
-        })?;
+        })
+    }
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        let bytes = self.read_bytes(path)?;
         String::from_utf8(bytes).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -654,6 +797,169 @@ impl FsBackend for MemFs {
                 Err(eisdir())
             }
         }
+    }
+
+    fn open_handle(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsHandle>> {
+        let names = names(path)?;
+        let initial_cursor = self.with(|root, now| match mode {
+            OpenMode::Read => match lookup(root, &names)? {
+                Node::File { .. } => Ok(0u64),
+                Node::Dir { .. } => Err(eisdir()),
+            },
+            OpenMode::Write => {
+                let Some((parent, name)) = parent_mut(root, &names)? else {
+                    return Err(eisdir());
+                };
+                let (children, modified) = dir_mut(parent)?;
+                match children.get_mut(name) {
+                    Some(Node::Dir { .. }) => return Err(eisdir()),
+                    Some(node) => *node = Node::file(Vec::new(), now),
+                    None => {
+                        children.insert(name.clone(), Node::file(Vec::new(), now));
+                    }
+                }
+                *modified = now();
+                Ok(0u64)
+            }
+            OpenMode::Append | OpenMode::ReadWrite => {
+                let Some((parent, name)) = parent_mut(root, &names)? else {
+                    return Err(eisdir());
+                };
+                let (children, modified) = dir_mut(parent)?;
+                let len = match children.get_mut(name) {
+                    Some(Node::Dir { .. }) => return Err(eisdir()),
+                    Some(Node::File { bytes, .. }) => bytes.len() as u64,
+                    None => {
+                        children.insert(name.clone(), Node::file(Vec::new(), now));
+                        *modified = now();
+                        0u64
+                    }
+                };
+                Ok(if mode == OpenMode::Append { len } else { 0 })
+            }
+        })?;
+        Ok(Box::new(MemHandle {
+            root: std::sync::Arc::clone(&self.root),
+            names,
+            mode,
+            cursor: initial_cursor,
+            clock: self.clock,
+        }))
+    }
+
+    fn set_permissions(&self, path: &Path, _mode: u32) -> io::Result<()> {
+        let names = names(path)?;
+        self.with(|root, _| {
+            let _ = lookup(root, &names)?;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fs.chmod: not supported on in-memory filesystem",
+            ))
+        })
+    }
+
+    fn symlink(&self, _target: &Path, _link: &Path) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "fs.symlink: symlinks are not supported on in-memory filesystem",
+        ))
+    }
+
+    fn create_new_empty(&self, path: &Path) -> io::Result<()> {
+        let names = names(path)?;
+        self.with(|root, now| match parent_mut(root, &names)? {
+            None => Err(eexist()),
+            Some((parent, name)) => {
+                let (children, modified) = dir_mut(parent)?;
+                if children.contains_key(name) {
+                    return Err(eexist());
+                }
+                children.insert(name.clone(), Node::file(Vec::new(), now));
+                *modified = now();
+                Ok(())
+            }
+        })
+    }
+}
+
+struct MemHandle {
+    root: std::sync::Arc<std::sync::Mutex<Node>>,
+    names: Vec<OsString>,
+    mode: OpenMode,
+    cursor: u64,
+    clock: Clock,
+}
+
+impl FsHandle for MemHandle {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if matches!(self.mode, OpenMode::Write | OpenMode::Append) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "handle is not opened for reading",
+            ));
+        }
+        let root = self.root.lock().unwrap_or_else(|e| e.into_inner());
+        let Node::File { bytes, .. } = lookup(&root, &self.names)? else {
+            return Err(eisdir());
+        };
+        let pos = (self.cursor as usize).min(bytes.len());
+        let avail = &bytes[pos..];
+        let n = avail.len().min(buf.len());
+        buf[..n].copy_from_slice(&avail[..n]);
+        self.cursor = (pos + n) as u64;
+        Ok(n)
+    }
+
+    fn write_chunk(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.mode == OpenMode::Read {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "handle is not opened for writing",
+            ));
+        }
+        let mut root = self.root.lock().unwrap_or_else(|e| e.into_inner());
+        let Node::File { bytes, modified } = lookup_mut(&mut root, &self.names)? else {
+            return Err(eisdir());
+        };
+        if self.mode == OpenMode::Append {
+            self.cursor = bytes.len() as u64;
+        }
+        let pos = self.cursor as usize;
+        let end = pos.saturating_add(data.len());
+        if end > crate::stdlib::MAX_STDLIB_ALLOC_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "in-memory file exceeds the {}-byte limit",
+                    crate::stdlib::MAX_STDLIB_ALLOC_BYTES
+                ),
+            ));
+        }
+        if end > bytes.len() {
+            bytes.resize(end, 0);
+        }
+        bytes[pos..end].copy_from_slice(data);
+        *modified = (self.clock)();
+        self.cursor = end as u64;
+        Ok(data.len())
+    }
+
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        let root = self.root.lock().unwrap_or_else(|e| e.into_inner());
+        let Node::File { bytes, .. } = lookup(&root, &self.names)? else {
+            return Err(eisdir());
+        };
+        let len = bytes.len() as i64;
+        let target = match pos {
+            io::SeekFrom::Start(n) => n as i64,
+            io::SeekFrom::Current(d) => (self.cursor as i64).saturating_add(d),
+            io::SeekFrom::End(d) => len.saturating_add(d),
+        };
+        if target < 0 {
+            return Err(einval());
+        }
+        self.cursor = target as u64;
+        Ok(self.cursor)
     }
 }
 

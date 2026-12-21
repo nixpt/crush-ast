@@ -763,63 +763,222 @@ impl PackageBuilder {
     }
 
     fn resolve_deps(&self) -> anyhow::Result<Vec<DepResolution>> {
-        let mut resolved = Vec::new();
-        let lock = crate::gitdep::read_lock(&self.root_dir)?;
-        let mut new_lock = Vec::new();
-        for dep in &self.manifest.dependencies {
-            let name = &dep.name;
-            dep.validate()?;
-            dep.require_source()?;
-            // Where the dependency came from, for error messages.
-            let (dep_path, origin) = if let Some(path) = &dep.path {
-                (self.root_dir.join(path), String::new())
-            } else if dep.git.is_some() {
-                let locked = lock.iter().find(|l| &l.name == name);
-                let (dir, entry) = crate::gitdep::resolve(dep, locked, self.offline)?;
-                let origin = format!(" (git dependency {} @ {})", entry.url, &entry.rev[..12]);
-                new_lock.push(entry);
-                (dir, origin)
-            } else {
-                continue;
-            };
+        enum DepSource {
+            Path(PathBuf),
+            Git {
+                url: String,
+                reference: String,
+                rev: String,
+            },
+        }
+        struct ResolvedOrigin {
+            source: DepSource,
+            requested_by: String,
+        }
 
-            let manifest_path = crate::manifest::manifest_path(&dep_path).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "dependency '{}': no capsule / crush.toml found at {}{origin}",
-                    name,
-                    dep_path.display()
-                )
-            })?;
+        struct ResolveCtx<'a> {
+            offline: bool,
+            quiet: bool,
+            lock: &'a [crate::gitdep::LockEntry],
+            active: Vec<String>,
+            seen: std::collections::HashMap<String, ResolvedOrigin>,
+            resolved: Vec<DepResolution>,
+            new_lock: Vec<crate::gitdep::LockEntry>,
+        }
 
-            let dep_manifest = Manifest::from_file(&manifest_path)?;
-            let dep_entry = dep_path.join(&dep_manifest.capsule.entry);
-            if !dep_entry.exists() {
-                anyhow::bail!(
-                    "dependency '{}': entry file `{}` (from its capsule.toml `entry`) not found at {}{origin}",
-                    name,
-                    dep_manifest.capsule.entry,
-                    dep_entry.display()
+        fn canonical_or_raw(p: &Path) -> PathBuf {
+            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+        }
+
+        fn visit_deps(
+            ctx: &mut ResolveCtx<'_>,
+            parent_name: &str,
+            parent_dir: &Path,
+            deps: &[crate::manifest::Dependency],
+        ) -> anyhow::Result<()> {
+            for dep in deps {
+                let name = &dep.name;
+                dep.validate()?;
+                dep.require_source()?;
+
+                // Cycle check before anything else so `a -> b -> a` is always
+                // reported cleanly (including cycles back to the root package).
+                if let Some(pos) = ctx.active.iter().position(|n| n == name) {
+                    let mut chain: Vec<&str> =
+                        ctx.active[pos..].iter().map(String::as_str).collect();
+                    chain.push(name.as_str());
+                    anyhow::bail!("dependency cycle detected: {}", chain.join(" -> "));
+                }
+
+                // If already resolved via another edge (diamond or duplicate),
+                // verify source/pin compatibility without re-traversing.
+                if let Some(existing) = ctx.seen.get(name) {
+                    match (&existing.source, &dep.path, &dep.git) {
+                        (DepSource::Path(prev_path), Some(rel), None) => {
+                            let next_path = canonical_or_raw(&parent_dir.join(rel));
+                            if &next_path != prev_path {
+                                anyhow::bail!(
+                                    "dependency '{name}' conflict: '{}' requires path {} \
+                                     but '{}' requires path {}",
+                                    existing.requested_by,
+                                    prev_path.display(),
+                                    parent_name,
+                                    next_path.display()
+                                );
+                            }
+                            continue;
+                        }
+                        (
+                            DepSource::Git {
+                                url: prev_url,
+                                reference: prev_ref,
+                                rev: prev_rev,
+                            },
+                            None,
+                            Some(next_url),
+                        ) => {
+                            let next_ref = crate::gitdep::ref_string(dep)?;
+                            if next_url != prev_url || &next_ref != prev_ref {
+                                anyhow::bail!(
+                                    "dependency '{name}' conflict: '{}' requires git {prev_url} ({prev_ref}, {}) \
+                                     but '{}' requires git {next_url} ({next_ref})",
+                                    existing.requested_by,
+                                    &prev_rev[..prev_rev.len().min(12)],
+                                    parent_name
+                                );
+                            }
+                            continue;
+                        }
+                        (DepSource::Path(prev_path), None, Some(next_url)) => {
+                            let next_ref = crate::gitdep::ref_string(dep)?;
+                            anyhow::bail!(
+                                "dependency '{name}' conflict: '{}' requires path {} \
+                                 but '{}' requires git {next_url} ({next_ref})",
+                                existing.requested_by,
+                                prev_path.display(),
+                                parent_name
+                            );
+                        }
+                        (
+                            DepSource::Git {
+                                url: prev_url,
+                                reference: prev_ref,
+                                rev: prev_rev,
+                            },
+                            Some(rel),
+                            None,
+                        ) => {
+                            let next_path = canonical_or_raw(&parent_dir.join(rel));
+                            anyhow::bail!(
+                                "dependency '{name}' conflict: '{}' requires git {prev_url} ({prev_ref}, {}) \
+                                 but '{}' requires path {}",
+                                existing.requested_by,
+                                &prev_rev[..prev_rev.len().min(12)],
+                                parent_name,
+                                next_path.display()
+                            );
+                        }
+                        _ => continue,
+                    }
+                }
+
+                // Resolve a newly seen dependency relative to `parent_dir`.
+                let (dep_path, origin, dep_source) = if let Some(path) = &dep.path {
+                    let joined = parent_dir.join(path);
+                    let canon = canonical_or_raw(&joined);
+                    (joined, String::new(), DepSource::Path(canon))
+                } else if dep.git.is_some() {
+                    let locked = ctx.lock.iter().find(|l| &l.name == name);
+                    let (dir, entry) = crate::gitdep::resolve(dep, locked, ctx.offline)?;
+                    let origin = format!(
+                        " (git dependency {} @ {})",
+                        entry.url,
+                        &entry.rev[..entry.rev.len().min(12)]
+                    );
+                    let dep_source = DepSource::Git {
+                        url: entry.url.clone(),
+                        reference: entry.reference.clone(),
+                        rev: entry.rev.clone(),
+                    };
+                    ctx.new_lock.push(entry);
+                    (dir, origin, dep_source)
+                } else {
+                    continue;
+                };
+
+                let manifest_path = crate::manifest::manifest_path(&dep_path).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "dependency '{}': no capsule / crush.toml found at {}{origin}",
+                        name,
+                        dep_path.display()
+                    )
+                })?;
+
+                let dep_manifest = Manifest::from_file(&manifest_path)?;
+                let dep_entry = dep_path.join(&dep_manifest.capsule.entry);
+                if !dep_entry.exists() {
+                    anyhow::bail!(
+                        "dependency '{}': entry file `{}` (from its capsule.toml `entry`) not found at {}{origin}",
+                        name,
+                        dep_manifest.capsule.entry,
+                        dep_entry.display()
+                    );
+                }
+
+                let source = std::fs::read_to_string(&dep_entry)?;
+                if !ctx.quiet {
+                    println!("  resolved dep {} -> {}", name, dep_entry.display());
+                }
+
+                ctx.seen.insert(
+                    name.clone(),
+                    ResolvedOrigin {
+                        source: dep_source,
+                        requested_by: parent_name.to_string(),
+                    },
                 );
-            }
+                ctx.resolved.push(DepResolution {
+                    name: name.clone(),
+                    root: dep_path.clone(),
+                    source_file: dep_entry,
+                    source,
+                    program: None,
+                });
 
-            let source = std::fs::read_to_string(&dep_entry)?;
-            if !self.quiet {
-                println!("  resolved dep {} -> {}", name, dep_entry.display());
+                if !dep_manifest.dependencies.is_empty() {
+                    ctx.active.push(name.clone());
+                    let res = visit_deps(ctx, name, &dep_path, &dep_manifest.dependencies);
+                    ctx.active.pop();
+                    res?;
+                }
             }
+            Ok(())
+        }
 
-            resolved.push(DepResolution {
-                name: name.clone(),
-                root: dep_path,
-                source_file: dep_entry,
-                source,
-                program: None,
-            });
+        let lock = crate::gitdep::read_lock(&self.root_dir)?;
+        let mut ctx = ResolveCtx {
+            offline: self.offline,
+            quiet: self.quiet,
+            lock: &lock,
+            active: vec![self.manifest.capsule.name.clone()],
+            seen: std::collections::HashMap::new(),
+            resolved: Vec::new(),
+            new_lock: Vec::new(),
+        };
+
+        visit_deps(
+            &mut ctx,
+            &self.manifest.capsule.name,
+            &self.root_dir,
+            &self.manifest.dependencies,
+        )?;
+
+        ctx.new_lock.sort_by(|a, b| a.name.cmp(&b.name));
+        // Record (or refresh, or drop) the pinned commits (direct and transitive).
+        if !ctx.new_lock.is_empty() || self.root_dir.join(crate::gitdep::LOCK_FILE).exists() {
+            crate::gitdep::write_lock(&self.root_dir, &ctx.new_lock)?;
         }
-        // Record (or refresh, or drop) the pinned commits.
-        if !new_lock.is_empty() || self.root_dir.join(crate::gitdep::LOCK_FILE).exists() {
-            crate::gitdep::write_lock(&self.root_dir, &new_lock)?;
-        }
-        Ok(resolved)
+        Ok(ctx.resolved)
     }
 
     fn collect_all_sources(&self) -> anyhow::Result<Vec<(PathBuf, String)>> {

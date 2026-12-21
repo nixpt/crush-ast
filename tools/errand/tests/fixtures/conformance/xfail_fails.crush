@@ -1,0 +1,6 @@
+// expect: wanted
+// xfail: known broken (fixture)
+fn main() {
+  let z = 0
+  print(1 / z)
+}

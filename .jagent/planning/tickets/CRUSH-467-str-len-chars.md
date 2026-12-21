@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-467 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | Done (PR #661 / #632) |
 | **Phase** | 0.12 (freeze prep) |
 | **Issue** | [#467](https://github.com/nixpt/crush-ast/issues/467) |
 | **Size** | M |

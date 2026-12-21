@@ -42,11 +42,17 @@ managed block below this content without clobbering it; see CONTRIBUTING.md.
 - Ticket IDs: get one with `cargo run -p xtask --bin ticket-id -- next` (it
   counts ticket files, branch names on origin and locally — every worktree —
   and PR titles). CI fails on a duplicate (`xtask/tests/ticket_ids.rs`).
-- `.dejavue/*` (and `CHANGELOG.md`) are appended to by almost every PR. The
-  `.dejavue` files are `merge=union` in `.gitattributes`, which **GitHub does
-  not apply**: a PR whose only overlap is there shows "conflicting" on GitHub
-  while a local merge is clean. Merge `origin/main` into the branch locally and
-  push.
+- `.dejavue/timeline.jsonl` is **not tracked** (CRUSH-431): `dejavue` appends to it on
+  every event, and two PRs appending at the same offset conflict on GitHub, which does
+  **not** apply `merge=union`. It stays on your disk (gitignored); durable decisions go
+  in `.dejavue/decisions.md`. `CHANGELOG.md` and the remaining `.dejavue` logs are still
+  `merge=union`: a PR whose only overlap is there can show "conflicting" on GitHub while
+  a local merge is clean. Merge `origin/main` into the branch locally and push.
+  After pulling CRUSH-431, git deletes your local timeline (it was tracked); restore it:
+  `git show f5ab5ebb:.dejavue/timeline.jsonl > .dejavue/timeline.jsonl` (any commit before
+  the CRUSH-431 merge works). If the pull refuses over local timeline changes, copy the
+  file aside, `git checkout -- .dejavue/timeline.jsonl`, pull, then restore the copy
+  (append it to the `git show` output if you want both).
 - Live-verify before calling something done: compile it, run it against real
   input, check the actual output. Tests passing and CI green are both
   necessary, neither is sufficient — this repo's own history (a trailing-
@@ -72,14 +78,15 @@ cargo run --bin crush-run -- run my-program.crush
 runs every `--workspace` step with `--exclude crush-gui` and has a separate
 `Test (gui)` job.
 
-Releases are manual: dispatch `release.yml`. It bumps the workspace version
-from conventional-commit prefixes since the last tag (`feat:` → minor, else
-patch; a breaking change on 0.x bumps **minor** — 1.0.0 needs the `allow_major`
-input), tags `vX.Y.Z`, creates that tag's GitHub **pre-release** and dispatches
-`artifacts.yml` (Linux binaries + crush-web pkg + `SHA256SUMS`). Then dispatch
-`publish.yml` with the tag to publish to crates.io (Trusted Publishing; a crate
-never published before needs a manual first `cargo publish`). Never hand-edit
-the version in `Cargo.toml`.
+Releases: the version is bumped at merge time by the maintainers' merge
+tooling, not by CI. Every merged PR is a patch bump (+0.0.1) with a tag
+`vX.Y.Z` and a CHANGELOG entry; a release is a merge cut as a minor (or major)
+bump, tagged `vX.Y.0`. Only a `vX.Y.0` tag builds the release artifacts
+(`artifacts.yml`: Linux binaries + crush-web pkg + `SHA256SUMS`) and publishes
+to crates.io (`publish.yml`, Trusted Publishing; a crate never published before
+needs a manual first `cargo publish`); patch tags build and publish nothing.
+Both workflows keep `workflow_dispatch` for a re-run. Never hand-edit the
+version in `Cargo.toml`.
 
 ## Architecture map
 

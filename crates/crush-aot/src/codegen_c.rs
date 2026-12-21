@@ -43,7 +43,7 @@ pub fn gen_c_source(program: &casm::Program) -> Result<String, crate::Unsupporte
             if let Some(fields) = casm::sealed_fields(module, &k.name) {
                 let list: Vec<String> = fields
                     .iter()
-                    .map(|f| format!("\"{}\"", f.escape_default()))
+                    .map(|f| format!("\"{}\"", c_str_escape(f)))
                     .collect();
                 out.push_str(&format!(
                     "static const char* const _cosm_sealed_{i}[] = {{{}NULL}};\n",
@@ -70,6 +70,43 @@ pub fn gen_c_source(program: &casm::Program) -> Result<String, crate::Unsupporte
 }
 
 // ── Header ──────────────────────────────────────────────────────────────────
+
+/// Escape an arbitrary string so it is safe to embed between the quotes of a
+/// generated **C** string literal (CRUSH-561).
+///
+/// Field names (map-literal keys) and string constants are arbitrary source
+/// strings; a raw `"`, `\`, or newline would break out of the literal and
+/// inject code into the AOT-compiled binary. The C backend previously used
+/// Rust's `str::escape_default`, which keeps `"`/`\` safe but renders any
+/// non-ASCII byte as `\u{..}` — **not valid C** (C has `\uXXXX`/`\UXXXXXXXX`
+/// with no braces), so a non-ASCII field name produced source that would not
+/// compile. This escapes `"`, `\` and the common control chars by name, escapes
+/// `?` as `\?` (the C backend compiles with `-std=c99`, which leaves trigraphs
+/// on: an un-escaped `??/` is the trigraph for `\` and would re-open the escape
+/// machinery — e.g. a key `??/"` becomes `\"` after preprocessing and closes
+/// the literal early, CRUSH-561), passes the remaining printable ASCII
+/// (0x20..=0x7e) through unchanged, and renders every other byte — control
+/// characters and the UTF-8 bytes of non-ASCII characters alike — as a 3-digit
+/// octal escape (`\NNN`, which C reads as at most 3 octal digits, so it can't
+/// swallow a following digit). The octal form reproduces the exact byte
+/// sequence the interpreter holds without depending on the C compiler's source
+/// or execution character set.
+fn c_str_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'?' => out.push_str("\\?"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out
+}
 
 fn emit_c_header(out: &mut String) {
     out.push_str(
@@ -130,11 +167,13 @@ static inline Value mk_object(int idx)  { return (Value){TAG_OBJECT, .obj_idx=id
 #define ARRAY_POOL_MAX (1 << 20)
 
 typedef struct {
-    Value* data;
-    int    len;
-    int    cap;
-    bool   alive;   // allocated and not yet collected
-    bool   mark;    // reached during the current collection
+    Value*   data;
+    int64_t* idata;
+    int      len;
+    int      cap;
+    bool     is_int;  // true while every element is TAG_INT (stored unboxed in idata)
+    bool     alive;   // allocated and not yet collected
+    bool     mark;    // reached during the current collection
 } CrushArray;
 
 static CrushArray _arrays[ARRAY_POOL_MAX];
@@ -154,14 +193,50 @@ static inline int _alloc_array(void) {
         if (_array_count >= ARRAY_POOL_MAX) _crush_arith_error("array pool exhausted");
         idx = _array_count++;
     }
-    _arrays[idx].len = 0;
-    _arrays[idx].alive = true;
+    CrushArray* a = &_arrays[idx];
+    if (!a->is_int && a->data != NULL) {
+        free(a->data);
+        a->data = NULL;
+        a->cap = 0;
+    }
+    a->len = 0;
+    a->is_int = true;
+    a->alive = true;
     _gc_allocated += sizeof(CrushArray);
     return idx;
 }
 
-// Make room for `n` elements.
+// Promote an unboxed int64_t array to boxed Value storage.
+static void _array_box(CrushArray* a) {
+    if (!a->is_int) return;
+    if (a->cap > 0) {
+        Value* data = (Value*)malloc((size_t)a->cap * sizeof(Value));
+        if (!data) _crush_arith_error("out of memory");
+        for (int i = 0; i < a->len; i++) data[i] = mk_int(a->idata[i]);
+        free(a->idata);
+        a->idata = NULL;
+        a->data = data;
+        _gc_allocated += (size_t)a->cap * sizeof(Value);
+    }
+    a->is_int = false;
+}
+
+// Make room for `n` unboxed int64_t elements.
+static void _array_reserve_int(CrushArray* a, int64_t n) {
+    if (n <= a->cap) return;
+    if (n > INT32_MAX / 2) _crush_arith_error("array too large");
+    int cap = a->cap ? a->cap : 8;
+    while (cap < n) cap *= 2;
+    int64_t* idata = (int64_t*)realloc(a->idata, (size_t)cap * sizeof(int64_t));
+    if (!idata) _crush_arith_error("out of memory");
+    _gc_allocated += (size_t)(cap - a->cap) * sizeof(int64_t);
+    a->idata = idata;
+    a->cap = cap;
+}
+
+// Make room for `n` boxed Value elements (promotes from int64_t if needed).
 static void _array_reserve(CrushArray* a, int64_t n) {
+    if (a->is_int) _array_box(a);
     if (n <= a->cap) return;
     if (n > INT32_MAX / 2) _crush_arith_error("array too large");
     int cap = a->cap ? a->cap : 8;
@@ -173,9 +248,33 @@ static void _array_reserve(CrushArray* a, int64_t n) {
     a->cap = cap;
 }
 
+static inline Value _array_get(const CrushArray* a, int idx) {
+    return a->is_int ? mk_int(a->idata[idx]) : a->data[idx];
+}
+
+static inline void _array_set(CrushArray* a, int idx, Value v) {
+    if (a->is_int) {
+        if (v.tag == TAG_INT) { a->idata[idx] = v.i; return; }
+        _array_box(a);
+    }
+    a->data[idx] = v;
+}
+
 static inline void _array_push(CrushArray* a, Value v) {
+    if (a->is_int) {
+        if (v.tag == TAG_INT) {
+            _array_reserve_int(a, (int64_t)a->len + 1);
+            a->idata[a->len++] = v.i;
+            return;
+        }
+        _array_box(a);
+    }
     _array_reserve(a, (int64_t)a->len + 1);
     a->data[a->len++] = v;
+}
+
+static inline Value _array_pop(CrushArray* a) {
+    return a->is_int ? mk_int(a->idata[--a->len]) : a->data[--a->len];
 }
 
 static inline int _wrap_index(int idx, int len) {
@@ -271,16 +370,16 @@ static Value _obj_index(Value o, Value k) {
     _crush_arith_error("key not found in map");
     return mk_null();
 }
+static char* _str_new(size_t len);
 static void _obj_index_set(Value o, Value k, Value v) {
     if (k.tag != TAG_STRING) _crush_arith_error("type error: map keys must be strings");
     CrushObject* obj = &_objects[o.obj_idx];
     for (int i = 0; i < obj->field_count; i++)
         if (strcmp(obj->fields[i].key, k.s) == 0) { obj->fields[i].val = v; return; }
-    /* a runtime key string may live in the resettable string arena: keep a copy */
-    size_t n = strlen(k.s) + 1;
-    char* key = (char*)malloc(n);   /* ISO C has no strdup */
-    if (!key) _crush_arith_error("out of memory");
-    memcpy(key, k.s, n);
+    /* keep a GC-managed copy so swept objects never leak map keys */
+    size_t len = strlen(k.s);
+    char* key = _str_new(len);
+    memcpy(key, k.s, len);
     _obj_set(obj, key, v);
 }
 
@@ -558,12 +657,17 @@ static void _gc_collect(void) {
             CrushArray* a = &_arrays[v.array_idx];
             if (a->mark) continue;
             a->mark = true;
-            for (int i = 0; i < a->len; i++) _gc_push(a->data[i]);
+            if (!a->is_int) {
+                for (int i = 0; i < a->len; i++) _gc_push(a->data[i]);
+            }
         } else if (v.tag == TAG_OBJECT && v.obj_idx >= 0 && v.obj_idx < _object_count) {
             CrushObject* o = &_objects[v.obj_idx];
             if (o->mark) continue;
             o->mark = true;
-            for (int i = 0; i < o->field_count; i++) _gc_push(o->fields[i].val);
+            for (int i = 0; i < o->field_count; i++) {
+                _gc_mark_string(o->fields[i].key);
+                _gc_push(o->fields[i].val);
+            }
         }
     }
 
@@ -575,6 +679,7 @@ static void _gc_collect(void) {
     _str_block_count = kept;
 
     _array_free = (int*)realloc(_array_free, (_array_count ? _array_count : 1) * sizeof(int));
+    if (!_array_free) { fprintf(stderr, "crush(aotc): out of memory\n"); exit(1); }
     _array_free_count = 0;
     for (int i = 0; i < _array_count; i++) {
         CrushArray* a = &_arrays[i];
@@ -582,16 +687,21 @@ static void _gc_collect(void) {
             a->alive = false;
             a->len = 0;
             // Keep small buffers for reuse; give big ones back.
-            if (a->cap > 64) { free(a->data); a->data = NULL; a->cap = 0; }
+            if (a->cap > 64) {
+                if (a->is_int) { free(a->idata); a->idata = NULL; }
+                else { free(a->data); a->data = NULL; }
+                a->cap = 0;
+            }
         }
-        if (a->alive) live += sizeof(CrushArray) + (size_t)a->cap * sizeof(Value);
+        if (a->alive) live += sizeof(CrushArray) + (size_t)a->cap * (a->is_int ? sizeof(int64_t) : sizeof(Value));
         else _array_free[_array_free_count++] = i;
     }
     _object_free = (int*)realloc(_object_free, (_object_count ? _object_count : 1) * sizeof(int));
+    if (!_object_free) { fprintf(stderr, "crush(aotc): out of memory\n"); exit(1); }
     _object_free_count = 0;
     for (int i = 0; i < _object_count; i++) {
         CrushObject* o = &_objects[i];
-        if (o->alive && !o->mark) o->alive = false;
+        if (o->alive && !o->mark) { o->alive = false; o->field_count = 0; }
         if (o->alive) live += sizeof(CrushObject);
         else _object_free[_object_free_count++] = i;
     }
@@ -601,7 +711,7 @@ static void _gc_collect(void) {
 }
 
 static inline void _gc_safepoint(void) {
-    if (_gc_stress || _gc_allocated >= _gc_threshold) _gc_collect();
+    if (__builtin_expect(_gc_stress || _gc_allocated >= _gc_threshold, 0)) _gc_collect();
 }
 
 static inline void  _push(Value v) { if (_sp == _stack_cap) _stack_grow(); _stack[_sp++] = v; }
@@ -739,7 +849,7 @@ static void _tb_value(_TextBuf* t, Value v, int depth) {
         _tb_put(t, "[");
         for (int i = 0; i < a->len; i++) {
             if (i) _tb_put(t, ", ");
-            _tb_value(t, a->data[i], depth + 1);
+            _tb_value(t, _array_get(a, i), depth + 1);
         }
         _tb_put(t, "]");
     } else if (v.tag == TAG_OBJECT && v.obj_idx >= 0 && v.obj_idx < _object_count) {
@@ -772,6 +882,65 @@ static const char* _composite_text(Value v) {
 static inline void _crush_arith_error(const char *msg) {
     fprintf(stderr, "crush(aotc): %s\n", msg);
     exit(1);
+}
+
+/* CRUSH-zorro-26: the type name the VM's errors use (Value::type_name). */
+static inline const char* _value_type_name(Value v) {
+    switch (v.tag) {
+        case TAG_NULL: return "null";
+        case TAG_BOOL: return "bool";
+        case TAG_INT: return "int";
+        case TAG_FLOAT: return "float";
+        case TAG_STRING: return "str";
+        case TAG_ARRAY: return "array";
+        case TAG_OBJECT: return "map";
+        default: return "value";
+    }
+}
+
+static inline void _crush_type_error(const char *what, Value got) {
+    fprintf(stderr, "crush(aotc): type error: expected %s, got %s\n", what, _value_type_name(got));
+    exit(1);
+}
+
+/* CRUSH-zorro-26: the VM's array-index contract, loud (need_array_index +
+   wrap_index mirrored from scheduler.rs): an Int is required, the valid
+   range is -len..len (negatives wrap), anything else is the VM's bounds
+   error. Never a silent null where the VM errors. */
+static inline int _arr_index(Value idx, int64_t len) {
+    if (idx.tag != TAG_INT) {
+        fprintf(stderr, "crush(aotc): array index must be int, got %s\n", _value_type_name(idx));
+        exit(1);
+    }
+    int64_t i = idx.i;
+    int64_t wrapped = (i < 0) ? len + i : i;
+    if (wrapped < 0 || wrapped >= len) {
+        fprintf(stderr, "crush(aotc): array index out of range: %lld (len %lld)\n", (long long)i, (long long)len);
+        exit(1);
+    }
+    return (int)wrapped;
+}
+
+static inline int _str_char_count(const char* s) {
+    int count = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if ((*p & 0xC0) != 0x80) count++;
+    return count;
+}
+
+/* Index into a UTF-8 string by character, no wrapping (the caller went
+   through _arr_index, so idx is already in range). */
+static inline Value _str_char_at_index(const char* s, int idx) {
+    const unsigned char* p = (const unsigned char*)s;
+    int64_t n = -1;
+    for (; *p; p++) {
+        if ((*p & 0xC0) != 0x80 && ++n == idx) break;
+    }
+    size_t w = 1;
+    while (p[w] && (p[w] & 0xC0) == 0x80) w++;
+    char* out = _str_new(w);
+    memcpy(out, p, w);
+    return mk_string(out);
 }
 
 static const char* _conv_chr(int64_t codepoint) {
@@ -835,11 +1004,18 @@ static Value _add(Value a, Value b) {
         int id = _alloc_array();
         CrushArray* la = &_arrays[a.array_idx];
         CrushArray* ra = &_arrays[b.array_idx];
-        _array_reserve(&_arrays[id], (int64_t)la->len + ra->len);
-        // An empty array may have no data block; memcpy with NULL is undefined even for 0 bytes.
-        if (la->len > 0) memcpy(_arrays[id].data, la->data, sizeof(Value) * (size_t)la->len);
-        if (ra->len > 0) memcpy(_arrays[id].data + la->len, ra->data, sizeof(Value) * (size_t)ra->len);
-        _arrays[id].len = la->len + ra->len;
+        int64_t total = (int64_t)la->len + ra->len;
+        if (la->is_int && ra->is_int) {
+            _array_reserve_int(&_arrays[id], total);
+            if (la->len > 0) memcpy(_arrays[id].idata, la->idata, sizeof(int64_t) * (size_t)la->len);
+            if (ra->len > 0) memcpy(_arrays[id].idata + la->len, ra->idata, sizeof(int64_t) * (size_t)ra->len);
+            _arrays[id].len = la->len + ra->len;
+        } else {
+            _array_reserve(&_arrays[id], total);
+            for (int i = 0; i < la->len; i++) _arrays[id].data[i] = _array_get(la, i);
+            for (int i = 0; i < ra->len; i++) _arrays[id].data[la->len + i] = _array_get(ra, i);
+            _arrays[id].len = la->len + ra->len;
+        }
         return mk_array(id);
     }
     if (!_is_num(a) || !_is_num(b)) _crush_arith_error("type error: + on non-numeric operands");
@@ -990,7 +1166,7 @@ static Value _seq_slice(Value t, Value a, Value b, Value st) {
     if (t.tag == TAG_ARRAY) {
         int idx = _alloc_array(); CrushArray* src = &_arrays[t.array_idx];
         for (int64_t i = s; (step > 0 && i < e) || (step < 0 && i > e); i += step) {
-            CrushArray* dst = &_arrays[idx]; _array_reserve(dst, dst->len + 1); dst->data[dst->len++] = src->data[i];
+            _array_push(&_arrays[idx], _array_get(src, (int)i));
         }
         return mk_array(idx);
     }
@@ -1105,7 +1281,7 @@ static void _py_repr_tb(_TextBuf* t, Value v) {
             _tb_put(t, "[");
             if (v.array_idx >= 0 && v.array_idx < _array_count) {
                 CrushArray* a = &_arrays[v.array_idx];
-                for (int i = 0; i < a->len; i++) { if (i) _tb_put(t, ", "); _py_repr_tb(t, a->data[i]); }
+                for (int i = 0; i < a->len; i++) { if (i) _tb_put(t, ", "); _py_repr_tb(t, _array_get(a, i)); }
             }
             _tb_put(t, "]");
             return;
@@ -1213,8 +1389,13 @@ static bool _value_eq(Value a, Value b) {
         CrushArray* aa = &_arrays[a.array_idx];
         CrushArray* ba = &_arrays[b.array_idx];
         if (aa->len != ba->len) return false;
+        if (aa->is_int && ba->is_int) {
+            for (int i = 0; i < aa->len; i++)
+                if (aa->idata[i] != ba->idata[i]) return false;
+            return true;
+        }
         for (int i = 0; i < aa->len; i++)
-            if (!_value_eq(aa->data[i], ba->data[i])) return false;
+            if (!_value_eq(_array_get(aa, i), _array_get(ba, i))) return false;
         return true;
     }
     if (a.tag == TAG_OBJECT && b.tag == TAG_OBJECT) {
@@ -1229,6 +1410,14 @@ static bool _value_eq(Value a, Value b) {
         return true;
     }
     return false;
+}
+
+static int64_t _utf8_char_len(const char* s) {
+    int64_t n = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if ((*p & 0xC0) != 0x80) n++;
+    }
+    return n;
 }
 
 static Value _cmp(Value a, Value b, int op) {
@@ -1334,30 +1523,42 @@ fn emit_c_function(
         }
     }
 
-    out.push_str("    int _pc = 0;\n");
-    out.push_str("    while (1) {\n");
-    out.push_str("        _gc_safepoint();\n");
-    out.push_str("        switch (_pc) {\n");
+    // Pre-scan jump targets so we emit direct C labels `_L<i>:` only where
+    // jumped to, allowing straight-line basic blocks without a per-instruction
+    // `while (1) { switch (_pc) { ... } }` dispatch loop.
+    let mut jump_targets = std::collections::BTreeSet::new();
+    for instr in &func.body {
+        if matches!(instr.op.as_str(), "jmp" | "jmp_if" | "jmp_if_not")
+            && let Some(target) = instr.args["target"].as_u64()
+        {
+            jump_targets.insert((target as usize).min(n));
+        }
+    }
+
+    out.push_str("    _gc_safepoint();\n");
 
     for (i, instr) in func.body.iter().enumerate() {
-        out.push_str(&format!("            case {i}: {{\n"));
+        if jump_targets.contains(&i) {
+            out.push_str(&format!("    _L{i}:;\n"));
+        }
         if let Some((kind, idx)) = sealed_new_obj(program, instr) {
             // COSM K1.4: a struct literal of a sealed Kind — the object
             // remembers the Kind's fields and refuses any other (as the VMs do).
-            let next_pc = (i + 1).min(n);
             out.push_str(&format!(
-                "                {{ int __oi = _alloc_object(); if (__oi >= 0) {{ _objects[__oi].sealed_kind = \"{}\"; _objects[__oi].sealed_fields = _cosm_sealed_{idx}; }} _push(__oi >= 0 ? mk_object(__oi) : mk_null()); }} _pc={next_pc}; break;\n",
-                kind.escape_default()
+                "    {{ int __oi = _alloc_object(); if (__oi >= 0) {{ _objects[__oi].sealed_kind = \"{}\"; _objects[__oi].sealed_fields = _cosm_sealed_{idx}; }} _push(__oi >= 0 ? mk_object(__oi) : mk_null()); _gc_safepoint(); }}\n",
+                c_str_escape(kind)
             ));
         } else if let Some(op) = emit_c_instr(out, instr, i, n, &local_index, to_check[i]) {
             unsupported.push(format!("{op} (fn {name}, instruction {i})"));
+        } else if matches!(instr.op.as_str(), "new_array" | "new_obj" | "make_range") {
+            out.push_str("    _gc_safepoint();\n");
         }
-        out.push_str("            }\n");
     }
 
-    out.push_str("            default: _lsp = __lb; return mk_null();\n");
-    out.push_str("        }\n");
-    out.push_str("    }\n");
+    if jump_targets.contains(&n) {
+        out.push_str(&format!("    _L{n}:;\n"));
+    }
+    out.push_str("    _lsp = __lb; return mk_null();\n");
     out.push_str("}\n\n");
 }
 
@@ -1735,56 +1936,43 @@ fn emit_c_instr(
 ) -> Option<String> {
     let mut unsupported = None;
     let args = &instr.args;
-    let next = this_pc + 1;
-    let next_pc = if next < total_instrs {
-        next
-    } else {
-        total_instrs
-    };
 
     match instr.op.as_str() {
         // ── Push ──
         "push_int" => {
             let v = args["value"].as_i64().unwrap_or(0);
-            out.push_str(&format!(
-                "                _push(mk_int({v}LL)); _pc={next_pc}; break;\n"
-            ));
+            out.push_str(&format!("                _push(mk_int({v}LL));\n"));
         }
         "push_float" => {
             let v = args["value"].as_f64().unwrap_or(0.0);
             out.push_str(&format!(
-                "                _push(mk_float({})); _pc={next_pc}; break;\n",
+                "                _push(mk_float({}));\n",
                 c_double_literal(v)
             ));
         }
         "push_bool" => {
             let v = args["value"].as_bool().unwrap_or(false);
-            out.push_str(&format!(
-                "                _push(mk_bool({v})); _pc={next_pc}; break;\n"
-            ));
+            out.push_str(&format!("                _push(mk_bool({v}));\n"));
         }
         "push_null" => {
-            out.push_str(&format!(
-                "                _push(mk_null()); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_null());\n");
         }
         "push_str" => {
-            let s = args["value"].as_str().unwrap_or("");
-            let escaped = s.escape_default().to_string();
+            let escaped = c_str_escape(args["value"].as_str().unwrap_or(""));
             out.push_str(&format!(
-                "                _push(mk_string(\"{escaped}\")); _pc={next_pc}; break;\n"
+                "                _push(mk_string(\"{escaped}\"));\n"
             ));
         }
 
         // ── Stack ops ──
         "pop" => {
-            out.push_str(&format!("                _pop(); _pc={next_pc}; break;\n"));
+            out.push_str("                _pop();\n");
         }
         "dup" => {
-            out.push_str(&format!("                _dup(); _pc={next_pc}; break;\n"));
+            out.push_str("                _dup();\n");
         }
         "swap" => {
-            out.push_str(&format!("                _swap(); _pc={next_pc}; break;\n"));
+            out.push_str("                _swap();\n");
         }
 
         // ── Locals ──
@@ -1792,20 +1980,18 @@ fn emit_c_instr(
             let name = args["name"].as_str().unwrap_or("");
             if let Some(meta) = locals.get(name) {
                 match meta.ty {
-                    LocalType::F64 => out.push_str(&format!("                _push(mk_float({})); _pc={next_pc}; break;\n", meta.c_name)),
-                    LocalType::I64 => out.push_str(&format!("                _push(mk_int({})); _pc={next_pc}; break;\n", meta.c_name)),
+                    LocalType::F64 => out.push_str(&format!("                _push(mk_float({}));\n", meta.c_name)),
+                    LocalType::I64 => out.push_str(&format!("                _push(mk_int({}));\n", meta.c_name)),
                     // CRUSH-zorro-54: fail on a local not stored to yet.
                     LocalType::Value if check_load => out.push_str(&format!(
-                        "                {{ Value _v = {}; if (_v.tag == TAG_UNSET) _uninit_load(\"{}\"); _push(_v); }} _pc={next_pc}; break;\n",
+                        "                {{ Value _v = {}; if (_v.tag == TAG_UNSET) _uninit_load(\"{}\"); _push(_v); }}\n",
                         meta.c_name,
                         c_message(name)
                     )),
-                    LocalType::Value => out.push_str(&format!("                _push({}); _pc={next_pc}; break;\n", meta.c_name)),
+                    LocalType::Value => out.push_str(&format!("                _push({});\n", meta.c_name)),
                 }
             } else {
-                out.push_str(&format!(
-                    "                _push(mk_null()); _pc={next_pc}; break;\n"
-                ));
+                out.push_str("                _push(mk_null());\n");
             }
         }
         "store" => {
@@ -1813,207 +1999,216 @@ fn emit_c_instr(
             if let Some(meta) = locals.get(name) {
                 match meta.ty {
                     LocalType::F64 => out.push_str(&format!(
-                        "                {} = _to_float(_pop()); _pc={next_pc}; break;\n",
+                        "                {} = _to_float(_pop());\n",
                         meta.c_name
                     )),
                     LocalType::I64 => out.push_str(&format!(
-                        "                {} = _to_int(_pop()); _pc={next_pc}; break;\n",
+                        "                {} = _to_int(_pop());\n",
                         meta.c_name
                     )),
                     LocalType::Value => {
-                        out.push_str(&format!(
-                            "                {} = _pop(); _pc={next_pc}; break;\n",
-                            meta.c_name
-                        ));
+                        out.push_str(&format!("                {} = _pop();\n", meta.c_name));
                     }
                 }
             } else {
-                out.push_str(&format!("                _pop(); _pc={next_pc}; break;\n"));
+                out.push_str("                _pop();\n");
             }
         }
 
         // ── Arithmetic ──
         "add" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_add(_a,_b)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_add(_a,_b)); }\n",
+            );
         }
         "sub" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_sub(_a,_b)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_sub(_a,_b)); }\n",
+            );
         }
         "mul" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_mul(_a,_b)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_mul(_a,_b)); }\n",
+            );
         }
         "div" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_div(_a,_b)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_div(_a,_b)); }\n",
+            );
         }
         "mod" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_mod(_a,_b)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_mod(_a,_b)); }\n",
+            );
         }
         "neg" => {
-            out.push_str(&format!(
-                "                {{ Value _v = _pop(); _push(_neg(_v)); }} _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                { Value _v = _pop(); _push(_neg(_v)); }\n");
         }
         "vec_add" => {
-            out.push_str(&format!(
+            out.push_str(
                 r#"
-                {{
+                {
                     Value r = _pop();
                     Value l = _pop();
-                    if (l.tag == TAG_ARRAY && r.tag == TAG_ARRAY) {{
+                    if (l.tag == TAG_ARRAY && r.tag == TAG_ARRAY) {
                         int arr_id = _alloc_array();
-                        if (arr_id >= 0) {{
+                        if (arr_id >= 0) {
                             CrushArray* la = &_arrays[l.array_idx];
                             CrushArray* ra = &_arrays[r.array_idx];
                             int len = la->len < ra->len ? la->len : ra->len;
                             _array_reserve(&_arrays[arr_id], len);
                             _arrays[arr_id].len = len;
                             _Pragma("GCC ivdep")
-                            for (int i=0; i<len; i++) {{
-                                double vf = _to_float(la->data[i]);
-                                double vb = _to_float(ra->data[i]);
+                            for (int i=0; i<len; i++) {
+                                double vf = _to_float(_array_get(la, i));
+                                double vb = _to_float(_array_get(ra, i));
                                 _arrays[arr_id].data[i] = mk_float(vf + vb);
-                            }}
+                            }
                             _push(mk_array(arr_id));
-                        }} else {{
+                        } else {
                             _push(mk_null());
-                        }}
-                    }} else {{
+                        }
+                    } else {
                         _push(mk_null());
-                    }}
-                    _pc={next_pc}; break;
-                }}
-"#
-            ));
+                    }
+                   
+                }
+"#,
+            );
         }
         "vec_dot" => {
-            out.push_str(&format!(
+            out.push_str(
                 r#"
-                {{
+                {
                     Value r = _pop();
                     Value l = _pop();
-                    if (l.tag == TAG_ARRAY && r.tag == TAG_ARRAY) {{
+                    if (l.tag == TAG_ARRAY && r.tag == TAG_ARRAY) {
                         CrushArray* la = &_arrays[l.array_idx];
                         CrushArray* ra = &_arrays[r.array_idx];
                         int len = la->len < ra->len ? la->len : ra->len;
                         double sum = 0.0;
                         _Pragma("GCC ivdep")
-                        for (int i=0; i<len; i++) {{
-                            double vf = _to_float(la->data[i]);
-                            double vb = _to_float(ra->data[i]);
+                        for (int i=0; i<len; i++) {
+                            double vf = _to_float(_array_get(la, i));
+                            double vb = _to_float(_array_get(ra, i));
                             sum += vf * vb;
-                        }}
+                        }
                         _push(mk_float(sum));
-                    }} else {{
+                    } else {
                         _push(mk_null());
-                    }}
-                    _pc={next_pc}; break;
-                }}
-"#
-            ));
+                    }
+                   
+                }
+"#,
+            );
         }
         "mat_mul" => {
-            out.push_str(&format!(r#"
-                {{
+            out.push_str(r#"
+                {
                     Value r = _pop();
                     Value l = _pop();
-                    if (l.tag == TAG_ARRAY && r.tag == TAG_ARRAY) {{
+                    if (l.tag == TAG_ARRAY && r.tag == TAG_ARRAY) {
                         CrushArray* la = &_arrays[l.array_idx];
                         CrushArray* ra = &_arrays[r.array_idx];
-                        if (la->len == 0 || ra->len == 0) {{
+                        if (la->len == 0 || ra->len == 0) {
                             int arr_id = _alloc_array();
                             _push(arr_id >= 0 ? mk_array(arr_id) : mk_null());
-                        }} else {{
+                        } else {
                             // Every row of l must be an array of cols_a values, r must have
                             // cols_a rows of cols_b values. Array data is sized to its length,
                             // so a ragged or mismatched input would read past the block.
                             int rows_a = la->len;
-                            int cols_a = la->data[0].tag == TAG_ARRAY ? _arrays[la->data[0].array_idx].len : -1;
-                            int cols_b = ra->data[0].tag == TAG_ARRAY ? _arrays[ra->data[0].array_idx].len : -1;
+                            Value la0 = _array_get(la, 0);
+                            Value ra0 = _array_get(ra, 0);
+                            int cols_a = la0.tag == TAG_ARRAY ? _arrays[la0.array_idx].len : -1;
+                            int cols_b = ra0.tag == TAG_ARRAY ? _arrays[ra0.array_idx].len : -1;
                             if (cols_a < 0 || cols_b < 0 || ra->len != cols_a) _crush_arith_error("mat_mul: shape mismatch");
-                            for (int i=0; i<rows_a; i++) {{
-                                if (la->data[i].tag != TAG_ARRAY || _arrays[la->data[i].array_idx].len != cols_a) _crush_arith_error("mat_mul: shape mismatch");
-                            }}
-                            for (int k=0; k<cols_a; k++) {{
-                                if (ra->data[k].tag != TAG_ARRAY || _arrays[ra->data[k].array_idx].len != cols_b) _crush_arith_error("mat_mul: shape mismatch");
-                            }}
+                            for (int i=0; i<rows_a; i++) {
+                                Value lai = _array_get(la, i);
+                                if (lai.tag != TAG_ARRAY || _arrays[lai.array_idx].len != cols_a) _crush_arith_error("mat_mul: shape mismatch");
+                            }
+                            for (int k=0; k<cols_a; k++) {
+                                Value rak = _array_get(ra, k);
+                                if (rak.tag != TAG_ARRAY || _arrays[rak.array_idx].len != cols_b) _crush_arith_error("mat_mul: shape mismatch");
+                            }
 
                             int out_id = _alloc_array();
-                            if (out_id >= 0) {{
+                            if (out_id >= 0) {
                                 _array_reserve(&_arrays[out_id], rows_a);
                                 _arrays[out_id].len = rows_a;
-                                for (int i=0; i<rows_a; i++) {{
+                                for (int i=0; i<rows_a; i++) {
                                     int row_id = _alloc_array();
-                                    if (row_id >= 0) {{
+                                    if (row_id >= 0) {
                                         _array_reserve(&_arrays[row_id], cols_b);
                                         _arrays[row_id].len = cols_b;
-                                        for (int j=0; j<cols_b; j++) {{
+                                        for (int j=0; j<cols_b; j++) {
                                             double sum = 0.0;
                                             _Pragma("GCC ivdep")
-                                            for (int k=0; k<cols_a; k++) {{
+                                            for (int k=0; k<cols_a; k++) {
                                                 double va = 0.0;
-                                                if (la->data[i].tag == TAG_ARRAY) {{
-                                                    va = _to_float(_arrays[la->data[i].array_idx].data[k]);
-                                                }}
+                                                Value lai = _array_get(la, i);
+                                                if (lai.tag == TAG_ARRAY) {
+                                                    va = _to_float(_array_get(&_arrays[lai.array_idx], k));
+                                                }
                                                 double vb = 0.0;
-                                                if (ra->data[k].tag == TAG_ARRAY) {{
-                                                    vb = _to_float(_arrays[ra->data[k].array_idx].data[j]);
-                                                }}
+                                                Value rak = _array_get(ra, k);
+                                                if (rak.tag == TAG_ARRAY) {
+                                                    vb = _to_float(_array_get(&_arrays[rak.array_idx], j));
+                                                }
                                                 sum += va * vb;
-                                            }}
+                                            }
                                             _arrays[row_id].data[j] = mk_float(sum);
-                                        }}
+                                        }
                                         _arrays[out_id].data[i] = mk_array(row_id);
-                                    }} else {{
+                                    } else {
                                         _arrays[out_id].data[i] = mk_null();
-                                    }}
-                                }}
+                                    }
+                                }
                                 _push(mk_array(out_id));
-                            }} else {{
+                            } else {
                                 _push(mk_null());
-                            }}
-                        }}
-                    }} else {{
+                            }
+                        }
+                    } else {
                         _push(mk_null());
-                    }}
-                    _pc={next_pc}; break;
-                }}
-"#));
+                    }
+                   
+                }
+"#);
         }
         // ── Comparison ──
         "eq" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,0)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,0)); }\n",
+            );
         }
         "ne" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,1)); }} _pc={next_pc}; break;\n"));
+            out.push_str(
+                "                { Value _b = _pop(); Value _a = _pop(); _push(_cmp(_a,_b,1)); }\n",
+            );
         }
         "lt" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,2)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,2)); }\n");
         }
         "le" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,3)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,3)); }\n");
         }
         "gt" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,4)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,4)); }\n");
         }
         "ge" => {
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,5)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value _b = _pop(); Value _a = _pop(); if (!(_is_num(_a) && _is_num(_b)) && !(_a.tag == TAG_STRING && _b.tag == TAG_STRING)) _cmp_type_error(); _push(_cmp(_a,_b,5)); }\n");
         }
 
         // ── Logical ──
         "and" => {
-            out.push_str(&format!(
-                "                {{ bool _tb = _truthy(_pop()); bool _ta = _truthy(_pop()); _push(mk_bool(_ta && _tb)); }} _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                { bool _tb = _truthy(_pop()); bool _ta = _truthy(_pop()); _push(mk_bool(_ta && _tb)); }\n");
         }
         "or" => {
-            out.push_str(&format!(
-                "                {{ bool _tb = _truthy(_pop()); bool _ta = _truthy(_pop()); _push(mk_bool(_ta || _tb)); }} _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                { bool _tb = _truthy(_pop()); bool _ta = _truthy(_pop()); _push(mk_bool(_ta || _tb)); }\n");
         }
         "not" => {
-            out.push_str(&format!(
-                "                {{ Value _v = _pop(); _push(_not(_v)); }} _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                { Value _v = _pop(); _push(_not(_v)); }\n");
         }
 
         // ── Bitwise ops ── (#425: Int only, checked shifts; shifts were UB)
@@ -2025,43 +2220,51 @@ fn emit_c_instr(
                 "shl" => 3,
                 _ => 4,
             };
-            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_bitwise({op}, _a, _b)); }} _pc={next_pc}; break;\n"));
+            out.push_str(&format!("                {{ Value _b = _pop(); Value _a = _pop(); _push(_bitwise({op}, _a, _b)); }}\n"));
         }
         "bit_not" => {
-            out.push_str(&format!("                {{ Value _v = _pop(); _push(_bitnot(_v)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value _v = _pop(); _push(_bitnot(_v)); }\n");
         }
 
         // ── Control flow ──
         "jmp" => {
             if let Some(target) = args["target"].as_u64() {
-                let t = target as usize;
-                out.push_str(&format!("                _pc = {t}; break;\n"));
-            } else {
-                out.push_str(&format!("                _pc = {next_pc}; break;\n"));
+                let t = (target as usize).min(total_instrs);
+                if t <= this_pc {
+                    out.push_str(&format!("                _gc_safepoint(); goto _L{t};\n"));
+                } else {
+                    out.push_str(&format!("                goto _L{t};\n"));
+                }
             }
         }
         "jmp_if" => {
             if let Some(target) = args["target"].as_u64() {
-                let t = target as usize;
+                let t = (target as usize).min(total_instrs);
+                let sp = if t <= this_pc {
+                    "_gc_safepoint(); "
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "                if (_truthy(_peek())) {{ _pop(); _pc = {t}; break; }} else {{ _pop(); _pc = {next_pc}; break; }}\n"
+                    "                if (_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
             } else {
-                out.push_str(&format!(
-                    "                _pop(); _pc = {next_pc}; break;\n"
-                ));
+                out.push_str("                _pop();\n");
             }
         }
         "jmp_if_not" => {
             if let Some(target) = args["target"].as_u64() {
-                let t = target as usize;
+                let t = (target as usize).min(total_instrs);
+                let sp = if t <= this_pc {
+                    "_gc_safepoint(); "
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "                if (!_truthy(_peek())) {{ _pop(); _pc = {t}; break; }} else {{ _pop(); _pc = {next_pc}; break; }}\n"
+                    "                if (!_truthy(_pop())) {{ {sp}goto _L{t}; }}\n"
                 ));
             } else {
-                out.push_str(&format!(
-                    "                _pop(); _pc = {next_pc}; break;\n"
-                ));
+                out.push_str("                _pop();\n");
             }
         }
         // ── Green tasks without `spawn` (issue #161) ──
@@ -2071,10 +2274,10 @@ fn emit_c_instr(
         // refused up front by `refuse_green_task`, so these never run a task
         // here.
         "yield" => {
-            out.push_str(&format!("                _pc = {next_pc}; break;\n"));
+            out.push_str("               \n");
         }
         "await" => {
-            out.push_str(&format!("                _pc = {next_pc}; break;\n"));
+            out.push_str("               \n");
         }
         // ── AI opcodes ──
         // AOT C can't perform AI queries. The JSON config is in the instruction args,
@@ -2085,54 +2288,34 @@ fn emit_c_instr(
         // instruction args (not on the VM stack); echo is always an empty
         // Array here.
         "ai_query" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"query\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"query\"));\n");
         }
         "ai_synthesize" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"synthesize\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"synthesize\"));\n");
         }
         "ai_agent_delegation" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"agent_delegation\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"agent_delegation\"));\n");
         }
         "ai_semantic_match" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"semantic_match\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"semantic_match\"));\n");
         }
         "ai_learning_loop" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"learning_loop\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"learning_loop\"));\n");
         }
         "ai_context_aware" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"context_aware\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"context_aware\"));\n");
         }
         "ai_toolchain" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"toolchain\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"toolchain\"));\n");
         }
         "ai_goal_declaration" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"goal_declaration\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"goal_declaration\"));\n");
         }
         "ai_progress_update" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"progress_update\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"progress_update\"));\n");
         }
         "ai_knowledge_sharing" => {
-            out.push_str(&format!(
-                "                _push(mk_ai_stub(\"knowledge_sharing\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_ai_stub(\"knowledge_sharing\"));\n");
         }
 
         // ── DOM opcodes (CRUSH-33 Commit 2) ─────────────────────────────────
@@ -2142,54 +2325,34 @@ fn emit_c_instr(
         // arms above. Slots are 0x9A-0x9F (CRUD/nav) and 0xB5-0xB8
         // (parent/attr/text/event) per CRUSH-33 Commit 1.
         "dom_query" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"query\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"query\"));\n");
         }
         "dom_get" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"get\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"get\"));\n");
         }
         "dom_set" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"set\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"set\"));\n");
         }
         "dom_create" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"create\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"create\"));\n");
         }
         "dom_remove" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"remove\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"remove\"));\n");
         }
         "dom_child" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"child\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"child\"));\n");
         }
         "dom_parent" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"parent\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"parent\"));\n");
         }
         "dom_attr" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"attr\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"attr\"));\n");
         }
         "dom_text" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"text\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"text\"));\n");
         }
         "dom_event" => {
-            out.push_str(&format!(
-                "                _push(mk_dom_stub(\"event\")); _pc={next_pc}; break;\n"
-            ));
+            out.push_str("                _push(mk_dom_stub(\"event\"));\n");
         }
 
         "ret" | "halt" => {
@@ -2208,7 +2371,7 @@ fn emit_c_instr(
             let fn_name = sanitize_fn_name(target);
             // Args are already on the stack; callee's store param instrs pop them.
             out.push_str(&format!(
-                "                {{ Value __r = fn_{fn_name}(); _push(__r); }} _pc={next_pc}; break;\n"
+                "                {{ Value __r = fn_{fn_name}(); _push(__r); }}\n"
             ));
         }
 
@@ -2216,47 +2379,47 @@ fn emit_c_instr(
         "new_array" => {
             // Size is a pre-allocation hint ��� elements are pushed separately via
             // subsequent push_int + array_push instructions. Always create empty array.
-            out.push_str(&format!("                {{ int __ai = _alloc_array(); _push(__ai >= 0 ? mk_array(__ai) : mk_null()); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { int __ai = _alloc_array(); _push(__ai >= 0 ? mk_array(__ai) : mk_null()); }\n");
         }
         "arr_get" | "index" => {
-            out.push_str(&format!("                {{ Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) {{ int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) {{ _push(__a->data[__wi]); }} else {{ _push(mk_null()); }} }} else {{ _push(mk_null()); }} }} else if (__arr_v.tag == TAG_STRING && __idx_v.tag == TAG_INT) {{ _push(_str_char_at(__arr_v.s, __idx_v.i)); }} else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) {{ _push(_obj_index(__arr_v, __idx_v)); }} else {{ _push(mk_null()); }} }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_STRING) { int __wi = _arr_index(__idx_v, _str_char_count(__arr_v.s)); _push(_str_char_at_index(__arr_v.s, __wi)); } else if (__arr_v.tag == TAG_OBJECT) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array, map, or string\", __arr_v); } }\n");
         }
         "arr_set" => {
-            out.push_str(&format!("                {{ Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) {{ int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) {{ __a->data[__wi] = __val_v; }} }} }} else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) {{ _obj_index_set(__arr_v, __idx_v, __val_v); }} }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array\", __arr_v); } }\n");
         }
         "arr_len" | "len" => {
-            out.push_str(&format!("                {{ Value __v = _pop(); if (__v.tag == TAG_ARRAY) {{ int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); }} else if (__v.tag == TAG_STRING) {{ _push(mk_int((int64_t)strlen(__v.s))); }} else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) {{ _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); }} else {{ _push(mk_int(0LL)); }} }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int(_utf8_char_len(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
         }
         "map_keys" => {
             {
                 // Objects (Python dicts): their keys, in insertion order (fields are
                 // stored in the order they were added). Arrays/strings pass through.
-                out.push_str(&format!("                {{ Value __v = _pop(); if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) {{ CrushObject* __o = &_objects[__v.obj_idx]; int __ki = _alloc_array(); CrushArray* __k = &_arrays[__ki]; _array_reserve(__k, __o->field_count); for (int __i = 0; __i < __o->field_count; __i++) __k->data[__k->len++] = mk_string(__o->fields[__i].key); _push(mk_array(__ki)); }} else {{ _push(__v); }} }} _pc={next_pc}; break;\n"));
+                out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { CrushObject* __o = &_objects[__v.obj_idx]; int __ki = _alloc_array(); CrushArray* __k = &_arrays[__ki]; _array_reserve(__k, __o->field_count); for (int __i = 0; __i < __o->field_count; __i++) __k->data[__k->len++] = mk_string(__o->fields[__i].key); _push(mk_array(__ki)); } else { _push(__v); } }\n");
             }
         }
         "arr_push" | "array_push" => {
-            out.push_str(&format!("                {{ Value __val = _pop(); Value __arr = _pop(); if (__arr.tag == TAG_ARRAY) {{ int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; _array_push(__a, __val); }} }} _push(__arr); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __val = _pop(); Value __arr = _pop(); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; _array_push(__a, __val); } } _push(__arr); }\n");
         }
         "arr_pop" | "array_pop" => {
-            out.push_str(&format!("                {{ Value __arr = _pop(); Value __popped = mk_null(); if (__arr.tag == TAG_ARRAY) {{ int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) {{ __popped = __a->data[--__a->len]; }} }} }} _push(__arr); _push(__popped); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __arr = _pop(); Value __popped = mk_null(); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __popped = _array_pop(__a); } } } _push(__arr); _push(__popped); }\n");
         }
         "make_range" => {
-            out.push_str(&format!("                {{ Value __end_v = _pop(); Value __start_v = _pop(); int64_t __start = (__start_v.tag == TAG_INT) ? __start_v.i : 0; int64_t __end = (__end_v.tag == TAG_INT) ? __end_v.i : 0; int __ai = _alloc_array(); if (__ai >= 0) {{ CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->data[__n++] = mk_int(__i); __a->len = __n; _push(mk_array(__ai)); }} else {{ _push(mk_null()); }} }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __end_v = _pop(); Value __start_v = _pop(); int64_t __start = (__start_v.tag == TAG_INT) ? __start_v.i : 0; int64_t __end = (__end_v.tag == TAG_INT) ? __end_v.i : 0; int __ai = _alloc_array(); if (__ai >= 0) { CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve_int(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->idata[__n++] = __i; __a->len = __n; _push(mk_array(__ai)); } else { _push(mk_null()); } }\n");
         }
 
         // ── Objects ──
         "new_obj" => {
-            out.push_str(&format!("                {{ int __oi = _alloc_object(); _push(__oi >= 0 ? mk_object(__oi) : mk_null()); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { int __oi = _alloc_object(); _push(__oi >= 0 ? mk_object(__oi) : mk_null()); }\n");
         }
         "get_field" => {
             let field = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let escaped = field.escape_default().to_string();
-            out.push_str(&format!("                {{ Value __obj = _pop(); if (__obj.tag == TAG_OBJECT) {{ int __oi = __obj.obj_idx; if (__oi >= 0 && __oi < _object_count) {{ _push(_obj_get(&_objects[__oi], \"{escaped}\")); }} else {{ _push(mk_null()); }} }} else {{ _push(mk_null()); }} }} _pc={next_pc}; break;\n"));
+            let escaped = c_str_escape(field);
+            out.push_str(&format!("                {{ Value __obj = _pop(); if (__obj.tag == TAG_OBJECT) {{ int __oi = __obj.obj_idx; if (__oi >= 0 && __oi < _object_count) {{ _push(_obj_get(&_objects[__oi], \"{escaped}\")); }} else {{ _push(mk_null()); }} }} else {{ _push(mk_null()); }} }}\n"));
         }
         "set_field" => {
             let field = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let escaped = field.escape_default().to_string();
-            out.push_str(&format!("                {{ Value __val = _pop(); Value __obj = _pop(); if (__obj.tag == TAG_OBJECT) {{ int __oi = __obj.obj_idx; if (__oi >= 0 && __oi < _object_count) {{ _obj_set(&_objects[__oi], \"{escaped}\", __val); }} }} _push(__obj); }} _pc={next_pc}; break;\n"));
+            let escaped = c_str_escape(field);
+            out.push_str(&format!("                {{ Value __val = _pop(); Value __obj = _pop(); if (__obj.tag == TAG_OBJECT) {{ int __oi = __obj.obj_idx; if (__oi >= 0 && __oi < _object_count) {{ _obj_set(&_objects[__oi], \"{escaped}\", __val); }} }} _push(__obj); }}\n"));
         }
 
         // ── Cap calls → inline dispatch ──
@@ -2272,7 +2435,7 @@ fn emit_c_instr(
                         ));
                     } else {
                         let id = crate::method_support::id(name).unwrap();
-                        out.push_str(&format!("                {{ Value __a[4]; for(int j={argc}-1;j>=0;j--) __a[j]=_pop(); _push(_shared_method({id},__a,{argc})); }} _pc={next_pc}; break;\n"));
+                        out.push_str(&format!("                {{ Value __a[4]; for(int j={argc}-1;j>=0;j--) __a[j]=_pop(); _push(_shared_method({id},__a,{argc})); }}\n"));
                     }
                 }
                 // Returns the array, as the VM's `push` does.
@@ -2283,7 +2446,7 @@ fn emit_c_instr(
                     ));
                 }
                 "append" | "push" | "arr.push" | "array.push" => {
-                    out.push_str(&format!("                {{ Value __val = _pop(); Value __arr = _pop(); if (__arr.tag == TAG_ARRAY) {{ int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; _array_push(__a, __val); }} }} _push(__arr); }} _pc={next_pc}; break; // cap_call append/push\n"));
+                    out.push_str("                { Value __val = _pop(); Value __arr = _pop(); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; _array_push(__a, __val); } } _push(__arr); } // cap_call append/push\n");
                 }
                 // The `pop` capability (method-call form `a.pop()`, CRUSH-391):
                 // only the removed element stays — null for an empty array —
@@ -2294,29 +2457,45 @@ fn emit_c_instr(
                     ));
                 }
                 "pop" => {
-                    out.push_str(&format!("                {{ Value __arr = _pop(); Value __v = mk_null(); if (__arr.tag != TAG_ARRAY) _crush_arith_error(\"pop: expected array\"); if (__arr.tag == TAG_ARRAY) {{ int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) {{ __v = __a->data[--__a->len]; }} }} }} _push(__v); }} _pc={next_pc}; break; // cap_call pop\n"));
+                    out.push_str("                { Value __arr = _pop(); Value __v = mk_null(); if (__arr.tag != TAG_ARRAY) _crush_arith_error(\"pop: expected array\"); if (__arr.tag == TAG_ARRAY) { int __ai = __arr.array_idx; if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } } _push(__v); } // cap_call pop\n");
                 }
                 "arr_get" => {
-                    out.push_str(&format!("                {{ Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) {{ int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) {{ _push(__a->data[__wi]); }} else {{ _push(mk_null()); }} }} else {{ _push(mk_null()); }} }} else {{ _push(mk_null()); }} }} _pc={next_pc}; break; // cap_call arr_get\n"));
+                    out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_get\n");
                 }
                 "arr_set" => {
-                    out.push_str(&format!("                {{ Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY && __idx_v.tag == TAG_INT) {{ int __ai = __arr_v.array_idx; if (__ai >= 0 && __ai < _array_count) {{ CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx_v.i, __a->len); if (__wi >= 0) {{ __a->data[__wi] = __val_v; }} }} }} else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) {{ _obj_index_set(__arr_v, __idx_v, __val_v); }} }} _pc={next_pc}; break; // cap_call arr_set\n"));
+                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_set\n");
+                }
+                "has_key" => {
+                    // CRUSH-347: the presence probe for computed keys — loud on a
+                    // non-map receiver or a non-string key, exact on maps.
+                    out.push_str("                { Value __key = _pop(); Value __m = _pop(); if (__m.tag != TAG_OBJECT || __m.obj_idx < 0 || __m.obj_idx >= _object_count) _crush_arith_error(\"has_key: expected a map\"); if (__key.tag != TAG_STRING) _crush_arith_error(\"has_key: map keys must be strings\"); CrushObject* __o = &_objects[__m.obj_idx]; int __found = 0; for (int __i = 0; __i < __o->field_count; __i++) { if (strcmp(__o->fields[__i].key, __key.s) == 0) { __found = 1; break; } } _push(mk_bool(__found)); } // cap_call has_key\n");
+                }
+                "map_get" => {
+                    // CRUSH-347: map_get(m, k, default) — the value when k is present
+                    // (even when that value is null), else the default. Loud on a
+                    // non-map receiver or a non-string key.
+                    out.push_str("                { Value __def = _pop(); Value __key = _pop(); Value __m = _pop(); if (__m.tag != TAG_OBJECT || __m.obj_idx < 0 || __m.obj_idx >= _object_count) _crush_arith_error(\"map_get: expected a map\"); if (__key.tag != TAG_STRING) _crush_arith_error(\"map_get: map keys must be strings\"); CrushObject* __o = &_objects[__m.obj_idx]; Value __r = __def; for (int __i = 0; __i < __o->field_count; __i++) { if (strcmp(__o->fields[__i].key, __key.s) == 0) { __r = __o->fields[__i].val; break; } } _push(__r); } // cap_call map_get\n");
                 }
                 "make_range" => {
                     // Variadic: 0, 1, or 2 args �� args pushed left-to-right, top of stack = last arg
-                    out.push_str(&format!("                {{ int64_t __start = 0, __end = 100; if ({argc} >= 2) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; Value __sv = _pop(); __start = (__sv.tag == TAG_INT) ? __sv.i : 0; }} else if ({argc} >= 1) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; }} int __ai = _alloc_array(); if (__ai >= 0) {{ CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->data[__n++] = mk_int(__i); __a->len = __n; _push(mk_array(__ai)); }} else {{ _push(mk_null()); }} }} _pc={next_pc}; break; // cap_call make_range\n"));
+                    out.push_str(&format!("                {{ int64_t __start = 0, __end = 100; if ({argc} >= 2) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; Value __sv = _pop(); __start = (__sv.tag == TAG_INT) ? __sv.i : 0; }} else if ({argc} >= 1) {{ Value __ev = _pop(); __end = (__ev.tag == TAG_INT) ? __ev.i : 100; }} int __ai = _alloc_array(); if (__ai >= 0) {{ CrushArray* __a = &_arrays[__ai]; if (__end > __start) _array_reserve_int(__a, __end - __start); int __n = 0; for (int64_t __i = __start; __i < __end; __i++) __a->idata[__n++] = __i; __a->len = __n; _push(mk_array(__ai)); }} else {{ _push(mk_null()); }} }} // cap_call make_range\n"));
                 }
                 "io.read" => {
-                    out.push_str(&format!("                {{ _push(mk_string(io_read_line())); }} _pc={next_pc}; break; // cap_call io.read\n"));
+                    out.push_str("                { _push(mk_string(io_read_line())); } // cap_call io.read\n");
                 }
                 "conv.chr" | "str.chr" => {
-                    out.push_str(&format!("                {{ Value __v = _pop(); if (__v.tag != TAG_INT) _crush_arith_error(\"conv.chr: expected int\"); _push(mk_string(_conv_chr(__v.i))); }} _pc={next_pc}; break; // cap_call conv.chr\n"));
+                    out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_INT) _crush_arith_error(\"conv.chr: expected int\"); _push(mk_string(_conv_chr(__v.i))); } // cap_call conv.chr\n");
                 }
                 "conv.ord" | "str.ord" => {
-                    out.push_str(&format!("                {{ Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"conv.ord: expected string\"); _push(mk_int(_conv_ord(__v.s))); }} _pc={next_pc}; break; // cap_call conv.ord\n"));
+                    out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"conv.ord: expected string\"); _push(mk_int(_conv_ord(__v.s))); } // cap_call conv.ord\n");
+                }
+                "str.byte_len" => {
+                    out.push_str("                { Value __v = _pop(); if (__v.tag != TAG_STRING) _crush_arith_error(\"str.byte_len: expected string\"); _push(mk_int((int64_t)strlen(__v.s))); } // cap_call str.byte_len\n");
                 }
                 "io.read_line" => {
-                    out.push_str(&format!("                {{ _push(io_read_line_opt()); }} _pc={next_pc}; break; // cap_call io.read_line\n"));
+                    out.push_str(
+                        "                { _push(io_read_line_opt()); } // cap_call io.read_line\n",
+                    );
                 }
                 "io.print" | "print" => {
                     // Same text as string concatenation (`_to_text_buf`), and pushes null like
@@ -2325,34 +2504,35 @@ fn emit_c_instr(
                     // printed, concatenated like the VM (it used to pop one).
                     let n = argc;
                     if n == 0 {
-                        out.push_str(&format!("                {{ putchar('\\n'); _push(mk_null()); }} _pc={next_pc}; break; // cap_call io.print\n"));
+                        out.push_str("                { putchar('\\n'); _push(mk_null()); } // cap_call io.print\n");
                     } else {
-                        out.push_str(&format!("                {{ Value __pa[{n}]; for (int __i = {n} - 1; __i >= 0; __i--) __pa[__i] = _pop(); for (int __i = 0; __i < {n}; __i++) {{ char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pa[__i], __tb), stdout); }} putchar('\\n'); _push(mk_null()); }} _pc={next_pc}; break; // cap_call io.print\n"));
+                        out.push_str(&format!("                {{ Value __pa[{n}]; for (int __i = {n} - 1; __i >= 0; __i--) __pa[__i] = _pop(); for (int __i = 0; __i < {n}; __i++) {{ char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pa[__i], __tb), stdout); }} putchar('\\n'); _push(mk_null()); }} // cap_call io.print\n"));
                     }
                 }
                 "io.eprint" => {
                     // stdout's twin on stderr (CRUSH-241); pushes null like io.print.
                     let n = argc;
                     if n == 0 {
-                        out.push_str(&format!("                {{ fputc('\\n', stderr); _push(mk_null()); }} _pc={next_pc}; break; // cap_call io.eprint\n"));
+                        out.push_str("                { fputc('\\n', stderr); _push(mk_null()); } // cap_call io.eprint\n");
                     } else {
-                        out.push_str(&format!("                {{ Value __pa[{n}]; for (int __i = {n} - 1; __i >= 0; __i--) __pa[__i] = _pop(); for (int __i = 0; __i < {n}; __i++) {{ char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pa[__i], __tb), stderr); }} fputc('\\n', stderr); _push(mk_null()); }} _pc={next_pc}; break; // cap_call io.eprint\n"));
+                        out.push_str(&format!("                {{ Value __pa[{n}]; for (int __i = {n} - 1; __i >= 0; __i--) __pa[__i] = _pop(); for (int __i = 0; __i < {n}; __i++) {{ char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pa[__i], __tb), stderr); }} fputc('\\n', stderr); _push(mk_null()); }} // cap_call io.eprint\n"));
                     }
                 }
                 "io.write" => {
-                    out.push_str(&format!("                {{ Value __pv = _pop(); char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pv, __tb), stdout); _push(mk_null()); }} _pc={next_pc}; break; // cap_call io.write\n"));
+                    out.push_str("                { Value __pv = _pop(); char __tb[TEXTBUF_SIZE]; fputs(_to_text_buf(__pv, __tb), stdout); _push(mk_null()); } // cap_call io.write\n");
+                }
+                "io.flush" => {
+                    out.push_str("                { fflush(stdout); _push(mk_null()); } // cap_call io.flush\n");
                 }
                 "py.print" => {
                     // Python print: space-separated, True/False/None spelling (CRUSH-200).
                     if argc == 0 {
-                        out.push_str(&format!(
-                            "                {{ putchar('\\n'); _push(mk_null()); }} _pc={next_pc}; break; // cap_call py.print\n"
-                        ));
+                        out.push_str("                { putchar('\\n'); _push(mk_null()); } // cap_call py.print\n");
                     } else {
                         out.push_str(&format!(
                             "                {{ Value __pa[{argc}]; for (int __i = {argc} - 1; __i >= 0; __i--) __pa[__i] = _pop(); \
                              for (int __i = 0; __i < {argc}; __i++) {{ char __tb[TEXTBUF_SIZE]; if (__i) putchar(' '); fputs(_py_to_text_buf(__pa[__i], __tb), stdout); }} \
-                             putchar('\\n'); _push(mk_null()); }} _pc={next_pc}; break; // cap_call py.print\n"
+                             putchar('\\n'); _push(mk_null()); }} // cap_call py.print\n"
                         ));
                     }
                 }
@@ -2365,48 +2545,48 @@ fn emit_c_instr(
                          const char* __sep = __pa[0].tag == TAG_NULL ? \" \" : _py_to_text_buf(__pa[0], __sb); \
                          const char* __end = __pa[1].tag == TAG_NULL ? \"\\n\" : _py_to_text_buf(__pa[1], __eb); \
                          for (int __i = 2; __i < {argc}; __i++) {{ char __tb[TEXTBUF_SIZE]; if (__i > 2) fputs(__sep, stdout); fputs(_py_to_text_buf(__pa[__i], __tb), stdout); }} \
-                         fputs(__end, stdout); _push(mk_null()); }} _pc={next_pc}; break; // cap_call py.print_sep_end\n"
+                         fputs(__end, stdout); _push(mk_null()); }} // cap_call py.print_sep_end\n"
                     ));
                 }
                 "math.truediv" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(_true_div(__a, __b)); }} _pc={next_pc}; break; // cap_call math.truediv\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(_true_div(__a, __b)); } // cap_call math.truediv\n");
                 }
                 "js.div" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(_js_div(__a, __b)); }} _pc={next_pc}; break; // cap_call js.div\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(_js_div(__a, __b)); } // cap_call js.div\n");
                 }
                 "js.add" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(_js_add(__a, __b)); }} _pc={next_pc}; break; // cap_call js.add\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(_js_add(__a, __b)); } // cap_call js.add\n");
                 }
                 "js.truthy" => {
-                    out.push_str(&format!("                {{ Value __v = _pop(); _push(mk_bool(_js_truthy(__v))); }} _pc={next_pc}; break; // cap_call js.truthy\n"));
+                    out.push_str("                { Value __v = _pop(); _push(mk_bool(_js_truthy(__v))); } // cap_call js.truthy\n");
                 }
                 "js.loose_eq" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(mk_bool(_js_loose_eq(__a, __b))); }} _pc={next_pc}; break; // cap_call js.loose_eq\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(mk_bool(_js_loose_eq(__a, __b))); } // cap_call js.loose_eq\n");
                 }
                 "js.strict_eq" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(mk_bool(_js_strict_eq(__a, __b))); }} _pc={next_pc}; break; // cap_call js.strict_eq\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(mk_bool(_js_strict_eq(__a, __b))); } // cap_call js.strict_eq\n");
                 }
                 "js.format" => {
                     let n = argc;
-                    out.push_str(&format!("                {{ Value __fa[{}]; for (int __i = {n} - 1; __i >= 0; __i--) __fa[__i] = _pop(); _push(_js_format(__fa, {n})); }} _pc={next_pc}; break; // cap_call js.format\n", n.max(1)));
+                    out.push_str(&format!("                {{ Value __fa[{}]; for (int __i = {n} - 1; __i >= 0; __i--) __fa[__i] = _pop(); _push(_js_format(__fa, {n})); }} // cap_call js.format\n", n.max(1)));
                 }
                 "rust.debug" => {
                     unsupported = Some("cap_call 'rust.debug': shared Rust formatter bridge is required (CRUSH-xps-9)".into());
                 }
                 "conv.text" => {
-                    out.push_str(&format!("                {{ Value __st = _pop(); Value __v = _pop(); _push(_conv_text(__v, __st)); }} _pc={next_pc}; break; // cap_call conv.text\n"));
+                    out.push_str("                { Value __st = _pop(); Value __v = _pop(); _push(_conv_text(__v, __st)); } // cap_call conv.text\n");
                 }
                 "seq.slice" => {
-                    out.push_str(&format!("                {{ Value __st = _pop(); Value __b = _pop(); Value __a = _pop(); Value __t = _pop(); _push(_seq_slice(__t, __a, __b, __st)); }} _pc={next_pc}; break; // cap_call seq.slice\n"));
+                    out.push_str("                { Value __st = _pop(); Value __b = _pop(); Value __a = _pop(); Value __t = _pop(); _push(_seq_slice(__t, __a, __b, __st)); } // cap_call seq.slice\n");
                 }
                 "math.power" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(_power(__a, __b)); }} _pc={next_pc}; break; // cap_call math.power\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(_power(__a, __b)); } // cap_call math.power\n");
                 }
                 "math.floordiv" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(_floor_div(__a, __b)); }} _pc={next_pc}; break; // cap_call math.floordiv\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(_floor_div(__a, __b)); } // cap_call math.floordiv\n");
                 }
                 "math.floormod" => {
-                    out.push_str(&format!("                {{ Value __b = _pop(); Value __a = _pop(); _push(_floor_mod(__a, __b)); }} _pc={next_pc}; break; // cap_call math.floormod\n"));
+                    out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(_floor_mod(__a, __b)); } // cap_call math.floormod\n");
                 }
                 _ => unsupported = Some(format!("cap_call '{cap_name}'")),
             }
@@ -2414,26 +2594,65 @@ fn emit_c_instr(
 
         // ── String ops ──
         "str_contains" => {
-            out.push_str(&format!("                {{ Value __pat = _pop(); Value __s = _pop(); bool __r = false; if (__s.tag == TAG_STRING && __pat.tag == TAG_STRING) {{ __r = strstr(__s.s, __pat.s) != NULL; }} _push(mk_bool(__r)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __pat = _pop(); Value __s = _pop(); bool __r = false; if (__s.tag == TAG_STRING && __pat.tag == TAG_STRING) { __r = strstr(__s.s, __pat.s) != NULL; } _push(mk_bool(__r)); }\n");
         }
         "str_starts_with" => {
-            out.push_str(&format!("                {{ Value __pfx = _pop(); Value __s = _pop(); bool __r = false; if (__s.tag == TAG_STRING && __pfx.tag == TAG_STRING) {{ size_t __sl = strlen(__s.s); size_t __pl = strlen(__pfx.s); __r = (__sl >= __pl && strncmp(__s.s, __pfx.s, __pl) == 0); }} _push(mk_bool(__r)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __pfx = _pop(); Value __s = _pop(); bool __r = false; if (__s.tag == TAG_STRING && __pfx.tag == TAG_STRING) { size_t __sl = strlen(__s.s); size_t __pl = strlen(__pfx.s); __r = (__sl >= __pl && strncmp(__s.s, __pfx.s, __pl) == 0); } _push(mk_bool(__r)); }\n");
         }
         "str_ends_with" => {
-            out.push_str(&format!("                {{ Value __sfx = _pop(); Value __s = _pop(); bool __r = false; if (__s.tag == TAG_STRING && __sfx.tag == TAG_STRING) {{ size_t __sl = strlen(__s.s); size_t __xl = strlen(__sfx.s); __r = (__sl >= __xl && strcmp(__s.s + __sl - __xl, __sfx.s) == 0); }} _push(mk_bool(__r)); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __sfx = _pop(); Value __s = _pop(); bool __r = false; if (__s.tag == TAG_STRING && __sfx.tag == TAG_STRING) { size_t __sl = strlen(__s.s); size_t __xl = strlen(__sfx.s); __r = (__sl >= __xl && strcmp(__s.s + __sl - __xl, __sfx.s) == 0); } _push(mk_bool(__r)); }\n");
         }
         "str_to_upper" => {
-            out.push_str(&format!("                {{ Value __s = _pop(); _push(__s.tag == TAG_STRING ? mk_string(_str_map_case(__s.s, 1)) : __s); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __s = _pop(); _push(__s.tag == TAG_STRING ? mk_string(_str_map_case(__s.s, 1)) : __s); }\n");
         }
         "str_to_lower" => {
-            out.push_str(&format!("                {{ Value __s = _pop(); _push(__s.tag == TAG_STRING ? mk_string(_str_map_case(__s.s, 0)) : __s); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __s = _pop(); _push(__s.tag == TAG_STRING ? mk_string(_str_map_case(__s.s, 0)) : __s); }\n");
         }
         "str_trim" => {
-            out.push_str(&format!("                {{ Value __s = _pop(); _push(__s.tag == TAG_STRING ? mk_string(_str_trim(__s.s)) : __s); }} _pc={next_pc}; break;\n"));
+            out.push_str("                { Value __s = _pop(); _push(__s.tag == TAG_STRING ? mk_string(_str_trim(__s.s)) : __s); }\n");
         }
+        // ── Built-in array `call_member` fallback (#559) ──
+        // Array receiver + name in `ARRAY_MEMBER_NAMES` runs the array op; any
+        // non-array receiver refuses loudly at run time (never indexes a map
+        // or silently drops), and any other member name stays refused at
+        // compile time. Stack before op: [arg_{n-1}, ..., arg_0, recv].
+        "call_member" => {
+            let member = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let argc = args.get("argc").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            if !crush_vm::receiver_builtins::is_array_member(member) {
+                unsupported = Some(format!("`call_member` '{member}'"));
+            } else {
+                let c_name = c_message(member);
+                match (member, argc) {
+                    ("append" | "push", 1) => {
+                        out.push_str(&format!("                {{ Value __recv = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .{c_name}: expected array\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .{c_name}: invalid array\"); _array_push(&_arrays[__ai], __val); _push(__recv); }} // call_member {c_name}\n"));
+                    }
+                    ("pop", 0) => {
+                        out.push_str("                { Value __recv = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .pop: expected array\"); int __ai = __recv.array_idx; Value __v = mk_null(); if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } _push(__v); } // call_member pop\n");
+                    }
+                    ("arr_get", 1) => {
+                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_get: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_get: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_get: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_get: index out of range\"); _push(_array_get(__a, __wi)); } // call_member arr_get\n");
+                    }
+                    ("arr_set", 2) => {
+                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_set: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_set: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_set: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_set: index out of range\"); _array_set(__a, __wi, __val); _push(__recv); } // call_member arr_set\n");
+                    }
+                    ("arr_slice", 1) => {
+                        out.push_str("                { Value __recv = _pop(); Value __start = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_slice: expected array\"); _push(_seq_slice(__recv, __start, mk_null(), mk_int(1))); } // call_member arr_slice\n");
+                    }
+                    ("arr_slice", 2) => {
+                        out.push_str("                { Value __recv = _pop(); Value __start = _pop(); Value __end = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_slice: expected array\"); _push(_seq_slice(__recv, __start, __end, mk_int(1))); } // call_member arr_slice\n");
+                    }
+                    _ => {
+                        unsupported =
+                            Some(format!("`call_member` '{member}' with {argc} arguments"));
+                    }
+                }
+            }
+        }
+
         // `str_split` / `str_replace` / `str_join` need dynamic strings this
         // backend doesn't have; they used to compile to a null stub.
-        "nop" => out.push_str(&format!("                _pc = {next_pc}; break;\n")),
+        "nop" => out.push_str("               \n"),
         _ => unsupported = Some(format!("`{}`", instr.op)),
     }
     unsupported
@@ -2443,11 +2662,12 @@ fn emit_c_instr(
 /// `1e20` as `100000000000000000000`, an integer literal too large for C (CRUSH-216);
 /// `{v:?}` is the shortest round-trip form and uses an exponent when that's shorter.
 /// `s` for the inside of a C string literal: printable ASCII as is, every
-/// other byte as an octal escape.
+/// other byte as an octal escape. `?` is escaped as `\?` so that `-std=c99`
+/// trigraphs (`??/` → `\`) cannot re-open the escape machinery (CRUSH-561).
 fn c_message(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'"' | b'\\' => format!("\\{}", b as char),
+            b'"' | b'\\' | b'?' => format!("\\{}", b as char),
             0x20..=0x7e => (b as char).to_string(),
             _ => format!("\\{b:03o}"),
         })
@@ -2543,6 +2763,39 @@ fn emit_c_ai_stub(_out: &mut String) {}
 fn emit_c_dom_stub(_out: &mut String) {}
 
 #[cfg(test)]
+mod c_escape_tests {
+    use super::*;
+
+    #[test]
+    fn c_str_escape_is_valid_c_and_injection_safe() {
+        // CRUSH-561: unlike `escape_default`, non-ASCII must stay valid C.
+        assert_eq!(c_str_escape("a\"b"), "a\\\"b");
+        assert_eq!(c_str_escape("a\\b"), "a\\\\b");
+        assert_eq!(c_str_escape("a\nb"), "a\\nb");
+        assert_eq!(c_str_escape("a\tb"), "a\\tb");
+        // `?` is escaped so no `??x` trigraph can form under -std=c99.
+        assert_eq!(c_str_escape("a??/b"), "a\\?\\?/b");
+        assert!(!c_str_escape("x??/\"); abort(); //").contains("??"));
+        // A control byte becomes a 3-digit octal escape (never Rust's `\u{..}`,
+        // which C does not accept), and a following digit stays separate.
+        assert_eq!(c_str_escape("\x070"), "\\0070");
+        // Non-ASCII becomes octal escapes of its UTF-8 bytes (0xc3 0xa9),
+        // which a C compiler reads back as the same bytes — never Rust's
+        // `\u{..}`, which C does not accept.
+        assert_eq!(c_str_escape("é"), "\\303\\251");
+        assert!(!c_str_escape("café").contains("\\u{"));
+        // Every quote in the output is escaped.
+        let e = c_str_escape("x\"; abort(); \"");
+        let cs: Vec<char> = e.chars().collect();
+        for (i, &c) in cs.iter().enumerate() {
+            if c == '"' {
+                assert_eq!(cs[i - 1], '\\', "quote escaped in {e:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod typed_locals_tests {
     //! CRUSH-257: local-type inference must be sound — a local is a native C
     //! `int64_t` / `double` only if every path agrees.
@@ -2631,5 +2884,40 @@ mod typed_locals_tests {
             {"op": "push_null"}, {"op": "ret"}
         ]));
         assert!(infer_local_types(&f, &HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn direct_goto_loop_emits_labels_and_backedge_safepoint() {
+        let program = crush_frontend::compile_crush_source(
+            "fn main() {\n let i = 0\n let s = 0\n while i < 10 {\n s = s + i\n i = i + 1\n }\n print(s)\n}\n",
+        )
+        .expect("compiles");
+        let c = gen_c_source(&program).expect("generates C");
+        assert!(
+            !c.contains("switch (_pc)"),
+            "expected direct goto dispatch instead of switch(_pc)"
+        );
+        assert!(c.contains("_L"), "expected direct C labels for loop");
+        assert!(
+            c.contains("_gc_safepoint(); goto _L"),
+            "expected GC safepoint on loop back-edge"
+        );
+    }
+
+    #[test]
+    fn string_literal_containing_pc_break_is_preserved_verbatim() {
+        let program = crush_frontend::compile_crush_source(
+            "fn main() {\n let a = \"_pc=1; break;\"\n let b = \"_pc = 2; break;\"\n print(a)\n print(b)\n}\n",
+        )
+        .expect("compiles");
+        let c = gen_c_source(&program).expect("generates C");
+        assert!(
+            c.contains("mk_string(\"_pc=1; break;\")"),
+            "string literal `_pc=1; break;` must not be mangled"
+        );
+        assert!(
+            c.contains("mk_string(\"_pc = 2; break;\")"),
+            "string literal `_pc = 2; break;` must not be mangled"
+        );
     }
 }

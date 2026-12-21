@@ -169,7 +169,6 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-12: `undefined` as a value",
     ),
     ("ops_nullish", "CRUSH-zorro-12: ??"),
-    ("ops_optional_chain", "CRUSH-zorro-12: ?."),
     ("ops_typeof", "CRUSH-zorro-12: typeof"),
     (
         "scope_block_shadow",
@@ -222,7 +221,6 @@ const BOA_FIXED: &[(&str, &str)] = &[
     ),
     ("obj_destructure", "destructuring declarations (CRUSH-287)"),
     ("builtin_map_set", "Map/Set host constructors (CRUSH-288)"),
-    ("ops_optional_chain", "optional chaining (CRUSH-289)"),
     (
         "class_extends",
         "`extends` + `super.m()` on COSM (CRUSH-277)",

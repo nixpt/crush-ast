@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 
 use super::{CAST, Integer, Meta};
 
+/// Meta flag a shift carries once this pass masked its count, so a second
+/// pass does not mask (or wrap) the same node again.
+const MASKED: &str = "rust_shift_masked";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Int(Integer),
@@ -216,7 +220,14 @@ fn signature(f: &Function) -> Signature {
 // Inspect all lexical writes before proving any use, including writes hidden
 // in a branch, loop or captured closure. Written storage is deliberately not
 // treated as its initializer's constant value. Names are xps-6 binding IDs.
-fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, methods: &mut bool) {
+fn inspect(
+    value: &Value,
+    writes: &mut HashSet<String>,
+    casts: &mut bool,
+    narrow: &mut bool,
+    methods: &mut bool,
+    sig_i64: bool,
+) {
     fn wide(v: &Value, pointer: bool) -> bool {
         match v {
             Value::String(s) => s
@@ -226,10 +237,46 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
             _ => false,
         }
     }
+    // Narrow widths bring their arithmetic into the proof domain: the guest
+    // computes in i64, so a `u8` add would print its widened intermediate
+    // (260 where rustc -O prints 4) unless the operation wraps at its own
+    // width (CRUSH-xps-8). i32/u32 belong here too (#624): 2147483600 + 100
+    // printed 2147483700 where rustc -O wraps to -2147483596. Activation is
+    // split because the two domains refuse differently: a cast-domain
+    // program demands proven call arguments and refuses indirect calls,
+    // while a narrow-only program wraps proven arithmetic and refuses
+    // unproven arithmetic at the operation itself.
+    fn is_narrow(v: &Value) -> bool {
+        match v {
+            Value::String(s) => s
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| matches!(w, "i8" | "i16" | "i32" | "u8" | "u16" | "u32")),
+            Value::Array(a) => a.iter().any(is_narrow),
+            _ => false,
+        }
+    }
     match value {
         Value::Object(o) => {
             if o.get("name").and_then(Value::as_str) == Some("__crush_rust_numeric_method__") {
                 *methods = true;
+            }
+            // An i64 `<<` must reach the wrapping kernel, but an i64 hint
+            // alone must not activate the whole proof domain (its length and
+            // bounded checks would refuse programs that never entered it).
+            // Activate only when a left shift coexists with an i64 hint:
+            // either the shift's own left operand is an i64-suffixed
+            // literal, or the enclosing function's signature is i64.
+            if o.get("operator").and_then(Value::as_str) == Some("<<") && !*narrow {
+                let lhs_i64 = o
+                    .get("left")
+                    .and_then(|l| l.get("meta"))
+                    .and_then(|m| m.get("rust_numeric_suffix"))
+                    .and_then(Value::as_str)
+                    == Some("i64")
+                    || sig_i64;
+                if lhs_i64 {
+                    *narrow = true;
+                }
             }
             if o.get("function").and_then(Value::as_str) == Some(CAST) {
                 *casts = true;
@@ -238,6 +285,22 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
                 .any(|(k, v)| k.starts_with("rust_numeric_") && wide(v, k == "rust_numeric_suffix"))
             {
                 *casts = true;
+            }
+            if o.iter()
+                .any(|(k, v)| k.starts_with("rust_numeric_") && is_narrow(v))
+            {
+                *narrow = true;
+            }
+            // `wrapping_*` must know the width it wraps at even when no
+            // narrow hint appears, so it brings the proof domain up: the
+            // operation refuses an i64 or unsuffixed operand rather than
+            // wrapping somewhere else (CRUSH-xps-8).
+            if o.get("meta")
+                .and_then(|m| m.get("rust_wrapping_op"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                *narrow = true;
             }
             if matches!(
                 o.get("name").and_then(Value::as_str),
@@ -266,12 +329,12 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
                 writes.insert(target.into());
             }
             for v in o.values() {
-                inspect(v, writes, casts, methods);
+                inspect(v, writes, casts, narrow, methods, sig_i64);
             }
         }
         Value::Array(a) => {
             for v in a {
-                inspect(v, writes, casts, methods);
+                inspect(v, writes, casts, narrow, methods, sig_i64);
             }
         }
         _ => {}
@@ -279,27 +342,39 @@ fn inspect(value: &Value, writes: &mut HashSet<String>, casts: &mut bool, method
 }
 
 pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
-    let mut active = false;
+    let mut casts_active = false;
+    let mut narrow_active = false;
     let mut methods = false;
     let mut writes = HashMap::new();
     for (name, f) in &program.functions {
         let mut set = HashSet::new();
+        let sig = signature(f);
+        let sig_i64 = matches!(&sig.result, Ty::Int(i) if i.bits == 64 && i.signed)
+            || sig
+                .params
+                .iter()
+                .any(|p| matches!(p, Ty::Int(i) if i.bits == 64 && i.signed));
         inspect(
             &serde_json::to_value(&f.body)?,
             &mut set,
-            &mut active,
+            &mut casts_active,
+            &mut narrow_active,
             &mut methods,
+            sig_i64,
         );
         inspect(
             &serde_json::to_value(&f.meta)?,
             &mut set,
-            &mut active,
+            &mut casts_active,
+            &mut narrow_active,
             &mut methods,
+            sig_i64,
         );
         writes.insert(name.clone(), set);
     }
     // Keep the legacy arithmetic inventory unchanged when no dynamic cast
     // needs this proof domain. Literal casts were already evaluated exactly.
+    let active = casts_active || narrow_active;
     if !active && !methods {
         return Ok(());
     }
@@ -320,7 +395,7 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
         let old = summaries.clone();
         for name in &names {
             let mut f = program.functions[name].clone();
-            let mut check = Check::new(&signatures, &old, &writes[name], false);
+            let mut check = Check::new(&signatures, &old, &writes[name], false, false);
             let result = check.function(&mut f, &signatures[name])?;
             summaries.insert(name.clone(), result);
         }
@@ -329,7 +404,13 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
         }
     }
     for name in names {
-        let mut check = Check::new(&signatures, &summaries, &writes[&name], active);
+        let mut check = Check::new(
+            &signatures,
+            &summaries,
+            &writes[&name],
+            active,
+            casts_active,
+        );
         check.final_pass = true;
         check.method_domain = methods;
         let f = program.functions.get_mut(&name).unwrap();
@@ -347,6 +428,16 @@ fn error(meta: &Meta, reason: &str) -> anyhow::Error {
     )
 }
 
+/// The width of a narrow (`i8`..`u32`) integer fact: arithmetic with such an
+/// operand wraps at it (#624). `i64` is the guest's own width, and
+/// `u64`/`usize` are bounded refusals, so neither wraps.
+fn narrow_width(ty: &Ty) -> Option<Integer> {
+    match ty {
+        Ty::Int(i) if !i.bounded() && i.bits < 64 => Some(*i),
+        _ => None,
+    }
+}
+
 struct Check<'a> {
     signatures: &'a HashMap<String, Signature>,
     summaries: &'a HashMap<String, Fact>,
@@ -357,8 +448,22 @@ struct Check<'a> {
     control_exact: bool,
     in_lambda: bool,
     strict: bool,
+    /// The program activated through dynamic casts or wide (u64/usize)
+    /// hints, as opposed to narrow-only activation: cast-domain programs
+    /// additionally demand proven call arguments and refuse indirect
+    /// calls, which would reject every proven i32 program that passes a
+    /// closure around (CRUSH-#624).
+    casts_active: bool,
     final_pass: bool,
     method_domain: bool,
+    /// A narrow binary arithmetic node awaiting its width wrap, set while
+    /// its fact is computed and consumed right after the node's walk: the
+    /// rewrite replaces the node once its operands have been visited.
+    pending_wrap: Option<(Integer, Meta)>,
+    /// A binary node whose *operation itself* overflows the guest i64 (i64
+    /// `<<`, u32 `*`): rewritten into the shared `rust.num` kernel, which
+    /// computes in i128/u64. Consumed like `pending_wrap`.
+    pending_rustnum: Option<(String, Integer, Meta)>,
 }
 
 impl<'a> Check<'a> {
@@ -367,6 +472,7 @@ impl<'a> Check<'a> {
         summaries: &'a HashMap<String, Fact>,
         writes: &'a HashSet<String>,
         strict: bool,
+        casts_active: bool,
     ) -> Self {
         Self {
             signatures,
@@ -378,8 +484,11 @@ impl<'a> Check<'a> {
             control_exact: true,
             in_lambda: false,
             strict,
+            casts_active,
             final_pass: false,
             method_domain: false,
+            pending_wrap: None,
+            pending_rustnum: None,
         }
     }
     fn bind(&mut self, name: &str, mut fact: Fact) -> Fact {
@@ -456,7 +565,54 @@ impl<'a> Check<'a> {
                         Some(e) => self.expr(e, expected)?,
                         None => Fact::scalar(Ty::Other),
                     };
-                    let fact = fact.coerce(&self.result);
+                    let mut fact = fact.coerce(&self.result);
+                    // A narrow return type normalizes what the function
+                    // yields (#624): recursive calls and unproven producers
+                    // wrap at the width instead of refusing, so every
+                    // i32/u32-returning call yields a canonical value. (In
+                    // a lambda the enclosing signature means nothing; those
+                    // stay legacy until capture analysis exists.)
+                    if let (Some(e), Ty::Int(i)) = (value.as_mut(), &self.result)
+                        && !i.bounded()
+                        && i.bits < 64
+                        && !self.in_lambda
+                        && (!fact.exact
+                            || fact.range.is_none_or(|(lo, hi)| {
+                                let (min, max) = i.bounds();
+                                lo < min || hi > max
+                            }))
+                    {
+                        let inner = std::mem::replace(
+                            e,
+                            E::BoolLiteral {
+                                value: false,
+                                meta: Meta::new(),
+                            },
+                        );
+                        let mut wrap_meta = meta.clone();
+                        wrap_meta.insert("rust_numeric_suffix".into(), json!(i.name));
+                        *e = E::Call {
+                            function: CAST.to_string(),
+                            args: vec![
+                                inner,
+                                E::IntLiteral {
+                                    value: i.bits.into(),
+                                    meta: Meta::new(),
+                                },
+                                E::BoolLiteral {
+                                    value: i.signed,
+                                    meta: Meta::new(),
+                                },
+                            ],
+                            meta: wrap_meta,
+                        };
+                        fact = Fact {
+                            ty: Ty::Int(*i),
+                            range: Some(i.bounds()),
+                            exact: true,
+                        }
+                        .coerce(&self.result);
+                    }
                     if self.strict && self.result.bounded() && !fact.exact {
                         return Err(error(
                             meta,
@@ -557,7 +713,7 @@ impl<'a> Check<'a> {
         }
     }
     fn expr(&mut self, e: &mut E, expected: Option<Integer>) -> anyhow::Result<Fact> {
-        Ok(match e {
+        let fact = match e {
             E::IntLiteral { value, meta } => {
                 let ty = meta
                     .get("rust_numeric_suffix")
@@ -649,6 +805,28 @@ impl<'a> Check<'a> {
                         exact: l.exact && r.exact,
                     }
                 } else {
+                    // `wrapping_*` must wrap where rustc wraps, or be refused.
+                    // Narrow receivers are exact (the wrap below is the same
+                    // modular result rustc gives). An unsuffixed receiver is
+                    // E0689 in rustc — inherent methods need a concrete type,
+                    // the i32 fallback never rescues one — so the lowering
+                    // refuses bare literals and a fallback-bound variable is
+                    // the one documented accepted-divergence. An i64-width
+                    // operand has no width below the guest's own i64 (where
+                    // the guest refuses overflow loudly), so it is refused
+                    // rather than wrapped somewhere else. Shifts are exempt:
+                    // masking is already width-correct.
+                    let wide =
+                        |ty: &Ty| matches!(ty, Ty::Int(i) if i.bits == 64) || matches!(ty, Ty::F64);
+                    if meta.get("rust_wrapping_op").is_some()
+                        && !matches!(operator.as_str(), "<<" | ">>")
+                        && (wide(&l.ty) || wide(&r.ty))
+                    {
+                        return Err(error(
+                            meta,
+                            "wrapping arithmetic needs a narrow integer receiver (i8..u32): annotate the type; rustc refuses unsuffixed receivers outright (E0689) and an i64 receiver would wrap somewhere other than where rustc wraps it",
+                        ));
+                    }
                     let numeric = |f: &Fact| matches!(f.ty, Ty::Int(_) | Ty::LiteralInt | Ty::F64);
                     if self.method_domain
                         && self.final_pass
@@ -667,10 +845,76 @@ impl<'a> Check<'a> {
                             ));
                         }
                     }
+                    // Narrow typed arithmetic normalizes at the operation
+                    // (CRUSH-xps-8 8c, #624): the guest computes in i64, so
+                    // ANY `+`/`-`/`*` with a narrow-typed operand wraps at
+                    // that width — proven operands or not. That is exactly
+                    // rustc -O's per-operation wrapping, it keeps every
+                    // i32-range intermediate inside the guest i64, and it is
+                    // why written loop accumulators and recursive calls wrap
+                    // instead of refusing (the #625 review demand). Only
+                    // when the ranges already prove the result stays in
+                    // width does binary()'s tighter unwrapped fact stand; an
+                    // extreme `u32 *` product can still hit the VM's loud
+                    // arithmetic-overflow error where rustc -O wraps —
+                    // loud, never silent.
+                    let mul32 = operator.as_str() == "*"
+                        && matches!(&l.ty, Ty::Int(i) if i.bits == 32 && !i.signed)
+                        && matches!(&r.ty, Ty::Int(i) if i.bits == 32 && !i.signed);
+                    let narrow = narrow_width(&l.ty).or_else(|| narrow_width(&r.ty));
+                    let proven_in_width = match (narrow, l.range, r.range) {
+                        (Some(i), Some((a, b)), Some((c, d))) => {
+                            // Only the arithmetic with a derived range can be
+                            // proven here; division and shifts always wrap.
+                            let range = match operator.as_str() {
+                                "+" => Some((a + c, b + d)),
+                                "-" => Some((a - d, b - c)),
+                                "*" => {
+                                    let products = [a * c, a * d, b * c, b * d];
+                                    Some((
+                                        *products.iter().min().unwrap(),
+                                        *products.iter().max().unwrap(),
+                                    ))
+                                }
+                                _ => None,
+                            };
+                            match range {
+                                Some((lo, hi)) => {
+                                    let (min, max) = i.bounds();
+                                    l.exact && r.exact && lo >= min && hi <= max
+                                }
+                                None => false,
+                            }
+                        }
+                        _ => false,
+                    };
+                    let wrap = if matches!(operator.as_str(), "+" | "-" | "*" | "/" | "%")
+                        && l.ty != Ty::F64
+                        && r.ty != Ty::F64
+                        && !proven_in_width
+                        && !mul32
+                    {
+                        // `wrapping_*` on unsuffixed integer operands wraps at
+                        // Rust's default i32 — that is where the method
+                        // resolves — so the fallback width applies to the
+                        // wrapping operations only; plain unsuffixed
+                        // arithmetic keeps the lowering-time constant check
+                        // as its boundary.
+                        narrow
+                            .or_else(|| {
+                                (meta.get("rust_wrapping_op").is_some()
+                                    && (l.ty == Ty::LiteralInt || r.ty == Ty::LiteralInt))
+                                    .then(|| Integer::parse("i32").ok())
+                                    .flatten()
+                            })
+                            .map(|i| (i, meta.clone()))
+                    } else {
+                        None
+                    };
                     let numeric_operands = numeric(&l) || numeric(&r);
                     let float_divisor =
                         matches!(right.as_ref(), E::FloatLiteral { value,.. } if *value != 0.0);
-                    let fact = if l.ty == Ty::F64
+                    let mut fact = if l.ty == Ty::F64
                         && r.ty == Ty::F64
                         && matches!(operator.as_str(), "/" | "%")
                         && float_divisor
@@ -681,8 +925,173 @@ impl<'a> Check<'a> {
                             exact: l.exact && r.exact,
                         }
                     } else {
-                        binary(operator, l, r, ty)
+                        binary(operator, l.clone(), r.clone(), ty)
                     };
+                    // u32 * u32 is the one narrow multiply whose full product
+                    // (~1.8e19) overflows the guest i64, so the multiply
+                    // itself must wrap, not just its result (the #651
+                    // review): rewrite it into the rust.num kernel's
+                    // `mul_wrap`, which computes the product in i128 and
+                    // reduces mod 2^32. Constant products rustc refuses
+                    // (deny(arithmetic_overflow)) stay refused at source.
+                    if mul32 {
+                        if meta.get("rust_wrapping_op").is_none()
+                            && l.exact
+                            && r.exact
+                            && let (Some((lo1, hi1)), Some((lo2, hi2))) = (l.range, r.range)
+                            && lo1 == hi1
+                            && lo2 == hi2
+                            && lo1 * lo2 > u32::MAX as i128
+                        {
+                            return Err(error(
+                                meta,
+                                "constant arithmetic overflows u32; rustc refuses this at compile time (CRUSH-xps-8)",
+                            ));
+                        }
+                        if self.final_pass {
+                            self.pending_rustnum = Some((
+                                "mul_wrap".to_string(),
+                                Integer::parse("u32")?,
+                                meta.clone(),
+                            ));
+                        }
+                        fact = Fact {
+                            ty: Ty::Int(Integer::parse("u32")?),
+                            range: Some(Integer::parse("u32")?.bounds()),
+                            exact: true,
+                        };
+                    }
+                    // Shifts and division boundaries (CRUSH-xps-8, last
+                    // slice). rustc masks a shift count by the operand width
+                    // and wraps `<<` at that width — `1i32 << 33` is 2,
+                    // `200u8 << 33` is 144 — while an unsuffixed operand is
+                    // Rust's default i32. Counts and division the compiler
+                    // refuses outright are refused here at source instead of
+                    // silently computing something else.
+                    if matches!(operator.as_str(), "<<" | ">>") && meta.get(MASKED).is_none() {
+                        let width = narrow_width(&l.ty).or_else(|| match l.ty {
+                            Ty::Int(i) if i.bits == 64 => Some(i),
+                            // Rust's default integer type for an unsuffixed
+                            // operand.
+                            Ty::LiteralInt => Integer::parse("i32").ok(),
+                            _ => None,
+                        });
+                        if let Some(i) = width {
+                            if l.ty == Ty::LiteralInt
+                                && let Some((lo, hi)) = l.range
+                                && (lo < i32::MIN as i128 || hi > i32::MAX as i128)
+                            {
+                                return Err(error(
+                                    meta,
+                                    "unsuffixed shift operand does not fit i32 (Rust's default integer type); annotate the type",
+                                ));
+                            }
+                            if meta.get("rust_wrapping_op").is_none()
+                                && r.exact
+                                && let Some((lo, hi)) = r.range
+                                && lo == hi
+                                && !(0..i.bits as i128).contains(&lo)
+                            {
+                                return Err(error(
+                                    meta,
+                                    &format!(
+                                        "shift count {lo} is out of range for {}; rustc refuses this at compile time",
+                                        i.name
+                                    ),
+                                ));
+                            }
+                            // An i64 `<<` wraps at the bit pattern in rustc
+                            // -O, and the VM's checked SHL would raise at the
+                            // sign bit (the #650 review: `1i64 << 63` is
+                            // i64::MIN, not an overflow; shifts never check
+                            // the bits they shift out). Lower it to the
+                            // rust.num kernel's `shl_wrap`; the handler masks
+                            // the count like rustc -O does. `>>` is
+                            // arithmetic and never overflows.
+                            if *operator == "<<" && i.bits == 64 && i.signed {
+                                if self.final_pass {
+                                    self.pending_rustnum =
+                                        Some(("shl_wrap".to_string(), i, meta.clone()));
+                                }
+                                fact = Fact {
+                                    ty: Ty::Int(i),
+                                    range: Some(i.bounds()),
+                                    exact: true,
+                                };
+                            } else {
+                                // `b & (bits - 1)` is exactly the wrap-around
+                                // rustc -O emits for a runtime count.
+                                let mask = E::IntLiteral {
+                                    value: (i.bits - 1) as i64,
+                                    meta: Meta::new(),
+                                };
+                                let count: Box<E> = std::mem::replace(
+                                    right,
+                                    Box::new(E::IntLiteral {
+                                        value: 0,
+                                        meta: Meta::new(),
+                                    }),
+                                );
+                                **right = E::BinaryOp {
+                                    operator: "&".to_string(),
+                                    left: count,
+                                    right: Box::new(mask),
+                                    meta: Meta::new(),
+                                };
+                                meta.insert(MASKED.into(), json!(true));
+                                if *operator == "<<" {
+                                    self.pending_wrap = Some((i, meta.clone()));
+                                    fact = Fact {
+                                        ty: Ty::Int(i),
+                                        range: Some(i.bounds()),
+                                        exact: true,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    if matches!(operator.as_str(), "/" | "%")
+                        && meta.get("rust_wrapping_op").is_none()
+                        && let Some(i) = narrow_width(&l.ty)
+                            .or_else(|| narrow_width(&r.ty))
+                            .or_else(|| {
+                                // Unresolved integer operands are Rust's
+                                // default i32.
+                                (l.ty == Ty::LiteralInt || r.ty == Ty::LiteralInt)
+                                    .then(|| Integer::parse("i32").ok())
+                                    .flatten()
+                            })
+                    {
+                        if r.exact && r.range == Some((0, 0)) {
+                            return Err(error(
+                                meta,
+                                "constant division by zero; rustc refuses this at compile time",
+                            ));
+                        }
+                        if l.exact
+                            && r.exact
+                            && l.range == Some((i.bounds().0, i.bounds().0))
+                            && r.range == Some((-1, -1))
+                        {
+                            return Err(error(
+                                meta,
+                                &format!(
+                                    "constant {}::MIN {} -1; rustc refuses this at compile time",
+                                    i.name, operator
+                                ),
+                            ));
+                        }
+                    }
+                    if let Some((i, wrap_meta)) = wrap {
+                        // The wrapped result is canonical for its width by
+                        // construction, whatever the pre-wrap range was.
+                        self.pending_wrap = Some((i, wrap_meta));
+                        fact = Fact {
+                            ty: Ty::Int(i),
+                            range: Some(i.bounds()),
+                            exact: true,
+                        };
+                    }
                     if self.method_domain && self.final_pass && numeric_operands && !fact.exact {
                         return Err(crate::methods::error(
                             meta,
@@ -841,7 +1250,7 @@ impl<'a> Check<'a> {
                         "indirect calls need numeric argument provenance in a typed method program",
                     ));
                 }
-                if self.strict
+                if self.casts_active
                     && meta.get("rust_source_call") == Some(&json!(true))
                     && sig.is_none()
                 {
@@ -874,7 +1283,13 @@ impl<'a> Check<'a> {
                             "numeric call argument needs canonical value provenance before a typed method; unproven arithmetic is unsupported",
                         ));
                     }
-                    if ty.is_some() && !fact.exact && self.strict {
+                    // The provenance demand is a cast-domain rule: a
+                    // narrow-only program (i32/u32 hints, no casts) would
+                    // otherwise refuse every proven program that passes a
+                    // closure or an unproven value into a typed parameter —
+                    // unproven values still refuse at the arithmetic that
+                    // would need their width (#624).
+                    if ty.is_some() && !fact.exact && self.casts_active {
                         return Err(error(
                             meta,
                             if matches!(ty, Some(Ty::Int(_))) {
@@ -1174,7 +1589,74 @@ impl<'a> Check<'a> {
                 Fact::unknown(Ty::Unknown)
             }
             _ => anyhow::bail!("unsupported Rust numeric expression proof (CRUSH-xps-8)"),
-        })
+        };
+        if let Some((i, wrap_meta)) = self.pending_wrap.take() {
+            // Wrap the visited node: `a op b` becomes
+            // `__crush_rust_int_cast__(a op b, width, signed)` — the same
+            // expansion a source `as` cast lowers to, so every engine
+            // normalizes it identically. `rust_numeric_suffix` keeps the
+            // width visible to `peek` and to the cast proof.
+            let inner = std::mem::replace(
+                e,
+                E::BoolLiteral {
+                    value: false,
+                    meta: Meta::new(),
+                },
+            );
+            let mut meta = wrap_meta;
+            meta.insert("rust_numeric_suffix".into(), json!(i.name));
+            *e = E::Call {
+                function: CAST.to_string(),
+                args: vec![
+                    inner,
+                    E::IntLiteral {
+                        value: i.bits.into(),
+                        meta: Meta::new(),
+                    },
+                    E::BoolLiteral {
+                        value: i.signed,
+                        meta: Meta::new(),
+                    },
+                ],
+                meta,
+            };
+        }
+        if let Some((method, i, rn_meta)) = self.pending_rustnum.take() {
+            // Rewrite the visited binary node into the shared `rust.num`
+            // kernel call `[method, descriptor, left, right]`. The operands
+            // MOVE into the call, so each source operand is evaluated
+            // exactly once, and every engine runs the same i128/u64 kernel
+            // (both AOT backends embed this source verbatim).
+            let inner = std::mem::replace(
+                e,
+                E::BoolLiteral {
+                    value: false,
+                    meta: Meta::new(),
+                },
+            );
+            let E::BinaryOp { left, right, .. } = inner else {
+                anyhow::bail!("internal: rust.num rewrite over a non-binary node");
+            };
+            let mut meta = rn_meta;
+            meta.insert("rust_numeric_fact".into(), fact.json());
+            *e = E::CapabilityCall {
+                name: "rust.num".to_string(),
+                args: vec![
+                    E::StringLiteral {
+                        value: method,
+                        meta: Meta::new(),
+                    },
+                    E::StringLiteral {
+                        value: i.name.to_string(),
+                        meta: Meta::new(),
+                    },
+                    *left,
+                    *right,
+                ],
+                meta,
+            };
+        }
+        Ok(fact)
     }
 }
 
@@ -1193,6 +1675,15 @@ fn binary(op: &str, left: Fact, right: Fact, ty: Option<Integer>) -> Fact {
             exact: left.exact && right.exact,
         };
     }
+    // A width the caller derived from source (a peeked binding, a literal
+    // suffix, a parameter or cast target) is real provenance. When there is
+    // none, the `(LiteralInt, LiteralInt) => i32` fallback below is Rust's
+    // default-int guess, not a declared type: unproven arithmetic under it
+    // stays `LiteralInt` instead of minting an `Int(i32)` fact, so the
+    // narrow wrap/refusal treats it as unresolved rather than as declared
+    // i32 arithmetic (a closure's `w + 1` over an unbound `v * 10` must
+    // stay legacy, not refuse — #624).
+    let fallback = ty.is_none();
     let ty = ty.or_else(|| match (&left.ty, &right.ty) {
         (Ty::Int(i), _) | (_, Ty::Int(i)) => Some(*i),
         (Ty::LiteralInt, Ty::LiteralInt) => Integer::parse("i32").ok(),
@@ -1203,15 +1694,16 @@ fn binary(op: &str, left: Fact, right: Fact, ty: Option<Integer>) -> Fact {
     };
     let l = left.coerce(&Ty::Int(i));
     let r = right.coerce(&Ty::Int(i));
+    let unresolved = if fallback { Ty::LiteralInt } else { Ty::Int(i) };
     let (Some((a, b)), Some((c, d))) = (l.range, r.range) else {
-        return Fact::unknown(Ty::Int(i));
+        return Fact::unknown(unresolved);
     };
     if !l.exact || !r.exact {
-        return Fact::unknown(Ty::Int(i));
+        return Fact::unknown(unresolved);
     }
     let (min, _) = i.bounds();
     if matches!(op, "/" | "%") && (c <= 0 && d >= 0 || a <= min && b >= min && c <= -1 && d >= -1) {
-        return Fact::unknown(Ty::Int(i));
+        return Fact::unknown(unresolved);
     }
     let range = match op {
         "+" => (a + c, b + d),

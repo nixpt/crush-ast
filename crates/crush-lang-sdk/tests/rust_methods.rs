@@ -131,12 +131,25 @@ fn unknown_indirect_and_nested_numeric_arguments_are_source_refused() {
 }
 
 #[test]
-fn generic_arithmetic_cannot_erase_method_widths_or_wide_comparison_precision() {
-    for source in [
-        "fn main() { let x = 20u8.pow(2); println!(\"{}\", x + 200); }",
-        "fn main() { let x = 9007199254740992i64.pow(1); println!(\"{}\", x < 9007199254740993i64); }",
-    ] {
-        let e = format!("{:#}", compile_rust_source(source).unwrap_err());
-        assert!(e.contains("CRUSH-xps-13"), "{e}");
-    }
+fn wide_comparison_precision_still_refuses_generic_erasure() {
+    // i64 is not a wrapped width: a method result entering generic i64
+    // comparison would lose precision past 2^53, so it stays refused
+    // (CRUSH-xps-13).
+    let source = "fn main() { let x = 9007199254740992i64.pow(1); println!(\"{}\", x < 9007199254740993i64); }";
+    let e = format!("{:#}", compile_rust_source(source).unwrap_err());
+    assert!(e.contains("CRUSH-xps-13"), "{e}");
+}
+
+#[test]
+fn method_results_wrap_at_their_width_like_rustc_release() {
+    // #624: a method result entering typed arithmetic wraps at the
+    // receiver's width instead of erasing it — `20u8.pow(2) + 200` is 88
+    // in u8, exactly what `rustc --edition=2021 -O` prints.
+    let source = "fn main() { let x = 20u8.pow(2); println!(\"{}\", x + 200); }";
+    let program = compile_rust_source(source).unwrap();
+    let result = Runtime::new()
+        .with_host_caps(HostCapsBuilder::new().stdlib(true).build())
+        .run(&program)
+        .unwrap();
+    assert_eq!(result.output, "88\n");
 }

@@ -1433,3 +1433,34 @@ GitHub issue #370 asked for str.ord/str.chr, but conv.ord/conv.chr already exist
 Reason:
 A catchable VmError raised under an active try frame converts to a caught Value::Error through vm::raise_fault_to_handler, called by both the scheduler (the engine crush-run uses) and PortableVm, so catchability classification and unwind cannot drift between engines; FastVM shares the handler walk with its Throw opcode; JIT refuses loudly (fault dispatch not wired to handlers) and AOT already refuses try/catch. Quotas, capability-security, sys.exit, broken VM state, uncaught throws and polyglot block failures stay fatal.
 
+
+## 2026-12-04T00:24:06-06:00 — [STRATEGIC] [ADOPTED] Every release is a normal GitHub release marked latest, also before 1.0
+
+Reason:
+Pre-1.0 pre-releases left an old 0.11.1 shown as Latest on GitHub while 0.12/0.13 were current, and setup-crush, errand and capsule CI pin the newest release. crush update is unaffected: it picks by SemVer and ignores GitHub's prerelease flag. Owner decision 2026-12-04; v0.13.0 promoted by hand the same day.
+
+Artifacts: .github/workflows/artifacts.yml, scripts/bump-version.sh
+
+Author type: agent
+
+Rejected alternatives:
+- **keep pre-release until 1.0 and promote by hand**
+
+Outcome:
+artifacts.yml and scripts/bump-version.sh create releases with --latest
+
+
+## 2026-12-04T13:12:00-06:00 — [ARCHITECTURAL] [ADOPTED] Strings count Unicode characters everywhere; str.byte_len for UTF-8 bytes (#632 / CRUSH-467 / ruling 3)
+
+Supersedes:
+- `2026-09-04T03:27:05-05:00 — CRUSH-114: len()-on-string is byte length via shared crush_vm::str_len helper` (`decisions.md:613`)
+- `2026-10-30T21:26:43-05:00 — Unicode string semantics are engine-wide: chars for s[i], byte-length for len()` (`decisions.md:1332-1335`)
+
+Reason:
+Ruling 3 and GitHub issue #632 unify every string length and indexing surface on Unicode scalar values (`char` counts/indices): `len(s)` and `str.len(s)` (via shared `crush_vm::str_len::str_len`, plus AOT Rust `s.chars().count()` and AOT C `_utf8_char_len`), `str.substring`, `str.index_of`, `str.pad_left`/`str.pad_right`, `s[i]`, `s[a:b]`, and `str.char_at` all agree on character units so mixing `len(s)` / `str.index_of` with slicing never panics or cuts mid-codepoint on non-ASCII strings. Explicit UTF-8 byte length is available via `str.byte_len(s)` (stdlib `HostCap`; moving `str.byte_len` + adding `str.bytes` into VM built-in `caps.rs` remains tracked in CRUSH-486).
+
+Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/crush-lang-sdk/src/stdlib.rs, crates/crush-lang-sdk/src/caps.rs, crates/crush-aot/src/codegen.rs, crates/crush-aot/src/codegen_c.rs
+
+Author type: agent
+
+

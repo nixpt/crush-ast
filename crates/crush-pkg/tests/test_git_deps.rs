@@ -319,3 +319,308 @@ fn exactly_one_source_and_one_ref_are_required() {
         );
     }
 }
+
+/// Helper: create a git repo at `dir` with `capsule.toml` + `src/<entry>` and tag it.
+fn make_git_pkg(dir: &Path, manifest: &str, entry_rel: &str, src: &str, tag: &str) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("capsule.toml"), manifest).unwrap();
+    let entry_path = dir.join(entry_rel);
+    if let Some(p) = entry_path.parent() {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::write(&entry_path, src).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", tag]);
+    git(dir, &["tag", "-a", tag, "-m", tag]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn transitive_git_bundle_builds_runs_locks_and_works_offline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+
+    // 1. Leaf library repo (`bytes_leaf` @ v0.1.0)
+    let leaf_dir = tmp.path().join("bytes_leaf");
+    let leaf_sha = make_git_pkg(
+        &leaf_dir,
+        "[capsule]\nname = \"bytes_leaf\"\nversion = \"0.1.0\"\nentry = \"src/bytes_leaf.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n",
+        "src/bytes_leaf.crush",
+        "pub fn leaf_val() {\n    return 42\n}\n",
+        "v0.1.0",
+    );
+
+    // 2. Bundle repo (`my_bundle` @ v0.1.1) depending on `bytes_leaf` via git+tag
+    let bundle_dir = tmp.path().join("my_bundle");
+    let bundle_sha = make_git_pkg(
+        &bundle_dir,
+        &format!(
+            "[capsule]\nname = \"my_bundle\"\nversion = \"0.1.1\"\nentry = \"src/my_bundle.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n\n[[dependencies]]\nname = \"bytes_leaf\"\ngit = \"{}\"\ntag = \"v0.1.0\"\n",
+            url(&leaf_dir)
+        ),
+        "src/my_bundle.crush",
+        "import bytes_leaf\npub fn bundle_val() {\n    return bytes_leaf.leaf_val() + 1\n}\n",
+        "v0.1.1",
+    );
+
+    // 3. Consumer depending ONLY on `my_bundle`
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("capsule.toml"),
+        format!(
+            "[capsule]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.crush\"\nlanguage = \"crush\"\ncategory = \"cli\"\n\n[[dependencies]]\nname = \"my_bundle\"\ngit = \"{}\"\ntag = \"v0.1.1\"\n",
+            url(&bundle_dir)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.crush"),
+        "import my_bundle\nfn main() {\n    io.print(my_bundle.bundle_val())\n}\n",
+    )
+    .unwrap();
+
+    // First run resolves both direct (`my_bundle`) and transitive (`bytes_leaf`) deps.
+    let out = crush_pkg(&app, &cache, &["run"]);
+    assert!(out.status.success(), "{}", out_text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("43"),
+        "{}",
+        out_text(&out)
+    );
+
+    // capsule.lock pins BOTH direct and transitive commits.
+    let lock = std::fs::read_to_string(app.join("capsule.lock")).expect("capsule.lock written");
+    assert!(lock.contains(&leaf_sha), "lock missing leaf sha:\n{lock}");
+    assert!(
+        lock.contains(&bundle_sha),
+        "lock missing bundle sha:\n{lock}"
+    );
+
+    // Remove both source repos and verify `--offline` still builds & runs from cache + lock.
+    std::fs::remove_dir_all(&leaf_dir).unwrap();
+    std::fs::remove_dir_all(&bundle_dir).unwrap();
+    let offline = crush_pkg(&app, &cache, &["run", "--offline"]);
+    assert!(offline.status.success(), "{}", out_text(&offline));
+    assert!(
+        String::from_utf8_lossy(&offline.stdout).contains("43"),
+        "{}",
+        out_text(&offline)
+    );
+}
+
+#[test]
+fn diamond_git_dependency_with_same_tag_succeeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+
+    let leaf_dir = tmp.path().join("leaf");
+    make_git_pkg(
+        &leaf_dir,
+        "[capsule]\nname = \"leaf\"\nversion = \"0.1.0\"\nentry = \"src/leaf.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n",
+        "src/leaf.crush",
+        "pub fn val() {\n    return 7\n}\n",
+        "v0.1.0",
+    );
+
+    let mid_dir = tmp.path().join("mid");
+    make_git_pkg(
+        &mid_dir,
+        &format!(
+            "[capsule]\nname = \"mid\"\nversion = \"0.1.0\"\nentry = \"src/mid.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n\n[[dependencies]]\nname = \"leaf\"\ngit = \"{}\"\ntag = \"v0.1.0\"\n",
+            url(&leaf_dir)
+        ),
+        "src/mid.crush",
+        "import leaf\npub fn doubled() {\n    return leaf.val() * 2\n}\n",
+        "v0.1.0",
+    );
+
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("capsule.toml"),
+        format!(
+            "[capsule]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.crush\"\nlanguage = \"crush\"\ncategory = \"cli\"\n\n[[dependencies]]\nname = \"mid\"\ngit = \"{}\"\ntag = \"v0.1.0\"\n\n[[dependencies]]\nname = \"leaf\"\ngit = \"{}\"\ntag = \"v0.1.0\"\n",
+            url(&mid_dir),
+            url(&leaf_dir)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.crush"),
+        "import mid\nimport leaf\nfn main() {\n    io.print(mid.doubled() + leaf.val())\n}\n",
+    )
+    .unwrap();
+
+    let out = crush_pkg(&app, &cache, &["run"]);
+    assert!(out.status.success(), "{}", out_text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("21"),
+        "{}",
+        out_text(&out)
+    );
+    // Lockfile has exactly one entry for `leaf`.
+    let lock = std::fs::read_to_string(app.join("capsule.lock")).unwrap();
+    assert_eq!(lock.matches("name = \"leaf\"").count(), 1, "{lock}");
+}
+
+#[test]
+fn conflicting_transitive_git_tags_is_a_clear_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+
+    let leaf_dir = tmp.path().join("leaf");
+    make_git_pkg(
+        &leaf_dir,
+        "[capsule]\nname = \"leaf\"\nversion = \"0.1.0\"\nentry = \"src/leaf.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n",
+        "src/leaf.crush",
+        "pub fn val() {\n    return 1\n}\n",
+        "v0.1.0",
+    );
+    // Tag a v0.2.0 commit on `leaf`.
+    std::fs::write(
+        leaf_dir.join("src/leaf.crush"),
+        "pub fn val() {\n    return 2\n}\n",
+    )
+    .unwrap();
+    git(&leaf_dir, &["add", "-A"]);
+    git(&leaf_dir, &["commit", "-q", "-m", "v0.2.0"]);
+    git(&leaf_dir, &["tag", "-a", "v0.2.0", "-m", "v0.2.0"]);
+
+    let mid_dir = tmp.path().join("mid");
+    make_git_pkg(
+        &mid_dir,
+        &format!(
+            "[capsule]\nname = \"mid\"\nversion = \"0.1.0\"\nentry = \"src/mid.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n\n[[dependencies]]\nname = \"leaf\"\ngit = \"{}\"\ntag = \"v0.1.0\"\n",
+            url(&leaf_dir)
+        ),
+        "src/mid.crush",
+        "import leaf\npub fn get() {\n    return leaf.val()\n}\n",
+        "v0.1.0",
+    );
+
+    // Consumer asks for `mid` (which needs `leaf@v0.1.0`) AND `leaf@v0.2.0`.
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("capsule.toml"),
+        format!(
+            "[capsule]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.crush\"\nlanguage = \"crush\"\ncategory = \"cli\"\n\n[[dependencies]]\nname = \"mid\"\ngit = \"{}\"\ntag = \"v0.1.0\"\n\n[[dependencies]]\nname = \"leaf\"\ngit = \"{}\"\ntag = \"v0.2.0\"\n",
+            url(&mid_dir),
+            url(&leaf_dir)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.crush"),
+        "import mid\nfn main() {\n    io.print(mid.get())\n}\n",
+    )
+    .unwrap();
+
+    let out = crush_pkg(&app, &cache, &["build"]);
+    assert!(!out.status.success(), "expected conflict error");
+    let t = out_text(&out);
+    assert!(
+        t.contains("dependency 'leaf' conflict") && t.contains("tag:v0.1.0") && t.contains("tag:v0.2.0"),
+        "expected clear conflict message, got:\n{t}"
+    );
+}
+
+#[test]
+fn transitive_path_dependencies_resolve_relative_to_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+
+    let leaf = tmp.path().join("leaf");
+    std::fs::create_dir_all(leaf.join("src")).unwrap();
+    std::fs::write(
+        leaf.join("capsule.toml"),
+        "[capsule]\nname = \"leaf\"\nversion = \"0.1.0\"\nentry = \"src/leaf.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        leaf.join("src/leaf.crush"),
+        "pub fn num() {\n    return 99\n}\n",
+    )
+    .unwrap();
+
+    let mid = tmp.path().join("mid");
+    std::fs::create_dir_all(mid.join("src")).unwrap();
+    std::fs::write(
+        mid.join("capsule.toml"),
+        "[capsule]\nname = \"mid\"\nversion = \"0.1.0\"\nentry = \"src/mid.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n\n[[dependencies]]\nname = \"leaf\"\npath = \"../leaf\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mid.join("src/mid.crush"),
+        "import leaf\npub fn num_plus_one() {\n    return leaf.num() + 1\n}\n",
+    )
+    .unwrap();
+
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("capsule.toml"),
+        "[capsule]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.crush\"\nlanguage = \"crush\"\ncategory = \"cli\"\n\n[[dependencies]]\nname = \"mid\"\npath = \"../mid\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.crush"),
+        "import mid\nfn main() {\n    io.print(mid.num_plus_one())\n}\n",
+    )
+    .unwrap();
+
+    let out = crush_pkg(&app, &cache, &["run"]);
+    assert!(out.status.success(), "{}", out_text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("100"),
+        "{}",
+        out_text(&out)
+    );
+}
+
+#[test]
+fn dependency_cycle_is_rejected_with_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+
+    let a = tmp.path().join("a");
+    std::fs::create_dir_all(a.join("src")).unwrap();
+    std::fs::write(
+        a.join("capsule.toml"),
+        "[capsule]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/a.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n\n[[dependencies]]\nname = \"b\"\npath = \"../b\"\n",
+    )
+    .unwrap();
+    std::fs::write(a.join("src/a.crush"), "pub fn fa() { return 1 }\n").unwrap();
+
+    let b = tmp.path().join("b");
+    std::fs::create_dir_all(b.join("src")).unwrap();
+    std::fs::write(
+        b.join("capsule.toml"),
+        "[capsule]\nname = \"b\"\nversion = \"0.1.0\"\nentry = \"src/b.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n\n[[dependencies]]\nname = \"a\"\npath = \"../a\"\n",
+    )
+    .unwrap();
+    std::fs::write(b.join("src/b.crush"), "pub fn fb() { return 2 }\n").unwrap();
+
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("capsule.toml"),
+        "[capsule]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.crush\"\nlanguage = \"crush\"\ncategory = \"cli\"\n\n[[dependencies]]\nname = \"a\"\npath = \"../a\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.crush"),
+        "import a\nfn main() {\n    io.print(a.fa())\n}\n",
+    )
+    .unwrap();
+
+    let out = crush_pkg(&app, &cache, &["build"]);
+    assert!(!out.status.success(), "expected cycle error");
+    let t = out_text(&out);
+    assert!(
+        t.contains("dependency cycle detected: a -> b -> a"),
+        "expected cycle chain in error, got:\n{t}"
+    );
+}

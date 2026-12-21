@@ -45,6 +45,7 @@ pub mod db;
 #[cfg(feature = "native-plugins")]
 pub mod differential;
 pub mod fs_backend;
+pub mod fs_handles;
 mod fs_tools;
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -54,6 +55,7 @@ pub mod host_caps;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod repl;
+pub mod repl_capsule;
 #[cfg(feature = "repl-helper")]
 pub mod repl_helper;
 pub mod repl_util;
@@ -62,6 +64,8 @@ pub mod runtime;
 pub mod sbl;
 pub mod stdlib;
 pub mod task;
+#[cfg(feature = "term")]
+pub mod term;
 mod text_tools;
 pub mod theme;
 #[cfg(any(feature = "db", feature = "stdlib"))]

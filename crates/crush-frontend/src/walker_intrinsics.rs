@@ -193,6 +193,24 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         ret: R::Any,
     },
     Builtin {
+        // CRUSH-347: the presence probe for computed keys. The strict/silent
+        // pair is `m[k]` (loud on absent) and `m.field` (null on absent);
+        // this asks instead of guessing.
+        name: "has_key",
+        min_args: 2,
+        max_args: 2,
+        ret: R::Bool,
+    },
+    Builtin {
+        // CRUSH-347: `map_get(m, k, default)` — the value when `k` is present
+        // (even when that value is null), else the default. Typed `Any` so a
+        // `null` default composes with the optional/null handling.
+        name: "map_get",
+        min_args: 3,
+        max_args: 3,
+        ret: R::Any,
+    },
+    Builtin {
         name: "array.push",
         min_args: 2,
         max_args: 2,

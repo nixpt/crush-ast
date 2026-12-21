@@ -191,6 +191,38 @@ Two build-time features decide which of those flags exist (CRUSH-264):
   `--features db` (`cargo install crush-lang-sdk --features db`), then run with
   `--db PATH`. `crush-run caps` says so when it is missing.
 
+Terminal capabilities (the `term` cargo feature, on by default; crossterm
+supplies the terminal size and TTY check) are one grant for games and TUIs
+(#636):
+
+| flag | capabilities | builder |
+|---|---|---|
+| `--term` | `term.read_key(timeout_ms)`, `term.raw(bool)`, `term.size()` | `HostCapsBuilder::term(true)` |
+
+`term.read_key` returns browser-style key names — the same vocabulary
+crush-gui's `ui.*` key events use: `Enter`, `Escape`, `Tab`, `Backspace`,
+`ArrowUp`/`Down`/`Left`/`Right`, `Home`, `End`, `PageUp`, `PageDown`,
+`Delete`, `F1`…`F12`, single characters as themselves, modifiers as lowercase
+prefixes (`ctrl+c`, `alt+Enter`, `shift+ArrowUp`), and `"resize"` on a
+terminal resize. `0` polls (null when nothing is buffered), a positive value
+waits that many milliseconds, negative blocks. Terminal and pipe input go
+through one decoder and one stdin queue, shared with `io.read` and
+`io.read_line`: mix them freely — read a name with `io.read_line()`, then the
+keys that follow, or read keys and then the rest of that line, and no input is
+lost either way. Tests script keys with `printf 'a\x1b[A' |` or with
+`HostCapsBuilder::term_input`. `term.size` returns the classic
+80×24 default when there is no terminal to ask. The host restores the
+terminal (raw mode off, cursor shown) on normal exit, error and panic — and on
+SIGINT/SIGTERM/SIGHUP/SIGQUIT from outside (SIGKILL cannot be caught) —
+wrap the run in `crush_lang_sdk::term::TermGuard` (`crush-run --term` and
+`crush-pkg run --term` do); while raw mode is on, Ctrl-C is the key
+`"ctrl+c"` and the program decides what it means.
+
+`io.flush()` (ambient, like `io.write`) asks the host to push everything
+written so far to the real output: streaming runners flush per part, so
+`io.write` frames without a newline show during `time.sleep` under
+`crush-run` and `crush-pkg run`.
+
 Time units: `time.now` is Unix **seconds**; `time.now_ms` is **milliseconds**.
 exosphere/nanovm's `time.now` was milliseconds, so a ported program that
 subtracts or compares it needs `time.now_ms`.

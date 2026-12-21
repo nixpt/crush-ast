@@ -41,3 +41,21 @@ vs the realpath'd `python3` binary).
 ## Results log
 
 Append a row set here after material AOT / Python-walker changes land.
+
+### 2026-12-03 — PR #602 Phase 1 (`2109eab4` over `d8c67d32`), CPython 3.14.10, Linux x86_64
+
+Hardware/toolchain: AMD Ryzen 9 8940HX (32 threads), `gcc 16.2.1`, `clang 23.1.5`, `rustc 1.100.0`, CPython 3.14.10.
+Flat `Option<RuntimeValue>` local slots in `aot-rust` (replacing per-function `HashMap<String, RuntimeValue>`):
+
+| program | n | CPython 3.14.10 | AOT rustc | AOT gcc | AOT clang |
+|---|---|---|---|---|---|
+| fib | 5 (startup) | 6.9 ms | **0.6** | **0.6** | **0.6** |
+| fib | 30 | 66.9 ms | 228.6 | **64.4** | 85.1 |
+| loop | 10 (startup) | 7.2 ms | **0.5** | 0.7 | 0.6 |
+| loop | 20,000,000 | 2095.4 ms | 2319.7 | 785.0 | **636.7** |
+| sieve | 10 (startup) | 7.6 ms | **0.6** | **0.6** | **0.6** |
+| sieve | 2,000,000 | **210.5 ms** | 695.8 | 269.4 | 330.9 |
+
+Peak RSS: 17.2 MiB small (all); sieve 2M: CPython 24.9 MiB, AOT gcc 35.8 MiB, AOT clang 33.3 MiB, AOT rustc 48.4 MiB.
+Artifacts: AOT gcc/clang 0.44–0.46 MiB, AOT rustc 2.52–2.55 MiB.
+(Note: earlier 2026-10-12 entries were recorded on different hardware and are not directly comparable.) See [`../PATH-ANALYSIS.md`](../PATH-ANALYSIS.md) for why `aot-rust` still trails `aot-gcc`/`aot-clang` and what separates AOT C from V8.

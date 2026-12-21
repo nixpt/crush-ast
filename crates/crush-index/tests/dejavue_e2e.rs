@@ -6,8 +6,8 @@
 //! fixed timeline NDJSON string (no on-disk I/O — hermetic, runnable
 //! in parallel).
 
+use crush_index::dejavue::{build_annotation_links, parse_timeline_str, DejavueEvent};
 use crush_index::CrushIndex;
-use crush_index::dejavue::{DejavueEvent, build_annotation_links, parse_timeline_str};
 use std::collections::HashMap;
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// Build a `DejavueEvent` with the supplied timestamp + decision_title.
 /// Other fields left None.
 fn fixed_decision(ts: &str, title: &str) -> DejavueEvent {
-    let ts = chrono::DateTime::parse_from_rfc3339(ts).expect("test fixture ts is valid");
+    let ts = kaal::compat::DateTime::parse_from_rfc3339(ts).expect("test fixture ts is valid");
     DejavueEvent {
         ts,
         event: "decision".to_string(),
@@ -106,7 +106,7 @@ fn build_annotation_links_skips_non_decision_events() {
     // branch explicitly).
     let events = vec![
         DejavueEvent {
-            ts: chrono::DateTime::parse_from_rfc3339("2026-04-01T00:00:00-05:00").unwrap(),
+            ts: kaal::compat::DateTime::parse_from_rfc3339("2026-04-01T00:00:00-05:00").unwrap(),
             event: "file_changed".to_string(),
             agent: None,
             branch: None,
@@ -191,7 +191,7 @@ fn annotation_history_filters_non_decision_events_via_link_layer() {
     let events = vec![
         // file_changed with a decision_title that should be IGNORED
         DejavueEvent {
-            ts: chrono::DateTime::parse_from_rfc3339("2026-04-01T00:00:00-05:00").unwrap(),
+            ts: kaal::compat::DateTime::parse_from_rfc3339("2026-04-01T00:00:00-05:00").unwrap(),
             event: "file_changed".to_string(),
             decision_title: Some("ignored-title".to_string()),
             agent: None,

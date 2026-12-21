@@ -55,6 +55,8 @@ pub struct FastVM {
     pub optimizer: crate::ai_optimizer::VmOptimizer,
     /// Instructions executed since last GC
     pub instructions_since_gc: usize,
+    /// Monotonic step counter for wall-clock deadline checks (never reset by GC).
+    wall_check_steps: u64,
 }
 
 impl FastVM {
@@ -83,6 +85,7 @@ impl FastVM {
             arena: Arena::new(),
             optimizer: crate::ai_optimizer::VmOptimizer::new(),
             instructions_since_gc: 0,
+            wall_check_steps: 0,
         }
     }
 
@@ -187,6 +190,15 @@ impl FastVM {
             }
 
             self.instructions_since_gc += 1;
+            self.wall_check_steps = self.wall_check_steps.wrapping_add(1);
+            if self
+                .wall_check_steps
+                .is_multiple_of(crate::wall::CHECK_EVERY as u64)
+                && let Some((deadline, limit_ms)) = crate::wall::current()
+                && crate::wall::check(deadline, limit_ms).is_err()
+            {
+                return FastYield::Error(FastError::ResourceLimitExceeded);
+            }
             // Periodically check AI model if we should GC
             if self.instructions_since_gc.is_multiple_of(64) {
                 let current_mem = self.arena.get_memory_usage() as f32;
@@ -383,13 +395,14 @@ pub fn resolve_host_request_with_quotas(
         if crate::ai_args::stack_argc(payload) > 0 {
             return None;
         }
+        let budget_ms = crate::wall::remaining_ms_checked(quotas.max_wall_time_ms).ok()?;
         let value = crate::ai_args::dispatch(
             kind,
             payload,
             Vec::new(),
             Some(caps),
             quotas,
-            quotas.max_wall_time_ms,
+            budget_ms,
         )
         .ok()?;
         return flat_value(value);
@@ -398,8 +411,8 @@ pub fn resolve_host_request_with_quotas(
     // to return a fixed `{ok:true,...}` string without calling it, so a failing
     // handler looked like success). A handler error is `None`: this seam has no
     // error channel, and `dom_request_denied` names the ungranted case.
-    let value =
-        crate::dom_args::dispatch(kind, Some(caps), quotas, quotas.max_wall_time_ms).ok()?;
+    let budget_ms = crate::wall::remaining_ms_checked(quotas.max_wall_time_ms).ok()?;
+    let value = crate::dom_args::dispatch(kind, Some(caps), quotas, budget_ms).ok()?;
     flat_value(value)
 }
 
@@ -968,5 +981,69 @@ mod tests {
             "Rethrow through 3 functions: expected Int(7), got {:?}",
             result
         );
+    }
+
+    #[test]
+    fn fastvm_respects_wall_clock_deadline() {
+        // Infinite loop: JMP 0
+        let program = make_simple_program(vec![FastInstr::new(FastOp::Jump, 0, 0)]);
+        let mut vm = make_vm(program);
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(5))
+            .unwrap_or_else(std::time::Instant::now);
+        let _guard = crate::wall::enter(past, 5);
+        let result = vm.run(10_000);
+        assert_eq!(
+            result,
+            FastYield::Error(FastError::ResourceLimitExceeded),
+            "FastVM must honor active wall-clock deadline"
+        );
+    }
+
+    #[test]
+    fn fastvm_wall_check_is_decoupled_from_gc_counter() {
+        let program = make_simple_program(vec![FastInstr::new(FastOp::Jump, 0, 0)]);
+        let mut vm = make_vm(program);
+        // Start just before CHECK_EVERY on wall_check_steps while instructions_since_gc is 0.
+        vm.wall_check_steps = (crate::wall::CHECK_EVERY as u64) - 1;
+        vm.instructions_since_gc = 0;
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(5))
+            .unwrap_or_else(std::time::Instant::now);
+        let _guard = crate::wall::enter(past, 5);
+        let result = vm.run(1);
+        assert_eq!(
+            result,
+            FastYield::Error(FastError::ResourceLimitExceeded),
+            "wall check must trigger on wall_check_steps even when instructions_since_gc was reset"
+        );
+    }
+
+    #[test]
+    fn resolve_host_request_rejects_expired_wall_deadline() {
+        struct PanicCap(&'static str);
+        impl crate::host::HostCap for PanicCap {
+            fn spec(&self) -> crate::host::HostCapSpec {
+                crate::host::HostCapSpec {
+                    name: self.0.to_string(),
+                    argc: None,
+                    returns: true,
+                }
+            }
+            fn call(&self, _args: Vec<crate::vm::Value>) -> Result<Option<crate::vm::Value>, String> {
+                panic!("cap {} must not be invoked after wall-clock expiry", self.0);
+            }
+        }
+        let mut caps = crate::host::HostCaps::new();
+        caps.register(Box::new(PanicCap("ai_native.query")));
+        let quotas = crate::vm::Quotas::default();
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(5))
+            .unwrap_or_else(std::time::Instant::now);
+        let _guard = crate::wall::enter(past, 5);
+        let req = HostRequest::AiQuery {
+            args: serde_json::Value::Null,
+        };
+        assert!(resolve_host_request_with_quotas(&req, Some(&caps), &quotas).is_none());
     }
 }

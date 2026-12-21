@@ -16,10 +16,10 @@
 //!
 //! All six tests pin `today = 2026-06-20` via `with_codebase_at` so
 //! the temporal-shape asserts reproduce deterministically regardless
-//! of `chrono::Utc::now()` at test time.
+//! of `kaal::compat::Utc::now()` at test time.
 
-use chrono::NaiveDate;
 use crush_lang_sdk::Runtime;
+use kaal::compat::NaiveDate;
 
 fn pin_today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 6, 20).expect("hard-coded date is valid")

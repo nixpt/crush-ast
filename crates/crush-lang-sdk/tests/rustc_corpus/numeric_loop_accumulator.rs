@@ -1,0 +1,1 @@
+fn main() { let mut s: i32 = 0; for i in 0..10 { s = s + i; } println!("{}", s); }

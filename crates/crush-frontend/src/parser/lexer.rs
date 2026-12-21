@@ -114,6 +114,11 @@ pub enum Token {
     And(SourceLocation),         // &&
     Or(SourceLocation),          // ||
     Not(SourceLocation),         // !
+    BitAnd(SourceLocation),      // &   (CRUSH-378)
+    BitXor(SourceLocation),      // ^   (CRUSH-378)
+    BitNot(SourceLocation),      // ~   (CRUSH-378)
+    Shl(SourceLocation),         // <<  (CRUSH-378)
+    Shr(SourceLocation),         // >>  (CRUSH-378)
     Assign(SourceLocation),      // =
     Pipe(SourceLocation),        // |>
     Bar(SourceLocation),         // |   (lambda parameters)
@@ -256,6 +261,11 @@ impl Token {
             Token::And(_) => "`&&`".to_string(),
             Token::Or(_) => "`||`".to_string(),
             Token::Not(_) => "`!`".to_string(),
+            Token::BitAnd(_) => "`&`".to_string(),
+            Token::BitXor(_) => "`^`".to_string(),
+            Token::BitNot(_) => "`~`".to_string(),
+            Token::Shl(_) => "`<<`".to_string(),
+            Token::Shr(_) => "`>>`".to_string(),
             Token::Assign(_) => "`=`".to_string(),
             Token::Pipe(_) => "`|>`".to_string(),
             Token::Bar(_) => "`|`".to_string(),
@@ -306,6 +316,53 @@ pub struct Lexer {
     /// `not` are field names (`obj.not(1)`), not operators; the punctuation
     /// spellings `&&`/`||`/`!` never are (CRUSH-394).
     after_dot: bool,
+}
+
+/// How comments start in a polyglot block's language, for the body scan.
+///
+/// The body scan tracks string literals so braces inside them don't
+/// unbalance the brace count. It must not track a quote that opens no
+/// string at all: a `'` inside a comment used to open a bogus string
+/// span that swallowed code until the next quote, corrupting the brace
+/// count or running to EOF — five node-corpus programs were false-loud
+/// as `@javascript` blocks because of it (crush-ast#616). Comment
+/// starts are keyed by the block's `@<lang>`; a language this table
+/// doesn't know keeps the quote-only scan.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentStyle {
+    /// `//` to end of line and `/* … */` (JS/TS, Rust, C, Go, Zig, Dart, Java).
+    Slash,
+    /// `#` to end of line, anywhere outside a string (Python).
+    Hash,
+    /// `#` to end of line where a comment can start a word (Bash/Zsh:
+    /// `echo a#b` is one word, `echo a #b` comments out `#b`).
+    HashAtWordStart,
+    /// No comment syntax known to this table — quotes are tracked
+    /// everywhere, as before.
+    None,
+}
+
+fn comment_style(lang: &str) -> CommentStyle {
+    match lang {
+        "javascript" | "js" | "typescript" | "ts" | "jsx" | "tsx" | "rust" | "rs" | "c" | "cpp"
+        | "cxx" | "go" | "zig" | "dart" | "java" => CommentStyle::Slash,
+        "python" | "py" => CommentStyle::Hash,
+        "bash" | "sh" | "zsh" | "shell" => CommentStyle::HashAtWordStart,
+        _ => CommentStyle::None,
+    }
+}
+
+/// `#` starts a Bash/Zsh comment only where a word could start: at the
+/// body's opening brace, after whitespace, or after a word separator.
+/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count).
+fn hash_starts_a_word(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(c) => matches!(
+            c,
+            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}' | '<' | '>'
+        ),
+    }
 }
 
 impl Lexer {
@@ -375,6 +432,8 @@ impl Lexer {
                     },
                 ));
             } else if ch == '\\' {
+                let esc_line = self.line;
+                let esc_col = self.col;
                 self.advance();
                 match self.advance() {
                     Some('n') => value.push('\n'),
@@ -383,6 +442,8 @@ impl Lexer {
                     Some('\\') => value.push('\\'),
                     Some('"') => value.push('"'),
                     Some('\'') => value.push('\''),
+                    Some('u') => value.push(self.read_unicode_escape(false, esc_line, esc_col)?),
+                    Some('U') => value.push(self.read_unicode_escape(true, esc_line, esc_col)?),
                     Some(c) => value.push(c),
                     None => {
                         return Err(ParseError::UnterminatedString {
@@ -400,6 +461,85 @@ impl Lexer {
         Err(ParseError::UnterminatedString {
             line: start_line,
             col: start_col,
+        })
+    }
+
+    /// Parse `\uXXXX`, `\u{X..XXXXXX}`, or `\UXXXXXXXX` Unicode scalar escape.
+    fn read_unicode_escape(
+        &mut self,
+        long_form: bool,
+        line: usize,
+        col: usize,
+    ) -> Result<char, ParseError> {
+        let mut hex = String::new();
+        if !long_form && self.peek() == Some('{') {
+            self.advance(); // consume '{'
+            let mut closed = false;
+            while let Some(c) = self.peek() {
+                if c == '}' {
+                    self.advance();
+                    closed = true;
+                    break;
+                }
+                if c.is_ascii_hexdigit() && hex.len() < 6 {
+                    hex.push(c);
+                    self.advance();
+                } else {
+                    return Err(ParseError::UnexpectedToken {
+                        line,
+                        col,
+                        msg: format!("invalid unicode escape `\\u{{{hex}{c}...`"),
+                    });
+                }
+            }
+            if !closed {
+                return Err(ParseError::UnexpectedToken {
+                    line,
+                    col,
+                    msg: format!("unterminated unicode escape `\\u{{{hex}`"),
+                });
+            }
+            if hex.is_empty() {
+                return Err(ParseError::UnexpectedToken {
+                    line,
+                    col,
+                    msg: "empty unicode escape `\\u{}`".to_string(),
+                });
+            }
+        } else {
+            let expected = if long_form { 8 } else { 4 };
+            let prefix = if long_form { "\\U" } else { "\\u" };
+            for _ in 0..expected {
+                match self.advance() {
+                    Some(c) if c.is_ascii_hexdigit() => hex.push(c),
+                    _ => {
+                        return Err(ParseError::UnexpectedToken {
+                            line,
+                            col,
+                            msg: format!(
+                                "invalid unicode escape `{prefix}{hex}`: expected {expected} hex digits"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        let code = u32::from_str_radix(&hex, 16).map_err(|_| ParseError::UnexpectedToken {
+            line,
+            col,
+            msg: format!("invalid unicode escape hex `{hex}`"),
+        })?;
+        if code == 0 {
+            return Err(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: "NUL unicode escape (U+0000) is not supported in string literals".to_string(),
+            });
+        }
+        char::from_u32(code).ok_or_else(|| ParseError::UnexpectedToken {
+            line,
+            col,
+            msg: format!("invalid unicode scalar value U+{code:04X}"),
         })
     }
 
@@ -696,7 +836,9 @@ impl Lexer {
     /// `{`, the body up to the matching closing `}` is consumed as a single
     /// `LangBody` token. String literals inside the body (single/double/
     /// backtick quotes, plus Python triple quotes) are tracked so braces
-    /// inside strings don't unbalance the count.
+    /// inside strings don't unbalance the count — and so are the language's
+    /// comments, since a quote in a comment opens no string (see
+    /// `comment_style`).
     fn maybe_consume_polyglot_body(
         &mut self,
         id: String,
@@ -823,7 +965,7 @@ impl Lexer {
             col: self.col,
         };
         self.advance(); // consume opening '{'
-        let body = self.read_lang_body(brace_loc)?;
+        let body = self.read_lang_body(brace_loc, &id)?;
         self.pending = Some(Token::LangBody(body, brace_loc, deps, outputs));
         Ok(Token::AtIdent(id, at_location))
     }
@@ -1010,9 +1152,13 @@ impl Lexer {
     /// Read the raw body of a polyglot block starting at depth 1 (caller
     /// has already consumed the opening `{`). Returns the body text with
     /// the closing `}` consumed but not included.
-    fn read_lang_body(&mut self, start: SourceLocation) -> Result<String, ParseError> {
+    fn read_lang_body(&mut self, start: SourceLocation, lang: &str) -> Result<String, ParseError> {
+        let comments = comment_style(lang);
         let mut body = String::new();
         let mut depth: usize = 1;
+        // The last character scanned outside a string or comment, for the
+        // word-start check `CommentStyle::HashAtWordStart` needs.
+        let mut prev: Option<char> = None;
 
         while let Some(ch) = self.peek() {
             match ch {
@@ -1020,6 +1166,7 @@ impl Lexer {
                     depth += 1;
                     body.push(ch);
                     self.advance();
+                    prev = Some(ch);
                 }
                 '}' => {
                     depth -= 1;
@@ -1029,6 +1176,7 @@ impl Lexer {
                     }
                     body.push(ch);
                     self.advance();
+                    prev = Some(ch);
                 }
                 '"' | '\'' => {
                     let quote = ch;
@@ -1037,13 +1185,30 @@ impl Lexer {
                     } else {
                         self.consume_quoted(&mut body, quote)?;
                     }
+                    prev = Some(quote);
                 }
                 '`' => {
                     self.consume_quoted(&mut body, '`')?;
+                    prev = Some('`');
+                }
+                '/' if comments == CommentStyle::Slash && self.peek_ahead(1) == Some('/') => {
+                    self.consume_line_comment(&mut body);
+                    prev = None;
+                }
+                '/' if comments == CommentStyle::Slash && self.peek_ahead(1) == Some('*') => {
+                    self.consume_block_comment(&mut body)?;
+                    prev = None;
+                }
+                '#' if comments == CommentStyle::Hash
+                    || (comments == CommentStyle::HashAtWordStart && hash_starts_a_word(prev)) =>
+                {
+                    self.consume_line_comment(&mut body);
+                    prev = None;
                 }
                 _ => {
                     body.push(ch);
                     self.advance();
+                    prev = Some(ch);
                 }
             }
         }
@@ -1106,6 +1271,44 @@ impl Lexer {
         })
     }
 
+    /// Consume a line comment (`// …` or `# …`) verbatim, up to but not
+    /// including the newline — the main scan pushes that itself.
+    fn consume_line_comment(&mut self, body: &mut String) {
+        while let Some(ch) = self.peek() {
+            if ch == '\n' {
+                break;
+            }
+            body.push(ch);
+            self.advance();
+        }
+    }
+
+    /// Consume a `/* … */` block comment verbatim, delimiters included.
+    fn consume_block_comment(&mut self, body: &mut String) -> Result<(), ParseError> {
+        let open_line = self.line;
+        let open_col = self.col;
+        for _ in 0..2 {
+            if let Some(ch) = self.peek() {
+                body.push(ch);
+                self.advance();
+            }
+        }
+        while let Some(ch) = self.peek() {
+            body.push(ch);
+            self.advance();
+            if ch == '*' && self.peek() == Some('/') {
+                body.push('/');
+                self.advance();
+                return Ok(());
+            }
+        }
+        Err(ParseError::UnexpectedToken {
+            line: open_line,
+            col: open_col,
+            msg: "unterminated block comment (no `*/` before the end of the block)".to_string(),
+        })
+    }
+
     pub fn next_token(&mut self) -> Result<Token, ParseError> {
         let token = self.next_token_inner()?;
         self.after_dot = matches!(token, Token::Dot(_));
@@ -1138,6 +1341,20 @@ impl Lexer {
             '\n' => {
                 self.advance();
                 Ok(Token::Newline(location))
+            }
+            // #557: `"""..."""` / `'''...'''` are not in the language (the guide:
+            // "Triple-quoted strings are parse errors"). Lexed as quotes they
+            // became `""`, `"..."`, `""` and ran as the empty string; refuse
+            // them at the opening quote instead.
+            '"' | '\'' if self.peek_ahead(1) == Some(ch) && self.peek_ahead(2) == Some(ch) => {
+                Err(ParseError::UnexpectedToken {
+                    line: location.line,
+                    col: location.col,
+                    msg: format!(
+                        "triple-quoted strings ({ch}{ch}{ch}...{ch}{ch}{ch}) are not supported; \
+                         use a {ch}...{ch} string, which may span lines"
+                    ),
+                })
             }
             '"' => self.read_string(),
             '\'' => self.read_quoted('\''),
@@ -1261,7 +1478,10 @@ impl Lexer {
             }
             '<' => {
                 self.advance();
-                if self.peek() == Some('=') {
+                if self.peek() == Some('<') {
+                    self.advance();
+                    Ok(Token::Shl(location))
+                } else if self.peek() == Some('=') {
                     self.advance();
                     Ok(Token::Lte(location))
                 } else {
@@ -1270,7 +1490,10 @@ impl Lexer {
             }
             '>' => {
                 self.advance();
-                if self.peek() == Some('=') {
+                if self.peek() == Some('>') {
+                    self.advance();
+                    Ok(Token::Shr(location))
+                } else if self.peek() == Some('=') {
                     self.advance();
                     Ok(Token::Gte(location))
                 } else {
@@ -1283,8 +1506,16 @@ impl Lexer {
                     self.advance();
                     Ok(Token::And(location))
                 } else {
-                    Ok(Token::Ident("&".to_string(), location)) // Single & as ident for now
+                    Ok(Token::BitAnd(location))
                 }
+            }
+            '^' => {
+                self.advance();
+                Ok(Token::BitXor(location))
+            }
+            '~' => {
+                self.advance();
+                Ok(Token::BitNot(location))
             }
             '|' => {
                 self.advance();
@@ -1546,6 +1777,59 @@ mod tests {
             lexer.next_token().unwrap(),
             Token::Arrow(SourceLocation { line: 1, col: 34 })
         );
+    }
+
+    #[test]
+    fn test_lex_bitwise_operators() {
+        // CRUSH-378: `& | ^ << >> ~` lex as their own tokens. `|` stays
+        // Bar (lambda delimiters share the spelling); `&&`, `||`, `|>`,
+        // `<=`, `>=` keep their two-char tokens, and a bare `<`/`>` is
+        // still a comparison, not half a shift.
+        let mut lexer = Lexer::new("& | ^ << >> ~");
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::BitAnd(SourceLocation { line: 1, col: 1 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::Bar(SourceLocation { line: 1, col: 3 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::BitXor(SourceLocation { line: 1, col: 5 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::Shl(SourceLocation { line: 1, col: 7 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::Shr(SourceLocation { line: 1, col: 10 })
+        );
+        assert_eq!(
+            lexer.next_token().unwrap(),
+            Token::BitNot(SourceLocation { line: 1, col: 13 })
+        );
+        assert!(matches!(lexer.next_token().unwrap(), Token::EOF(_)));
+
+        let mut lexer = Lexer::new("a&b && c||d |> e <= f >= g < h > i");
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::BitAnd(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::And(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Or(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Pipe(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Lte(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Gte(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Lt(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Gt(_)));
+        assert!(matches!(lexer.next_token().unwrap(), Token::Ident(..)));
     }
 
     #[test]
@@ -1852,5 +2136,196 @@ mod tests {
             lexer.next_token().unwrap(),
             Token::Int(2, SourceLocation { line: 1, col: 1 })
         );
+    }
+
+    /// The error a triple quote at `(line, col)` must produce (#557).
+    fn assert_triple_quote_error(result: Result<Token, ParseError>, at: (usize, usize)) {
+        match result {
+            Err(ParseError::UnexpectedToken { line, col, msg }) => {
+                assert_eq!((line, col), at);
+                assert!(msg.contains("triple-quoted strings"), "{msg}");
+            }
+            other => panic!("expected a triple-quote error, got {other:?}"),
+        }
+    }
+
+    /// #557: `"""hello"""` used to lex as `""`, `"hello"`, `""` and run as the
+    /// empty string. A triple quote is refused at the opening quote.
+    #[test]
+    fn test_lex_triple_double_quote_is_error() {
+        let mut lexer = Lexer::new(r#"let s = """hello""""#);
+        for _ in 0..3 {
+            lexer.next_token().unwrap(); // let s =
+        }
+        assert_triple_quote_error(lexer.next_token(), (1, 9));
+    }
+
+    #[test]
+    fn test_lex_triple_single_quote_is_error() {
+        let mut lexer = Lexer::new("\n  '''x'''");
+        lexer.next_token().unwrap(); // newline
+        assert_triple_quote_error(lexer.next_token(), (2, 3));
+    }
+
+    /// The empty string, and an escaped quote right after the opening quote,
+    /// are not triple quotes.
+    #[test]
+    fn test_lex_empty_and_escaped_quote_strings_unaffected() {
+        let mut lexer = Lexer::new(r#""" '' "\"\"" '\'\''"#);
+        let strings: Vec<String> = (0..4)
+            .map(|_| match lexer.next_token().unwrap() {
+                Token::String(s, _) => s,
+                other => panic!("expected a string, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(strings, ["", "", "\"\"", "''"]);
+    }
+
+    #[test]
+    fn test_lex_unicode_escapes() {
+        let mut lexer = Lexer::new(r#""caf\u00e9" "\U0001F600" "\u{1F600}""#);
+        let strings: Vec<String> = (0..3)
+            .map(|_| match lexer.next_token().unwrap() {
+                Token::String(s, _) => s,
+                other => panic!("expected a string, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(strings, ["café", "😀", "😀"]);
+    }
+
+    #[test]
+    fn test_lex_invalid_unicode_escapes_error() {
+        for bad in [
+            r#""\u00""#,
+            r#""\uZZZZ""#,
+            r#""\uD800""#,
+            r#""\u{}""#,
+            r#""\u{110000}""#,
+            r#""\u{41"#,
+            r#""\U0001""#,
+            r#""C:\Users\name""#,
+            r#""\user""#,
+            r#""a\u0000b""#,
+            r#""\u{0}""#,
+            r#""\U00000000""#,
+        ] {
+            let mut lexer = Lexer::new(bad);
+            assert!(
+                lexer.next_token().is_err(),
+                "expected error for invalid escape {bad}"
+            );
+        }
+    }
+
+    /// crush-ast#616: a `'` inside a JS comment must not open a string span.
+    /// It used to swallow code until the next quote, and the capture failed
+    /// with `Unterminated string` (or cut the body at the wrong `}`) — five
+    /// node-corpus programs were false-loud as `@javascript` blocks.
+    #[test]
+    fn test_lex_lang_body_ignores_quotes_in_line_comments() {
+        // The apostrophe in the comment pairs with `'kept'`'s opening quote;
+        // every later quote then pairs shifted, and the final span ran to EOF.
+        let mut lexer = Lexer::new(
+            r#"@javascript {
+// doesn't overwrite an outer `e`.
+let e = 'kept';
+console.log(e);
+}"#,
+        );
+        lexer.next_token().unwrap(); // @javascript
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => assert_eq!(
+                body,
+                "\n// doesn't overwrite an outer `e`.\nlet e = 'kept';\nconsole.log(e);\n"
+            ),
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+    }
+
+    /// Braces inside comments and strings never count, in combination: the
+    /// block comment's `{` and `'`, and the `}` inside the string, are all
+    /// inert — the block closes at the real closing brace.
+    #[test]
+    fn test_lex_lang_body_block_comment_and_string_braces() {
+        let mut lexer = Lexer::new(
+            r#"@javascript {
+/* don't { count */
+let o = { a: '}' };
+}"#,
+        );
+        lexer.next_token().unwrap(); // @javascript
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\n/* don't { count */\nlet o = { a: '}' };\n")
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+    }
+
+    /// A `/*` with no `*/` is a syntax error in every Slash-style language;
+    /// refuse it at the `/*` instead of capturing a broken body. The error
+    /// surfaces on the first `next_token()`: the `@javascript` token is
+    /// produced only after the body has been read ahead.
+    #[test]
+    fn test_lex_lang_body_unterminated_block_comment_is_an_error() {
+        let mut lexer = Lexer::new("@javascript {\n/* no end\nlet x = 1;\n}");
+        match lexer.next_token() {
+            Err(ParseError::UnexpectedToken { line, col, msg }) => {
+                assert_eq!((line, col), (2, 1));
+                assert!(msg.contains("unterminated block comment"), "{msg}");
+            }
+            other => panic!("expected an unterminated-comment error, got {other:?}"),
+        }
+    }
+
+    /// Python: a quote in a `#` comment (trailing or whole-line) opens no
+    /// string span; the `{` in the comment doesn't count either.
+    #[test]
+    fn test_lex_lang_body_python_hash_comment_with_quote() {
+        let mut lexer = Lexer::new(
+            r#"@python {
+x = 1  # don't { panic
+print(x)
+}"#,
+        );
+        lexer.next_token().unwrap(); // @python
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\nx = 1  # don't { panic\nprint(x)\n");
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+    }
+
+    /// Bash/Zsh: `#` comments only where a word can start. A comment
+    /// apostrophe opens no span — but `$#` is not a comment, so a quote
+    /// after it still opens one and its braces stay inert.
+    #[test]
+    fn test_lex_lang_body_bash_hash_comments_only_at_word_start() {
+        let mut lexer = Lexer::new(
+            r#"@bash {
+# don't { panic
+echo done
+}"#,
+        );
+        lexer.next_token().unwrap(); // @bash
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\n# don't { panic\necho done\n");
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
+        let mut lexer = Lexer::new(
+            r#"@bash {
+echo $# 'a{b}'
+}"#,
+        );
+        lexer.next_token().unwrap(); // @bash
+        match lexer.next_token().unwrap() {
+            Token::LangBody(body, _, _, _) => {
+                assert_eq!(body, "\necho $# 'a{b}'\n");
+            }
+            other => panic!("expected LangBody, got {other:?}"),
+        }
     }
 }

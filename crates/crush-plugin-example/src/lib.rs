@@ -7,7 +7,7 @@ thread_local! {
     static RETURN_BUFFER: RefCell<CString> = RefCell::new(CString::default());
 }
 
-extern "C" fn greet_impl(
+unsafe extern "C" fn greet_impl(
     args: *const FfiValue,
     arg_count: usize,
     out_result: *mut FfiValue,
@@ -16,7 +16,9 @@ extern "C" fn greet_impl(
         let first_arg = unsafe { &*args };
         if let FfiType::String = first_arg.tag {
             let str_val = unsafe { first_arg.data.string };
-            str_val.as_str().unwrap_or("World")
+            // SAFETY: the host guarantees string arguments are valid for
+            // `len` bytes for the duration of this call.
+            unsafe { str_val.as_str() }.unwrap_or("World")
         } else {
             "World"
         }
@@ -43,7 +45,7 @@ extern "C" fn greet_impl(
         .is_ok()
 }
 
-extern "C" fn version_impl(
+unsafe extern "C" fn version_impl(
     _args: *const FfiValue,
     arg_count: usize,
     out_result: *mut FfiValue,

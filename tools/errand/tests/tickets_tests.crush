@@ -1,0 +1,129 @@
+// tickets_tests.crush — the tickets task's suite: the ported rules from
+// xtask/tests/ticket_ids.rs against fixtures, end-to-end runs, and the
+// parity gate: errand's check on THIS repo must agree with
+// `cargo test -p xtask` (clean; every allowlist entry still a real
+// duplicate).
+
+import tickets
+import diag
+
+fn expect_true(failures, label, cond) {
+  if cond == false {
+    failures.push(label)
+    io.eprint("FAIL: " + label)
+  }
+  return cond
+}
+
+fn expect_eq(failures, label, actual, expected) {
+  if actual != expected {
+    failures.push(label)
+    io.eprint("FAIL: " + label + " got=[" + conv.to_str(actual) + "] want=[" + conv.to_str(expected) + "]")
+    return false
+  }
+  return true
+}
+
+fn main() {
+  let failures = []
+
+  // parses_plain_suffixed_and_bare_ids
+  expect_eq(failures, "plain id", tickets.parse_ticket_id("CRUSH-42-thing.md"), "CRUSH-42")
+  expect_eq(failures, "bare id", tickets.parse_ticket_id("CRUSH-121.md"), "CRUSH-121")
+  expect_eq(failures, "suffixed id", tickets.parse_ticket_id("CRUSH-30a-exhaustive-lint-residue.md"), "CRUSH-30a")
+  expect_eq(failures, "path id", tickets.parse_ticket_id(".jagent/planning/tickets/CRUSH-9-x.md"), "CRUSH-9")
+
+  // parses_namespaced_ids_as_whole_prefix
+  expect_eq(failures, "namespaced id", tickets.parse_ticket_id("CRUSH-zorro-10-js-thing.md"), "CRUSH-zorro-10")
+  expect_eq(failures, "xps id", tickets.parse_ticket_id("CRUSH-xps-3-sdk-api.md"), "CRUSH-xps-3")
+
+  // rejects_non_ticket_names
+  expect_eq(failures, "index name", tickets.parse_ticket_id("CRUSH-INDEX-INVARIANT-DEDUP.md"), "")
+  expect_eq(failures, "crushrunners", tickets.parse_ticket_id("CRUSHRUNNERS-1.md"), "")
+  expect_eq(failures, "crushsdk", tickets.parse_ticket_id("CRUSHSDK-1.md"), "")
+  expect_eq(failures, "tasks", tickets.parse_ticket_id("TASKS-2026-10-14.md"), "")
+  expect_eq(failures, "two letters", tickets.parse_ticket_id("CRUSH-12ab-two-letters.md"), "")
+  expect_eq(failures, "readme", tickets.parse_ticket_id("README.md"), "")
+
+  // letter_suffix_is_a_distinct_id
+  let suffix_entries = ["CRUSH-266~a/CRUSH-266-js-walker.md", "CRUSH-266a~a/CRUSH-266a-load-crashes.md"]
+  expect_eq(failures, "suffix distinct", collections.len(tickets.multi_groups(suffix_entries)), 0)
+
+  // duplicate_detection_lists_both_files_and_allowlist_grandfathers
+  let dup_entries = ["CRUSH-31~tickets/CRUSH-31-dejavue-crush-index-integration.md", "CRUSH-31~tickets/CRUSH-31-dejavue-integration.md", "CRUSH-32~tickets/CRUSH-32-fine.md"]
+  let groups = tickets.multi_groups(dup_entries)
+  expect_eq(failures, "one clash", collections.len(groups), 1)
+  expect_eq(failures, "clash id", groups[0]["id"], "CRUSH-31")
+  expect_eq(failures, "clash files", json.stringify(groups[0]["files"]), "[\"tickets/CRUSH-31-dejavue-crush-index-integration.md\",\"tickets/CRUSH-31-dejavue-integration.md\"]")
+  let allowlisted = tickets.parse_allowlist("CRUSH-31  # grandfathered\n")
+  expect_true(failures, "allowlist filters the clash", collections.includes(allowlisted, "CRUSH-31") == 1)
+
+  // namespaced_duplicates_clash_only_with_themselves
+  let ns_entries = ["CRUSH-xps-10~a/CRUSH-xps-10-other-series.md", "CRUSH-zorro-10~a/CRUSH-zorro-10-one.md", "CRUSH-zorro-10~b/CRUSH-zorro-10-two.md"]
+  let ns_groups = tickets.multi_groups(ns_entries)
+  expect_eq(failures, "namespaced clash count", collections.len(ns_groups), 1)
+  expect_eq(failures, "namespaced clash id", ns_groups[0]["id"], "CRUSH-zorro-10")
+
+  // allowlist_parsing_strips_comments_and_blank_lines
+  let parsed = tickets.parse_allowlist("# header\n\nCRUSH-31  # grandfathered\n  CRUSH-266 # claimed twice\n")
+  expect_eq(failures, "allowlist parse", json.stringify(parsed), "[\"CRUSH-31\",\"CRUSH-266\"]")
+
+  // extracts_ids_from_branch_names_and_pr_titles
+  expect_eq(failures, "branch id", json.stringify(tickets.extract_ids("agent/kai/CRUSH-287-bench")), "[\"CRUSH-287\"]")
+  expect_eq(failures, "title ids", json.stringify(tickets.extract_ids("feat: CRUSH-xps-9 shared debug (CRUSH-42)")), "[\"CRUSH-xps-9\",\"CRUSH-42\"]")
+  expect_eq(failures, "no ids", collections.len(tickets.extract_ids("no ticket here")), 0)
+
+  // next_free_number_uses_plain_series_only
+  expect_eq(failures, "plain number", tickets.plain_number("CRUSH-30a"), 30)
+  expect_eq(failures, "namespaced number", tickets.plain_number("CRUSH-zorro-99"), -1)
+  expect_eq(failures, "next free", tickets.next_free_number(["CRUSH-1", "CRUSH-285", "CRUSH-zorro-99", "CRUSH-xps-13"]), 286)
+  expect_eq(failures, "next free empty", tickets.next_free_number([]), 1)
+
+  // collect_scans_tickets_and_archive_recursively (fixture tree)
+  let tree_entries = tickets.collect_entries(["tools/errand/tests/fixtures/tickets/tickets", "tools/errand/tests/fixtures/tickets/archive"])
+  expect_eq(failures, "tree entries", collections.len(tree_entries), 2)
+  let tree_groups = tickets.multi_groups(tree_entries)
+  expect_eq(failures, "tree clash", collections.len(tree_groups), 1)
+  expect_true(failures, "archive file listed", str.contains(json.stringify(tree_groups[0]["files"]), "archive"))
+
+  // repo parity: exactly what `cargo test -p xtask` reports today — clean,
+  // with every allowlist entry still a real duplicate on disk.
+  let repo_entries = tickets.collect_entries([".jagent/planning/tickets", ".jagent/planning/archive"])
+  let repo_allowlist = tickets.parse_allowlist(fs.read("tools/errand/ticket-id-allowlist.txt"))
+  let repo_groups = tickets.multi_groups(repo_entries)
+  let dup_ids = []
+  for g in repo_groups {
+    dup_ids.push(g["id"])
+  }
+  for id in repo_allowlist {
+    expect_true(failures, "allowlist entry " + id + " still a duplicate", collections.includes(dup_ids, id) == 1)
+  }
+  let unallowed = 0
+  for g in repo_groups {
+    if collections.includes(repo_allowlist, g["id"]) == 0 {
+      unallowed = unallowed + 1
+    }
+  }
+  expect_eq(failures, "repo clean modulo allowlist", unallowed, 0)
+
+  // e2e: the collide fixture fails with the clash named; the same fixture
+  // with its grandfathered allowlist passes.
+  // -L must live inside --fs-root: the import loader reads through the
+  // sandbox, so the sub-exec roots at tools/errand (fixtures + src both
+  // inside).
+  let base = ["run", "--fs", "--fs-root", "tools/errand", "-L", "tools/errand/src", "tools/errand/tasks/tickets.crush", "--"]
+  let bad = process.exec("crush-run", base + ["check", "tests/fixtures/tickets/collide", "tests/fixtures/tickets/no-archive", "tests/fixtures/tickets/allowlist-empty.txt"])
+  expect_eq(failures, "collide exit", bad["exit_code"], 1)
+  expect_true(failures, "collide names the clash", str.contains(bad["stderr"], "duplicate ticket ID CRUSH-31"))
+  expect_true(failures, "collide lists file one", str.contains(bad["stderr"], "collide/CRUSH-31-one.md"))
+  let good = process.exec("crush-run", base + ["check", "tests/fixtures/tickets/collide", "tests/fixtures/tickets/no-archive", "tests/fixtures/tickets/allowlist.txt"])
+  expect_eq(failures, "grandfathered exit", good["exit_code"], 0)
+  expect_true(failures, "grandfathered ok line", str.contains(good["stdout"], "ok - no duplicate ticket IDs (1 grandfathered)"))
+
+  if collections.len(failures) > 0 {
+    io.eprint("tickets_tests: " + conv.to_str(collections.len(failures)) + " failing")
+    sys.exit(1)
+  }
+  print("tickets_tests: ok")
+  sys.exit(0)
+}

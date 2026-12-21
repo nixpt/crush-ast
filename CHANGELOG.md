@@ -3,14 +3,11 @@
 All notable changes to this project are documented here.
 
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versioning is [SemVer](https://semver.org/), applied automatically by
-`bump-version` (`scripts/bump-version.sh` + `.github/workflows/release.yml`) —
-every push to `main` computes a bump from conventional-commit subjects since
-the last `v*` tag and appends a mechanical entry below. Hand-written entries
-are welcome for anything the mechanical summary won't capture well (a
-behavioral note, a migration hint); the automation appends rather than
-overwrites, so edit this file directly for that and let the next auto-bump
-add its entry after yours.
+Versioning is [SemVer]. Every merged PR is a patch bump (+0.0.1) with a
+mechanical entry appended below at merge time; a release is a minor (or
+major) bump, tagged `vX.Y.0`. Hand-written entries are welcome for anything
+the mechanical summary won't capture well (a behavioural note, a migration
+hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
@@ -23,6 +20,676 @@ add its entry after yours.
   `async fn`s are unchanged, and so is an imported module's own `async fn main`. The check is on
   `main`, the function every engine runs, not on CAST `entry` (no engine reads it). Walker CAST with
   an async `main` is refused too, with a message that does not ask for Crush syntax.
+
+## [0.15.3] - 2026-12-21
+
+- Merge remote-tracking branch 'origin/main' into fix/630-unknown-stdlib-fn
+- fix(crush-frontend): add 7 pure-module names the 0.15 runtime registers to the stdlib table
+- Merge main into fix/630-unknown-stdlib-fn
+- fix(crush-frontend): leave io. and sys. to the host in the stdlib check
+- fix(crush-frontend): name an unknown stdlib function instead of a capability
+
+
+
+- diagnostics(crush-frontend): calling a function the pure stdlib does not have
+  (`str.slice`, `collections.has_key`) is now a compile error naming the nearest
+  real one (``unknown function `str.slice`; did you mean `str.substring`?``)
+  instead of compiling and then failing as an ungrantable capability. The check
+  covers `str.`, `collections.`, `conv.`, `json.` and `math.` only: `fs.`,
+  `time.`, `net.`, `env.`, `tcp.` are host authority, `io.` and `sys.` are
+  namespaces other hosts extend with their own functions, and plugin exports —
+  and any name the program declares in `@capabilities` — keep reporting as
+  capabilities (crush-ast#630).
+
+## [0.15.2] - 2026-12-21
+
+- fix(vm): str.split parity across scheduler, PortableVm and FastVM (#444)
+
+
+
+- `str.split` engine parity (#444, ruling: parity only, the scheduler VM is the reference). FastVM's
+  `StrSplit` (the `str_split` opcode, which CAST `"str.split"` calls from the Python frontend and the
+  shell walker lower to) now renders a non-string target or delimiter as text the way the scheduler
+  does (`split(1020304, 0)` is `["1", "2", "3", "4"]`) instead of failing with `Type mismatch`, and
+  an empty delimiter splits into chars (`split("abc", "")` was `["", "a", "b", "c", ""]`). PortableVm's
+  two `str.split` arms (opcode and capability) render through `Display` like the scheduler instead
+  of their own `value_to_text` (same output today). New differential test
+  `crush-lang-sdk/tests/tier1_str_split.rs`. Unchanged: Crush source `str.split(a, b)` is a
+  capability call that FastVM needs its host to supply (no built-in one), and whether string ops
+  should refuse non-strings (H4) is still open.
+
+## [0.15.1] - 2026-12-21
+
+- fix(release): refresh crush-web's Cargo.lock; ship CLI binaries even if the web package fails
+
+
+
+## [0.15.0] - 2026-12-21
+
+- fix(build): crush-walker-core-no-tree-sitter pins 0.14.0, not 0.13.0
+
+
+
+## [0.14.0] - 2026-12-21
+
+- release: retire the in-repo bump; artifacts and crates.io publish only on vX.Y.0 tags
+- docs: CRUSH-276 re-measure, CRUSH-686/687/688, CRUSH-JS-NOONOO design note (#695)
+- docs(tickets): CRUSH-689..693 runtime/polyglot/walker hardening from the CRUSH-PYHOST review (#694)
+- feat(vm): structured concurrency — dynamic scope membership and child-error propagation (#176) (#679)
+- feat(parser): friendlier error for compound assignment, test pins all forms (#655) (#678)
+- Merge pull request #681 from nixpt/fold/crush-visuals
+- fix(crush-visuals): make the sample program valid Crush
+- feat(crush-visuals): fold the visual debugger into the workspace
+- style(crush-visuals): rustfmt the folded crates
+- Merge crush-visuals history (nixpt/crush-visuals main, 42a7106) into crush-ast
+- Merge pull request #673 from nixpt/agent/satya/CRUSH-617-pheobe-nnp
+- ci(pheobe-review): read the verify excerpt as lines in the no_new_privs probe check
+- ci(pheobe-review): no_new_privs on the whole pheobe tree, pid-based bounded process count, four more controls
+- Merge pull request #672 from nixpt/agent/satya/CRUSH-616-pheobe-isolation-hardening
+- ci(pheobe-review): caps-left control patch must not comment out the rest of the line
+- ci(pheobe-review): the socket snapshot must not trip set -e on abstract sockets
+- ci(pheobe-review): sockets only narrowed, file capabilities removed, thread-aware fail-closed process check
+- Merge pull request #670 from nixpt/agent/satya/CRUSH-615-pheobe-review
+- ci(pheobe-review): gate the model key behind the pheobe environment
+- ci(pheobe-review): allow systemd-udevd's root-checked datagram socket, recorded by owner at setup
+- ci(pheobe-review): print who owns the abstract unix sockets
+- ci(pheobe-review): kill with an explicit option terminator and a direct kill(2); show what kill said
+- ci(pheobe-review): the kill check ignores zombies and prints what is left
+- ci(pheobe-review): no DNS for the model, a kill check that can see, controls that name the defence
+- docs+ci(pheobe-review): README for the hosted-image findings; faster writable check
+- ci(pheobe-review): close the unix sockets the hosted image leaves open to every user
+- ci(pheobe-review): close PATH planting and docker routes; fail-closed kill; socket and IP egress checks
+- test(pheobe-review): probe asserts behaviour, not sudo's wording; hidepid check
+- ci(pheobe-review): run pheobe as an unprivileged user, egress only to the key proxy
+- docs(pheobe-review): model choice and run time
+- ci(pheobe-review): force a tool call when a reply has none
+- ci(pheobe-review): stream through the proxy, retry 5xx, budget the prompt
+- ci(pheobe-review): use a model that serves tool calls
+- ci(pheobe-review): proxy request log, 900 s model timeout
+- ci: pheobe as a PR reviewer (trial, label-gated, key kept out of the model's reach)
+- Merge pull request #671 from nixpt/agent/makalu/CRUSH-zorro-26
+- fix(aot): AOT Rust/C meet the VM's array-index contract — loud bounds errors, never silent nulls (CRUSH-zorro-26)
+- Merge pull request #664 from nixpt/agent/vyoma/FIX-652
+- Merge pull request #669 from nixpt/agent/makalu/CRUSH-347
+- fix(crush-web): restore the polyglot-python-gated set_host_lang_executor import
+- Merge pull request #666 from nixpt/agent/vyoma/HARDEN-SOUNDNESS
+- fix(frontend): out-of-line map-probe lowering (deep-nesting frame) and receiver-cap registration (CRUSH-347 review)
+- feat(vm,aot,frontend): has_key and map_get — computed-key probes with a two-posture map contract (CRUSH-347)
+- fix(safety): raise parser depth limit to 2048 (configurable) and free orphaned termios on CAS failure
+- Merge pull request #668 from nixpt/agent/upkar/CRUSH-614-errand-conformance
+- fix(errand): conformance review fixes (chitra, #668)
+- Merge remote-tracking branch 'origin/main' into agent/vyoma/HARDEN-SOUNDNESS
+- chore(crush-web): fix doc_lazy_continuation and unused import for clippy -D
+- feat(errand): the conformance gate on Crush (P2, CRUSH-614)
+- Merge pull request #661 from nixpt/agent/vyoma/FIX-632
+- Merge pull request #662 from nixpt/agent/makalu/CRUSH-346
+- Merge remote-tracking branch 'origin/main' into agent/vyoma/FIX-652
+- fix(grants): keep preflight hints aligned with each front-end's accepted flags (#652)
+- Merge remote-tracking branch 'origin/main' into agent/vyoma/FIX-632
+- fix(rust-walker,aot): lower Rust str/String .len() to str.byte_len (#632)
+- Merge pull request #665 from nixpt/agent/makalu/CRUSH-456
+- test(semantics): discriminating test for the else-branch narrowing leak (CRUSH-346 review)
+- Merge pull request #663 from nixpt/agent/makalu/CRUSH-345
+- test(grants): update diagnostics golden and imports_cli for --fs-read-only hint (#652)
+- fix(semantics): give each if branch its own narrowing scope (CRUSH-346 review)
+- fix(safety): harden JIT/FFI/AOT/term soundness and add parser depth limit
+- fix(semantics): allow the intentional unreachable wildcard; move the test mod to file end (CRUSH-456)
+- fix(semantics): collapse nested if for clippy::collapsible_if (CRUSH-346)
+- fix(examples): homepage.crush runs now that maps span lines (CRUSH-345)
+- docs(str): align help text, caps, decisions, changelog, and tickets with char units (#632)
+- docs(CRUSH-456): ticket in review, resolution + evidence
+- fix(semantics): name every Statement variant in the checker; loud unhandled arm (CRUSH-456)
+- docs(CRUSH-345): ticket in review, resolution + evidence
+- feat(grants): add --fs-read-only, --cap fs.<name>, and fs-read family (#652)
+- fix(parser): array and map literals span lines (CRUSH-345)
+- docs(CRUSH-346): ticket in review, resolution + evidence
+- fix(semantics): optional vs null compares and if-branch null-narrowing (CRUSH-346)
+- Merge pull request #660 from nixpt/agent/vyoma/FIX-620
+- fix(str): use char indices consistently across str caps and len (#632)
+- Merge pull request #659 from nixpt/agent/vyoma/REPL-UX
+- fix(vm): compare Int operands in exact i64 instead of lossy f64 (#620)
+- feat(repl): wire rustyline interactive editor, history, smart tab completion & word-boundary highlighting
+- Merge pull request #658 from nixpt/agent/vyoma/REPL-CAPSULES
+- fix(tui): fill default fields on ReplConfig initializer
+- Merge pull request #657 from nixpt/agent/vyoma/REPL-CORRECTNESS
+- feat(repl): capsule.toml/lock discovery, opt-in capability grants & .load/.lib/.capsule/.imports/.reset
+- fix(repl): rollback on error, persist struct/impl across lines, dedup imports & use scheduler VM
+- Merge pull request #656 from nixpt/agent/vyoma/CRUSH-176
+- docs(async): document lexical scope limit and pin helper-spawn behaviour (#176)
+- feat(async): structured concurrency scope { ... } (#176)
+- Merge pull request #655 from pranix/bro/crush-378-native-bitwise
+- Merge pull request #638 from nixpt/agent/vyoma/CRUSH-ASYNC-RFC
+- Merge pull request #651 from nixpt/agent/makalu/xps-8-ops2
+- Merge pull request #653 from nixpt/agent/makalu/errand
+- ci(hygiene): install crush via nixpt/setup-crush@v1 (review of #653)
+- fix(rust): total u32 wrapping_mul and wrapping i64 shifts (xps-8 review)
+- feat(rust): exact wrapping_* methods and the unsuffixed-literal boundary (xps-8)
+- docs(rust): record the shift and division contract (xps-8 PR #650)
+- feat(rust): mask shift counts and refuse the division edges rustc refuses (xps-8 tail)
+- feat(async): Track A core — non-blocking HostCap::start_async, WaitState::Cap & async sleep/TCP
+- feat(parser): native Crush parses bitwise operators & | ^ << >> ~ (CRUSH-378)
+- Merge pull request #654 from nixpt/agent/vega/release-latest
+- Merge pull request #649 from nixpt/agent/makalu/646
+- Merge pull request #647 from nixpt/agent/makalu/645
+- release: every release is a normal release marked latest, also before 1.0
+- feat(errand): repo hygiene on Crush — the xtask replacement (P1)
+- Merge pull request #644 from nixpt/agent/makalu/xps-10-12
+- Merge pull request #643 from nixpt/agent/vyoma/HOST-ESSENTIALS
+- fix(sdk): name NaN, inf, bigint and object outputs (review of #646)
+- fix(sdk): skip bash comments when collecting @bash variable references (#645)
+- Merge pull request #642 from nixpt/agent/vyoma/STDLIB-ESSENTIALS
+- fix(vm): report unrepresentable polyglot outputs as polyglot failures (#646)
+- fix(sdk): track double quotes when collecting @bash variable references (#645)
+- feat(host): granted synchronous FS, env, crypto, process & TCP/TLS/DNS primitives
+- feat(stdlib): pure stdlib essentials (bytes hex/base64, math, int.parse, gzip, err.*, io.is_tty)
+- test(rust): close the xps-10/11/12 review matrices with exact-output cases
+- Merge pull request #637 from nixpt/agent/makalu/636
+- feat(sdk): term.* terminal capabilities, io.flush and --term grant (#636)
+- Merge pull request #633 from nixpt/agent/makalu/606
+- Merge pull request #625 from nixpt/agent/makalu/624
+- fix(c): switch fallthrough refused, nested breaks and dead code correct
+- fix(rust): wrap unproven narrow arithmetic at width, don't refuse
+- fix(c): silent drops and erasures in the switch desugar and casts
+- fix(rust): i32/u32 arithmetic wraps at width like rustc -O (#624)
+- Merge pull request #623 from nixpt/agent/makalu/xps-8
+- fix(rust): narrow integer arithmetic wraps at its width like rustc -O
+- Merge pull request #621 from nixpt/agent/makalu/616
+- fix(frontend): comment quotes no longer corrupt @lang body capture
+- Merge pull request #612 from nixpt/agent/vyoma/CRUSH-AOTC-UNBOXED-ARR
+- test(aot/c): add runtime unboxed int-array promotion & GC-stress test
+- perf(crush-aot): unboxed int64_t array fast path with lazy boxing in C backend
+- Merge pull request #610 from nixpt/agent/vyoma/CRUSH-BENCH-DOCS
+- Merge pull request #609 from nixpt/agent/vyoma/CRUSH-MATH-TRUNC-ESC
+- Merge pull request #608 from nixpt/agent/vyoma/CRUSH-604-JS-SILENT
+- Merge pull request #607 from nixpt/agent/vyoma/CRUSH-605-PY-SILENT
+- Merge pull request #601 from nixpt/agent/vyoma/CRUSH-JIT-PERF
+- Merge pull request #600 from nixpt/agent/vyoma/CRUSH-VM-PERF
+- Merge pull request #599 from nixpt/agent/vyoma/CRUSH-WALL-HARDEN
+- Merge pull request #602 from nixpt/agent/vyoma/CRUSH-AOT-RUST-PERF
+- Merge pull request #611 from nixpt/agent/vyoma/CRUSH-AOTC-DISPATCH-OPT
+- docs(benchmarks): drop unmeasured baseline multipliers, record #602 SHA 2109eab4, frame sieve bandwidth as hypothesis
+- docs(jit): clarify 48-bit JIT vs 64-bit FastVM int overflow comment
+- test(vm): exercise PortableVm::new().run() directly for string indexing
+- test(vm/wall): add Scheduler and PortableVm cap-dispatch expired-deadline tests
+- fix(lexer): refuse U+0000 in unicode escapes (\u0000, \u{0}, \U00000000)
+- fix(vm/wall): decouple FastVM wall check from GC counter, wire wall::enter on run_fastvm*, add dispatch-site tests
+- test(python): add supported-neighbour & def-inside-async-def lowering tests
+- test(vm): cover ASCII/Unicode/negative/OOB string indexing across PortableVm, Scheduler, and FastVM
+- test(aot/rust): add live Rust AOT test for pooled stacks, recursion, and string indexing
+- docs(benchmarks): normalize same-machine baselines, fix ratios, add hardware/toolchain/commit metadata
+- fix(lexer,stdlib): drop \0 escape (C AOT NUL safety), add \u/\U & math.trunc edge tests
+- fix(jit): propagate opt_level error, assert compilation_count, add fallback & overflow parity tests
+- refactor(aot/c): omit _pc fallthrough in emit_c_instr directly (no .replace) + tests
+- test(js): remove ops_optional_chain from KNOWN_LOUD and BOA_FIXED
+- perf(crush-aot): pooled per-frame stacks, arg handoff without temp Vec, and basic-block fusion in Rust backend
+- perf(crush-aot): direct goto control flow and hoisted GC safepoints in C backend
+- docs(benchmarks): log 2026-12-03 CPython/Node results and add slow-vs-fast path analysis
+- fix(crush-lang-js): allow nested pure optional-chain receivers (o?.a?.b)
+- fix(stdlib,lexer): register math.trunc and support unicode/nul string escapes
+- fix(crush-lang-js): short-circuit optional chaining and refuse silent miscompiles in lower_swc (#604)
+- fix(crush-lang-python): refuse unsupported def params, nested async def, multi/aliased imports, and slice assign (#605)
+- perf(crush-aot): flat local slots, O(1) ASCII string index, and math/arr_get fixes
+- perf(crush-jit): Cranelift speed opt, inline int add/cmp fast paths, fix OP_INDEX aliasing
+- perf(crush-vm,stdlib): flat FrameSlots, O(1) ASCII string indexing, safe str.substring
+- fix(crush-vm): harden wall-clock budget across wall, PortableVm, scheduler, and FastVM
+- feat(source-bridge): port to crates.io crush-ast 0.8.0 (#2)
+- feat(trace): wire CLI trace subcommand to DebuggerTraceAdapter
+- Revert "chore(cli): drop unused uuid dep (salvaged from buffy's clip-uuid-dep worktree, s412)"
+- fix(source-bridge): cover Statement::Assign + 5 new Expression variants (VISUALS-9 drift repair)
+- chore(cli): drop unused uuid dep (salvaged from buffy's clip-uuid-dep worktree, s412)
+- chore: update crush-ast path-deps for crush-workspace/ relocation
+- feat(egui): mustang-style GPU effect emulation in HTML viewer + SVG enhancements
+- crush-visuals-cli: wire source-bridge into graph/dot + egui renderer into serve
+- crush-visuals-egui v0: deterministic AST Mind Map layout + interactive HTML renderer
+- crush-visuals-source-bridge v0: SourceAdapter over crush-frontend → AstMindMap + Dataflow views
+- crush-visuals: initial scaffold + debug-bridge
+
+
+
+### Summary of changes since v0.13.0
+
+**Behaviour changes (read before upgrading)**
+
+- String length and indexing use Unicode character units everywhere: `len(s)`,
+  `str.len`, `str.index_of`, `str.substring`, `str.pad_left`/`str.pad_right`
+  agree across VM, JIT, AOT (Rust/C) and stdlib (#632). Use `str.byte_len(s)`
+  for the UTF-8 byte length; the Rust walker lowers `.len()` on strings to it.
+- Int comparisons are exact `i64`, not lossy `f64` (#620).
+- AOT Rust and C follow the VM's array-index contract: an out-of-range index
+  is a loud error, never a silent null.
+- The lexer drops the `\0` escape and refuses U+0000 in `\u`/`\U` escapes (NUL
+  safety in the C backend); `\u`/`\U` escapes are otherwise supported.
+- The parser depth limit is 2048 (configurable).
+
+**Language and runtime**
+
+- Structured concurrency: `scope { ... }` joins every task spawned inside it,
+  including from helpers and lambdas, and a child's unhandled error reaches the
+  enclosing `try`/`catch` after all children are joined (#176). Non-blocking
+  host capabilities underneath (async sleep and TCP).
+- Native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence.
+- Array and map literals can span lines; friendlier parse error for compound
+  assignment (#655).
+- `has_key` and `map_get`: computed-key map probes.
+- Type checker: optional-vs-null comparisons, per-branch null narrowing, every
+  statement kind handled.
+
+**Stdlib and capabilities**
+
+- Pure stdlib essentials: bytes hex/base64, math (incl. `math.trunc`),
+  `int.parse`, gzip, `err.*`, `io.is_tty`, `io.flush`.
+- Granted synchronous filesystem, env, crypto, process and TCP/TLS/DNS
+  primitives; `term.*` terminal capabilities behind `--term` (#636).
+- New grants `--fs-read-only`, `--cap fs.<name>` and the fs-read family (#652).
+
+**Polyglot front-ends**
+
+- Rust: narrow integer arithmetic wraps at its width like `rustc -O`, exact
+  `wrapping_*` methods, masked shift counts, division edges refused as rustc
+  does.
+- C: switch fallthrough refused; nested breaks, dead code and casts corrected.
+- Python and JavaScript: unsupported forms are refused instead of miscompiled;
+  optional chaining short-circuits (#604, #605).
+- `@bash` blocks: variable collection ignores comments and quotes (#645);
+  unrepresentable polyglot outputs fail loudly (#646).
+
+**Performance**
+
+- VM: flat frame slots, O(1) ASCII string indexing.
+- JIT (Cranelift): inline int add/compare fast paths.
+- AOT: pooled per-frame stacks and basic-block fusion (Rust backend); direct
+  goto control flow, hoisted GC safepoints and unboxed int64 arrays (C backend).
+- Wall-clock budgets hold across every VM path.
+
+**Tools**
+
+- REPL: line editor with history, tab completion and highlighting; capsule
+  discovery and opt-in grants; rollback on error.
+- The visual debugger is now part of the workspace (`crush-visuals-*` crates).
+- `errand`: repo hygiene and the conformance gate, written in Crush.
+- Releases: every release is a normal GitHub release marked latest. Versions are
+  bumped at merge time; only `vX.Y.0` tags build artifacts and publish.
+
+- **Behaviour change** — `len(s)`, `str.len(s)`, `str.index_of`, `str.substring`, and `str.pad_left`/`str.pad_right` now use Unicode character (scalar value) units consistently across VM, JIT, AOT (Rust/C), and stdlib (#632, CRUSH-467, ruling 3); use `str.byte_len(s)` for UTF-8 byte length.
+- feat(parser): native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence, matching CPython on the #425 cases (CRUSH-378)
+- feat(vm): structured concurrency is complete — `scope { ... }` now joins tasks spawned by helper functions and lambdas called from inside the scope (dynamic runtime scope stack: `SCOPE_BEGIN`/`SCOPE_END`/`SCOPE_DRAIN`), and a child task's unhandled `throw`/fault propagates to the enclosing scope and its surrounding `try`/`catch` after all children are joined (#176)
+
+## [0.13.0] - 2026-12-03
+
+- Merge pull request #614 from nixpt/agent/vyoma/CRUSH-613-TRANSITIVE-DEPS
+- Merge pull request #603 from nixpt/agent/vyoma/CRUSH-AOTC-HARDEN
+- feat(crush-pkg): resolve transitive git/path dependencies with cycle & conflict detection
+- fix(crush-aotc): enforce 48-bit NaN-box int overflow and exclude CV_UNSET from cv_is_float
+- Merge pull request #598 from nixpt/agent/neo/KAAL-2D
+- Require kaal 0.2.1 and test time.parse with %s
+- Merge remote-tracking branch 'origin/main' into agent/neo/KAAL-2D
+- Merge pull request #597 from nixpt/agent/neo/KAAL-2B
+- Merge pull request #596 from nixpt/agent/vega/CRUSH-SECURITY-MD
+- crush-index, crush-frontend, crush-lang-sdk: use kaal instead of chrono
+- Merge remote-tracking branch 'origin/main' into agent/neo/KAAL-2B
+- Depend on the published kaal 0.2.0
+- Add SECURITY.md: scope, supported versions, private reporting
+- Merge pull request #595 from nixpt/agent/neo/KAAL-2B
+- crush-pkg, crush-web: read the clock through kaal instead of chrono
+- Merge pull request #594 from nixpt/agent/bhasha/SECFIX-3-ffi
+- Merge remote-tracking branch 'origin/main' into agent/bhasha/SECFIX-3-ffi
+- Merge main into agent/bhasha/SECFIX-3-ffi
+- feat(crush-ffi)!: soundness hardening of the safe API
+- crush-ffi 0.12: soundness hardening of the safe API
+
+
+
+- **Breaking** — soundness hardening of the crush-ffi safe API.
+  - `FfiString::as_str` is now `unsafe fn` (with a `# Safety` section): `FfiString` is a
+    plain `(ptr, len)` pair with public fields, so a safe dereference could not be sound.
+    Callers add an `unsafe` block and uphold the documented validity of `ptr`/`len`.
+  - `CrushPluginFunc` is now `unsafe extern "C" fn(..)`. Plugin implementors declare their
+    exports `unsafe extern "C" fn`; callers invoke them inside `unsafe`. `crush-plugin-example`
+    is updated.
+  - crush-vm (`native-plugins`): each registered plugin capability now keeps its library
+    loaded (an `Arc` reference), so a capability stays callable after the `LoadedPlugin`
+    handle returned by `load_plugin` / `load_plugin_exports` is dropped. No signature change.
+
+## [0.12.0] - 2026-12-02
+
+- Merge pull request #593 from nixpt/agent/tulya/SECFIX-3-capi
+- Merge remote-tracking branch 'origin/main' into agent/tulya/SECFIX-3-capi
+- Merge commit from fork
+- Merge upstream main into SECFIX-3-jit (docs only)
+- Merge main into agent/tulya/SECFIX-3-capi
+- fix(jit): keep call frames and locals in bounds; check host-set indices
+- Merge pull request #592 from nixpt/agent/altair/aot-trust-docs
+- jit: distinct error code and message for a caught helper panic; document last_error thread scope
+- fix(jit): bounds-check the value stack; fall back for Roll and MathPow; CapCall fails closed
+- crush-vm-capi + jit: per-thread last error, catch panics at extern "C" boundaries
+- docs(aot-trust): address review: stdio is the ungated set, cite #561, drop the unverified count
+- docs: state the AOT trust boundary (AOT output is not a sandbox)
+- Merge pull request #591 from nixpt/agent/agy/CRUSH-559
+- docs,test(#559): add CHANGELOG behaviour-change entry and parallel_map param test
+- fix(frontend,vm,aot): keep map receiver member calls on field lookup (#559)
+- Merge pull request #568 from nixpt/agent/upkar/CRUSH-389
+- test(crush-run): a .cvm1 blob streams its output while it runs (#389)
+- Merge pull request #567 from nixpt/agent/tulya/CRUSH-464
+- fix(vm): a cap timeout_ms that fired is the catchable CapTimedOut (#464)
+- Merge remote-tracking branch 'origin/main' into agent/tulya/CRUSH-464
+- Merge pull request #566 from nixpt/agent/panini/CRUSH-557
+- Merge pull request #565 from nixpt/agent/bhasha/CRUSH-560
+- Merge pull request #564 from nixpt/agent/upkar/CRUSH-431
+- wip: make CapTimedOut catchable on scheduler, PortableVm and FastVM (#464)
+- test: a cap timeout_ms that fired is catchable on all Tier-1 engines (#464, red)
+- CRUSH-431: lint-dejavue smoke test skips when the local timeline is absent
+- fix(vm): CapFailed is fatal, not catchable, on scheduler, PortableVm and FastVM (#464)
+- fix(walker-core): reserve_main respects local bindings of main; refuse unsafe cases (CRUSH-560)
+- fix(lexer): refuse triple-quoted strings instead of running them as "" (#557)
+- test(tier1): CapFailed is fatal on scheduler, PortableVm and FastVM (#464, red)
+- chore: drop unrelated rustfmt churn in lower_expr.rs
+- fix(js,python): a user function named main no longer replaces the module body (CRUSH-560)
+- CRUSH-431: document restoring the local timeline after pull
+- CRUSH-431: stop tracking .dejavue/timeline.jsonl
+- Merge pull request #562 from nixpt/agent/altair/CRUSH-561
+- fix(aot): address satya review — trigraphs and aotc local-name injection (#561)
+- fix(aot): escape names and strings written into AOT-generated source (#561)
+- Merge pull request #553 from nixpt/agent/altair/CRUSH-545-root-gate-scope
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-545-root-gate-scope
+- Merge pull request #552 from nixpt/agent/altair/CRUSH-552-package-by-found-path
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #546 from nixpt/agent/altair/CRUSH-520-scaffold-pub
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-552-package-by-found-path
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-545-root-gate-scope
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #551 from nixpt/agent/altair/CRUSH-545-gate-follows-symlinks
+- Merge origin/main (keep both CHANGELOG entries)
+- docs(visibility): name the sibling case of the two-links rule (#552 review nit)
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #541 from nixpt/agent/parakh/CRUSH-504-container-type-names
+- fix(visibility): the found path decides only for a file under no root (#552 review)
+- fix(visibility): target/ is left out only at a package root; a root entry's gate scope is explained (#545 follow-up)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #543 from nixpt/agent/parakh/CRUSH-535-import-in-main
+- fix(visibility): a module's package comes from the path it was found through
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #548 from nixpt/agent/orion/CRUSH-446-arr-get-contract
+- Merge remote-tracking branch 'origin/main' into HEAD
+- chore: restore Cargo.lock to main's (a local build had rewritten it)
+- Merge remote-tracking branch 'origin/main' into HEAD
+- fix(types): drop the lowercase container twins (array/list/set/map)
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #547 from nixpt/agent/orion/CRUSH-445-fastvm-read-bounds
+- fix(visibility): leave tests/ and examples/ out of the walk, not its result (#551 review)
+- fix(visibility): the directory gate follows symlinked directories (#545 review)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge pull request #540 from nixpt/agent/altair/CRUSH-522-owner-ids
+- Merge origin/main (#545 merged; no content change)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- fix(vm): arr_get capability gets the index op's contract on scheduler and PortableVm (#446)
+- Merge pull request #545 from nixpt/agent/altair/CRUSH-539-visibility-gate
+- fix(fastvm): an out-of-range or non-Int index read raises the VMs' error instead of null (#445)
+- feat(crush-pkg): new --lib scaffolds a pub function (visibility stage 2, #520)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge pull request #542 from nixpt/agent/altair/CRUSH-534-web-fs-clock
+- fix(visibility): the package gate is a library gate; gate and resolver agree on importability (#539)
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-539-visibility-gate
+- fix(visibility): gate review round: exemptions, listing robustness, package scope (#539)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge pull request #538 from nixpt/agent/parakh/CRUSH-517-installer-etxtbsy
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Fix the merge of imports_cli.rs: both appended test sets, whole
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-539-visibility-gate
+- feat(visibility): a gate for stage 2: legacy modules fail under --deny-legacy-visibility; crush-pkg prints W-VIS (#539)
+- Merge pull request #533 from nixpt/agent/parakh/CRUSH-514-cap-error-prefix
+- Merge origin/main (keep both CHANGELOG entries and both sets of import tests)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (keep both CHANGELOG entries)
+- Merge origin/main (#537, V1) into V3b owner ids (#522)
+- Merge pull request #537 from nixpt/agent/altair/CRUSH-519-pub-visibility
+- test(frontend): normalization refuses a bad package id itself (#522)
+- docs: dir labels from the spelling, casm text order, open owner gap (#522)
+- fix(frontend,vm): root stamps drop, owner labels read no filesystem (#522)
+- docs(cosm): when owners appear and what an artifact with them needs (#522)
+- perf(vm): owner of the code at an address by binary search (#522)
+- fix(frontend): owners only for non-root packages; synthesised code inherits them (#522)
+- feat(cosm): one owner-id rule for reader, writer and validate (#522)
+- fix(types): review follow-ups for container annotations (#504)
+- fix(imports): import inside fn main is refused like in any other function (#535)
+- fix(web): a session granted fs no longer crashes: MemFs uses a wasm-safe clock (#534)
+- feat(types): Array, List, Set and Map are accepted as type annotations (#504)
+- fix(installer): CRUSH_UPDATE_DEBUG=0 or empty means off, like CRUSH_DEBUG
+- test: a neutral sample directory in the package-id test (#522)
+- Merge origin/main into agent/parakh/CRUSH-517-installer-etxtbsy
+- style: rustfmt the owner-id tests (#522)
+- docs: owner ids and COSM 0.2.0 (#522, V3b)
+- feat(frontend): record kind and function owners (#522, V3b)
+- feat(vm): carry owner ids in CVM1 and expose them at run time (#522, V3b)
+- feat(cosm): owner ids in the schema, COSM 0.2.0 (#522, V3b)
+- test(imports): review contract items for visibility stage 1 (#519)
+- docs(1.0): pub is no longer reserved-with-no-form (#519)
+- feat(diagnostics): DiagnosticSeverity is non_exhaustive (#519)
+- fix(installer): the version probe retries on ETXTBSY; test scripts are written atomically (#517)
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-519-pub-visibility
+- Merge remote-tracking branch 'origin/main' into agent/parakh/CRUSH-514-cap-error-prefix
+- Merge pull request #530 from nixpt/agent/parakh/CRUSH-511-str-prefix-bool
+- style: rustfmt (#519)
+- docs: visibility stage 1 implemented (#519)
+- test(cli): visibility findings on stderr, stdout unchanged, notes not denied (#519)
+- feat(tree-sitter-crush): pub struct (#519)
+- test(imports): visibility stage 1 fixtures (#519)
+- feat(cli): print visibility findings with the compile warnings (#519)
+- feat(imports): per-file packages, W-VIS01, N-VIS01 legacy note, W-VIS02 (#519)
+- feat(parser): record pub on fn, async fn, struct and trait (#519)
+- docs(changelog): #514 also changes the text of a caught cap error
+- Merge remote-tracking branch 'origin/main' into agent/parakh/CRUSH-514-cap-error-prefix
+- Merge remote-tracking branch 'origin/main' into agent/parakh/CRUSH-511-str-prefix-bool
+- Merge pull request #513 from nixpt/agent/altair/CRUSH-506-concurrency-design
+- Merge pull request #528 from nixpt/agent/altair/CRUSH-528-f7-ruling
+- fix(vm): a cap error shows the cap name once (#514)
+- Merge remote-tracking branch 'origin/main' into agent/parakh/CRUSH-511-str-prefix-bool
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-506-concurrency-design
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-528-f7-ruling
+- Merge pull request #503 from nixpt/agent/altair/CRUSH-pvm-helpers
+- Merge pull request #451 from nixpt/agent/altair/CRUSH-rc-rulings
+- fix(str): starts_with/ends_with return Bool on every engine (#511)
+- docs(design): label the pre-#529 facts in the visibility note
+- docs(design): tcp concurrency note: slice expiry is a switch point; the reactor's try_accept also consumes
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-506-concurrency-design
+- Merge origin/main into agent/altair/CRUSH-rc-rulings
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-pvm-helpers
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-528-f7-ruling
+- Merge pull request #449 from nixpt/agent/altair/CRUSH-425-bitwise
+- Merge pull request #448 from nixpt/agent/altair/CRUSH-442
+- Merge pull request #529 from nixpt/agent/altair/CRUSH-521-cosm-version
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-521-cosm-version
+- Merge pull request #527 from nixpt/agent/altair/CRUSH-518-kind-clash
+- fix(cosm): an explicit null kinds/interfaces is still a type error (#521)
+- fix(cosm): gate the version before the typed body; private-method test (#521)
+- feat(cosm): F7 version rule, must-understand members, kt_format 2 (#521)
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-518-kind-clash
+- Merge pull request #526 from nixpt/agent/altair/CRUSH-526-freeze-date
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-518-kind-clash
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-528-f7-ruling
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-526-freeze-date
+- Merge pull request #512 from nixpt/agent/altair/CRUSH-507-tcp-recv-utf8-timeouts
+- docs(design): decision 7, COSM stays strict; CRUSH-458 superseded (captain, 2026-11-14)
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-526-freeze-date
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-507-tcp-recv-utf8-timeouts
+- fix(imports): a struct/trait name declared in two files is a compile error (#515)
+- Merge pull request #516 from nixpt/agent/altair/CRUSH-509-visibility-design
+- docs(planning): date the Crush 1.0 feature freeze, 2026-12-31 (captain, 2026-11-14)
+- docs(design): ruling 6, the 1.0 feature freeze is 2026-12-31; pre-freeze ticket list
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-509-visibility-design
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-507-tcp-recv-utf8-timeouts
+- Merge pull request #510 from nixpt/agent/altair/CRUSH-505-max-wall-ms
+- docs(design): link V0-V6 to their issues (#518-#525)
+- docs(design): record the captain's rulings on CRUSH-509 (2026-11-14); casm gate facts
+- docs(design): visibility and packages for Crush (CRUSH-509), design only
+- docs(quota): --max-wall-ms 0 is a zero budget (stops at once), not "no limit" (#505)
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-505-max-wall-ms
+- Merge pull request #509 from nixpt/agent/altair/CRUSH-508-http-timeout-headers
+- docs(tcp): tcp.recv may return part of a message (held-back UTF-8 tail), so loop; opts and bytes in README + crush-run help (#507)
+- docs(design): TCP server concurrency options and recommendation (#506)
+- feat(tcp): byte-safe tcp.recv (split UTF-8 kept for the next call), timeout_ms on recv/accept, bytes on send (#507)
+- chore: restore crush-vm tests/mod.rs (local rustfmt 1.96 reformatted it; out of scope for #505)
+- feat(cli): --max-wall-ms N|unlimited and --max-steps unlimited on crush-run and crush-pkg (#505)
+- feat(net): per-request timeout_ms and response headers/reason on net.* HTTP verbs (#508)
+- refactor(vm): PortableVm uses the scheduler's value helpers instead of copies
+- Merge pull request #502 from nixpt/agent/vega/CRUSH-next-50-tickets
+- docs(release): header names only the ratified §4.5 entries
+- docs(release): satya review fixes for the rulings update
+- docs(release): checkpoint 1/2 rulings in RELEASE-1.0-CRITERIA
+- planning: crush-ast next-50 backlog, CRUSH-452..501 (issues #452-#501)
+- docs(planning): record the captain's 1.0 rulings in RELEASE-1.0-CRITERIA
+- fix(js): the Boa lowering refuses bitwise ops too (#425)
+- feat: bitwise operators compile and agree on every engine on the lowered (Python→CAST) path (#425, ruling H1) — native Crush parsing of `& | ^ << >> ~` was not included; it lands separately (CRUSH-378)
+- fix(jit): a bad array write sets the error flag instead of being dropped
+- fix(vm): negative-index writes count from the end on every engine (#442)
+- Merge pull request #441 from nixpt/agent/altair/CRUSH-425
+- Merge pull request #440 from nixpt/agent/altair/CRUSH-no-onnx
+- test(deps): don't --lock the excluded crates' graphs; more runtime names
+- fix(lower): Python a[i] += v, refuse Rust double-eval compound targets (#425, part)
+- Merge pull request #439 from nixpt/agent/altair/CRUSH-docs-planning
+- test(deps): guard against ONNX and other foreign inference runtimes
+- Merge pull request #438 from nixpt/agent/altair/CRUSH-pin-clippy
+- docs(planning): release criteria and backlog index after the #411–#424 wave
+- ci: pin the clippy jobs to Rust 1.100.0
+- Merge pull request #437 from nixpt/agent/altair/CRUSH-424
+- fix(lint): clean under clippy 1.100, which CI's stable now is
+- test(aot): keep the parse error in backend_agreement's Int panic
+- fix(lint): make clippy --all-targets -D warnings clean; CI enforces it (#424)
+- Merge pull request #432 from nixpt/agent/altair/CRUSH-423
+- Merge pull request #421 from nixpt/agent/opencode/CRUSH-392
+- Merge pull request #416 from nixpt/agent/opencode/CRUSH-363
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #420 from nixpt/agent/opencode/CRUSH-362
+- fix(frontend): xs.pop() stays a receiver capability after the #417 merge (CRUSH-362)
+- Merge pull request #430 from nixpt/agent/altair/CRUSH-422
+- fix(aot): refuse ai_knowledge_share with the grant message too (#423 review)
+- fix(aot,fastvm): no DOM/AI host op runs ungated on the native backends or the FastVM seam (#423)
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #417 from nixpt/agent/opencode/CRUSH-370
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge pull request #413 from nixpt/agent/opencode/CRUSH-367
+- fix(vm): a nested run's wall error names the enclosing deadline's limit (#422)
+- Merge pull request #419 from nixpt/agent/opencode/CRUSH-378
+- fix(vm): parallel_map items share the caller's wall deadline (#422)
+- Merge pull request #418 from nixpt/agent/opencode/CRUSH-369
+- fix(tree-sitter): accept a call on a parenthesised callee (CRUSH-363)
+- fix(vm): a caught fault drops the callee's FastVM locals; JIT flag 1 gets the CRUSH-369 prefix
+- fix(parser): never accept && || ! as field names after a dot (CRUSH-394)
+- Merge pull request #412 from nixpt/agent/altair/CRUSH-survey-bugs
+- fix: pop on a non-array fails on AOT; str.chr rejects codepoints past u32; JIT pop is checked
+- Merge remote-tracking branch 'origin/agent/opencode/CRUSH-369' into HEAD
+- fix(vm): parallel_map keeps fatal worker faults fatal; FastVM restores the try's stack height
+- fix(vm): DOM/AI handler failure is CapFailed, allowlist applies, FastVM calls the DOM handler
+- Merge remote-tracking branch 'origin/main' into agent/altair/CRUSH-survey-bugs
+- fix(python): lower_binop above the test module; drop an == false in a test
+- Merge pull request #415 from nixpt/agent/opencode/CRUSH-358
+- Merge pull request #411 from nixpt/agent/altair/CRUSH-unused-deps
+- Merge pull request #414 from nixpt/agent/opencode/CRUSH-390
+- style: rustfmt this PR's files
+- style: rustfmt this PR's files
+- style: rustfmt this PR's files
+- merge: agent/opencode/CRUSH-390 (repo-wide fmt + clippy) into CRUSH-survey-bugs
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-392
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-362
+- fix(vm): method calls on maps invoke stored functions (CRUSH-362, GitHub issue #362)
+- Merge branch 'agent/opencode/CRUSH-369' into agent/opencode/CRUSH-378
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-378
+- chore(tickets): renumber DOM fail-closed ticket to CRUSH-395 (CRUSH-393 double-allocated across concurrent agents)
+- fix(vm): DOM opcodes fail closed and propagate handler errors (CRUSH-393, GitHub issue #378)
+- test(installer): diagnose never_downgrades_unless_pinned failure with the update log (flaked once in CI, run 43167615132; unreproducible locally)
+- fix(casm): binary CASM round-trips functions via named encoding (CRUSH-392, GitHub issue #372)
+- chore(tickets): renumber CRUSH-367 regex.match ticket to CRUSH-394 (ID collision, CI uniqueness gate)
+- chore(tickets): renumber CRUSH-369 try/catch ticket to CRUSH-393 (ID collision, CI uniqueness gate)
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-369
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-370
+- merge: resolve agent/opencode/CRUSH-390 (repo-wide fmt + clippy -D warnings)
+- fix(vm): make VM faults catchable by try/catch (CRUSH-369)
+- feat(stdlib): array pop method form, str.ord/str.chr (CRUSH-391, GitHub issue #370)
+- merge: resolve agent/opencode/CRUSH-390 (repo-wide fmt + clippy -D warnings)
+- merge: resolve agent/opencode/CRUSH-390 (repo-wide fmt + clippy -D warnings)
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-363
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-358
+- Merge branch 'agent/opencode/CRUSH-390' into agent/opencode/CRUSH-367
+- style: make cargo fmt --check and clippy -D warnings pass (CRUSH-390)
+- fix(parser): allow calling a subscript expression (CRUSH-363)
+- fix(polyglot): parse multiple declared outputs on lang blocks (CRUSH-358)
+- fix(parser): allow keywords as field names after a dot (CRUSH-367)
+- fix(vm): drop peek_n, unused since the ADD..MOD guard went
+- style(sdk): rustfmt the str.split parity test
+- fix(sdk): str.split with an empty delimiter splits into characters, like the VM
+- fix(vm): portable VM refuses a non-number in bit and math opcodes
+- fix(rust): lower &=, |=, ^=, <<= and >>= like the other compound assignments
+- fix(python): lower every augmented operator the plain form lowers
+- fix(js): lower >>>= instead of panicking in the swc lowering
+- chore(deps): remove 43 unused dependency entries from 27 manifests
+
+
+
+- C API: per-thread last error (`crush_vm_last_error` no longer shares one buffer across threads); panics no longer abort the host (entry points catch them and return an error with "internal panic"; the output mutex tolerates poisoning).
+- JIT: a panic inside the runtime helper (for example from a capability) is reported as an "internal panic in a JIT runtime helper" error result instead of aborting the process.
+- **Behaviour change** — fix(frontend,vm,aot): dotted member calls on maps and non-literal
+  receivers now lower uniformly to `call_member`, without consulting unrelated `struct` methods
+  (#559). Four visible changes follow:
+  - `m.push(..)`, `m.arr_get(..)`, `m.arr_set(..)` and the other array member names on a **map**
+    now do map field lookup only (calling a function stored under that key, or failing with
+    ``map has no member `<name>` ``). Before, without an unrelated struct declaring that method,
+    they lowered to `cap_call` and either gave `expected array, got map` or indexed the map.
+    Function form (`arr_get(m, k)`, `arr_set(m, k, v)`) and subscripts (`m[k]`) still index maps.
+  - Pure array receiver ops (`push`, `append`, `pop`, `arr_get`, `arr_set`, `arr_slice`) on
+    parameters and non-literal bindings now dispatch through `call_member`'s built-in fallback
+    and are no longer gated by `Quotas::allowed_caps` (`docs/design/object-model.md` §9.6.4,
+    follow-up #590). Literal bindings still lower to `cap_call` and remain gated.
+  - `xs.parallel_map(f)` and `n.make_range(m)` in receiver form on a parameter or non-literal
+    binding used to run through `cap_call`. They now refuse loudly (with the hint
+    `parallel_map(xs, f)` for `xs.parallel_map(f)`); write `parallel_map(xs, f)` and
+    `make_range(n, m)` instead.
+  - AOT (Rust and C backends): the refusal for `m.arr_get(..)` / `m.arr_set(..)` on a map moved
+    from compile time to runtime (stderr + exit 1), since array built-in member calls compile
+    through the runtime array-receiver fallback.
+
+- **Behaviour change** — fix(vm): a granted capability that refuses or fails (`CapFailed`) is
+  fatal and is no longer caught by `try`/`catch`, on the scheduler, PortableVm and FastVM (ruling 5,
+  #427, #464). This reverses #369: a script that caught `fs.read` of a missing file, an fs-sandbox
+  refusal or a bad option now aborts with `<cap>: <message>`. Check first instead
+  (`if fs.exists(p) { … }`). A `CapFailed` inside a `parallel_map` worker is now `ParallelFatal`.
+  A call's own `timeout_ms` firing (`tcp.recv`, `tcp.accept`, `net.*`) is not a refusal: it is the
+  new catchable `CapTimedOut`, with the same text as before (`tcp.recv: timed out after 150 ms`),
+  so #507/#508 scripts keep working; a worker's timeout is the catchable `Parallel`. The VM's
+  wall budget (`CapTimeout`) stays fatal. Host caps raise it with the new
+  `HostCapError::TimedOut { timeout_ms, message }`. FastVM used to push a failing capability's
+  error text as the call's value and carry on; it now stops with `FastError::CapFailed`, or raises
+  the catchable `FastError::CapTimedOut`, with the same text as the other engines. `CapArity`
+  stays catchable. JIT and AOT capability errors are unchanged by this entry.
+
+- fix(aot): escape names and strings written into AOT-generated source (#561). The AOT-to-Rust
+  generator interpolated map-literal field names and local names into the generated Rust string
+  literals without escaping, so a key like `{"a\"b": 1}` broke out of the literal and injected
+  code into the compiled binary — which runs with no capability gate. All Rust-generator name and
+  string sites now route through a shared `rust_str_escape`. The AOT-to-C generator was already
+  injection-safe but used `escape_default`, which renders non-ASCII as Rust's `\u{..}` (invalid C);
+  C sites now use a valid-C octal `c_str_escape`, and the crush-aotc `/* … */` comment path uses a
+  `c_comment_sanitize` that neutralises a `*/` terminator. Interpreter execution (`crush-run`) was
+  never affected. New tests round-trip hostile map keys (`"`, `\`, `{`, `}`, newline, non-ASCII)
+  through the AOT backends and compare against the interpreter.
+
 - fix(visibility): a module that is really under no package root takes the package of the path
   it was found through (#552). A module reached through a symlink inside a `-L` directory or
   package root that points outside every root (`lib/vendor -> ../outside`) fell into the root

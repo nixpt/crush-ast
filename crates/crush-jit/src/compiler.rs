@@ -10,22 +10,26 @@ use cranelift_codegen::ir::{
     self, AbiParam, BlockArg, InstBuilder, MemFlagsData, Signature, types,
 };
 use cranelift_codegen::isa::{self, CallConv};
-use cranelift_codegen::settings;
+use cranelift_codegen::settings::{self, Configurable};
 use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_native;
 
-use crate::runtime::{ERR_ARITH_OVERFLOW, ERR_DIV_ZERO, OP_UNINIT_LOAD};
+use crate::runtime::{
+    ERR_ARITH_OVERFLOW, ERR_DIV_ZERO, ERR_FRAME, ERR_STACK, JIT_MAX_CALL_DEPTH, JIT_STACK_SIZE,
+    OP_UNINIT_LOAD,
+};
 use crush_vm::fastvm::{FastInstr, FastOp, LoweredProgram};
 
 use crate::runtime::{
     JIT_MAX_LOCALS, JitContext, OP_ADD_STR, OP_ARR_SET, OP_ARRAY_POP, OP_ARRAY_POP_VALUE,
-    OP_ARRAY_PUSH, OP_CAP_CALL, OP_CAST, OP_CMP_EQUAL, OP_CMP_ORDERED, OP_ENTER_TRY, OP_EXIT_TRY,
-    OP_GET_FIELD, OP_INDEX, OP_LEN, OP_LIST_PUSH, OP_MAKE_LIST, OP_MAKE_MAP, OP_MAKE_RANGE,
-    OP_MAP_KEYS, OP_NEW_ARRAY, OP_NEW_LIST, OP_NEW_OBJ, OP_NEW_SET, OP_NEW_STRUCT, OP_NEW_TUPLE,
-    OP_NEW_VECTOR, OP_PUSH_STR, OP_SET_FIELD, OP_SET_PUSH, OP_STR_CONTAINS, OP_STR_ENDS_WITH,
-    OP_STR_JOIN, OP_STR_REPLACE, OP_STR_SIM, OP_STR_SPLIT, OP_STR_STARTS_WITH, OP_STR_TO_LOWER,
-    OP_STR_TO_UPPER, OP_STR_TRIM, OP_THROW, OP_TRUTHY, OP_TUPLE_PUSH, OP_TYPEOF, OP_VECTOR_PUSH,
+    OP_ARRAY_PUSH, OP_CALL_ARRAY_MEMBER, OP_CAP_CALL, OP_CAST, OP_CMP_EQUAL, OP_CMP_ORDERED,
+    OP_ENTER_TRY, OP_EXIT_TRY, OP_GET_FIELD, OP_INDEX, OP_LEN, OP_LIST_PUSH, OP_MAKE_LIST,
+    OP_MAKE_MAP, OP_MAKE_RANGE, OP_MAP_KEYS, OP_NEW_ARRAY, OP_NEW_LIST, OP_NEW_OBJ, OP_NEW_SET,
+    OP_NEW_STRUCT, OP_NEW_TUPLE, OP_NEW_VECTOR, OP_PUSH_STR, OP_SET_FIELD, OP_SET_PUSH,
+    OP_STR_CONTAINS, OP_STR_ENDS_WITH, OP_STR_JOIN, OP_STR_REPLACE, OP_STR_SIM, OP_STR_SPLIT,
+    OP_STR_STARTS_WITH, OP_STR_TO_LOWER, OP_STR_TO_UPPER, OP_STR_TRIM, OP_THROW, OP_TRUTHY,
+    OP_TUPLE_PUSH, OP_TYPEOF, OP_VECTOR_PUSH,
 };
 
 const OFF_STACK: i64 = 0;
@@ -85,8 +89,16 @@ pub struct JitProgram {
     func: unsafe extern "C" fn(*mut JitContext),
 }
 impl JitProgram {
+    /// Execute the JIT-compiled function against `ctx`.
+    ///
+    /// # Safety
+    ///
+    /// Every non-null raw pointer inside `ctx` (`arena`, `strings_ptr`,
+    /// `capabilities`, `hal`, and `helper_fn`) must point to valid, properly
+    /// aligned, live data with the ABI expected by the JIT runtime for the
+    /// duration of this call, and `ctx.arena` must not be aliased.
     #[inline]
-    pub fn execute(&self, ctx: &mut JitContext) {
+    pub unsafe fn execute(&self, ctx: &mut JitContext) {
         unsafe { (self.func)(ctx as *mut JitContext) }
     }
 }
@@ -97,7 +109,11 @@ pub struct JitCompiler {
 
 impl JitCompiler {
     pub fn new() -> anyhow::Result<Self> {
-        let flags = settings::Flags::new(settings::builder());
+        let mut flag_builder = settings::builder();
+        flag_builder
+            .set("opt_level", "speed")
+            .map_err(|e| anyhow::anyhow!("cranelift opt_level=speed: {e}"))?;
+        let flags = settings::Flags::new(flag_builder);
         let b = cranelift_native::builder().map_err(|e| anyhow::anyhow!("{}", e))?;
         let isa = b.finish(flags).map_err(|e| anyhow::anyhow!("{:?}", e))?;
         Ok(Self { isa })
@@ -603,12 +619,64 @@ fn serr_arith_overflow(b: &mut FunctionBuilder, ctx: ir::Value) {
     store(b, a, code);
 }
 
+/// The depth operand of `Pick`. A depth the stack can never hold is
+/// refused at compile time (FastVM fallback) instead of truncated to `u32`.
+fn stack_depth_arg(instr: &FastInstr) -> Result<u32, CompileError> {
+    if instr.arg < JIT_STACK_SIZE as u64 {
+        Ok(instr.arg as u32)
+    } else {
+        Err(CompileError::Unsupported(vec![instr.op]))
+    }
+}
+
+/// Continue only when `idx` is a valid slot of `ctx.stack`
+/// (`idx <u JIT_STACK_SIZE`); otherwise set `ctx.error = ERR_STACK`, write a
+/// null result and return from the compiled function. One unsigned compare
+/// covers both ends: an index computed below zero wraps to a huge value.
+fn stack_guard(b: &mut FunctionBuilder, ctx: ir::Value, idx: ir::Value) {
+    bounds_guard(b, ctx, idx, JIT_STACK_SIZE as i64, ERR_STACK);
+}
+
+/// Continue only if `idx <u limit`; otherwise set `ctx.error = code`, write a
+/// null result and return from the compiled function.
+fn bounds_guard(b: &mut FunctionBuilder, ctx: ir::Value, idx: ir::Value, limit: i64, code: i32) {
+    let ok = b.ins().icmp_imm(IntCC::UnsignedLessThan, idx, limit);
+    let ok_bb = b.create_block();
+    let err_bb = b.create_block();
+    b.ins()
+        .brif(ok, ok_bb, &[] as &[BlockArg], err_bb, &[] as &[BlockArg]);
+
+    b.switch_to_block(err_bb);
+    let a = iadd_imm(b, ctx, OFF_ERROR);
+    let code = iconst(b, code as i64);
+    store(b, a, code);
+    let n = iconst(b, TAG_NULL);
+    sres(b, ctx, n);
+    b.ins().return_(&[] as &[ir::Value]);
+    b.seal_block(err_bb);
+
+    b.switch_to_block(ok_bb);
+    b.seal_block(ok_bb);
+}
+
+/// Address of `ctx.stack[top - depth]`, after checking it is in bounds.
+/// `depth` 0 is one past the top (the push slot), 1 the top value, and so on.
+fn stack_slot(b: &mut FunctionBuilder, ctx: ir::Value, top: ir::Value, depth: i64) -> ir::Value {
+    let idx = if depth == 0 {
+        top
+    } else {
+        iadd_imm(b, top, -depth)
+    };
+    stack_guard(b, ctx, idx);
+    let base = iadd_imm(b, ctx, OFF_STACK);
+    let off = imul_imm(b, idx, 8);
+    iadd(b, base, off)
+}
+
 fn push(b: &mut FunctionBuilder, ctx: ir::Value, val: ir::Value) {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, top, 8);
-    let addr = iadd(b, base, off);
+    let addr = stack_slot(b, ctx, top, 0);
     store(b, addr, val);
     let nt = iadd_imm(b, top, 1);
     store(b, ta, nt);
@@ -616,30 +684,39 @@ fn push(b: &mut FunctionBuilder, ctx: ir::Value, val: ir::Value) {
 fn pop(b: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
+    let addr = stack_slot(b, ctx, top, 1);
     let nt = iadd_imm(b, top, -1);
     store(b, ta, nt);
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, nt, 8);
-    let addr = iadd(b, base, off);
     load(b, addr)
 }
 fn peek(b: &mut FunctionBuilder, ctx: ir::Value, n: u32) -> ir::Value {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
-    let idx = iadd_imm(b, top, -(n as i64 + 1));
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, idx, 8);
-    let addr = iadd(b, base, off);
+    let addr = stack_slot(b, ctx, top, n as i64 + 1);
     load(b, addr)
 }
 fn poke(b: &mut FunctionBuilder, ctx: ir::Value, n: u32, val: ir::Value) {
     let ta = iadd_imm(b, ctx, OFF_STACK_TOP);
     let top = load(b, ta);
-    let idx = iadd_imm(b, top, -(n as i64 + 1));
-    let base = iadd_imm(b, ctx, OFF_STACK);
-    let off = imul_imm(b, idx, 8);
-    let addr = iadd(b, base, off);
+    let addr = stack_slot(b, ctx, top, n as i64 + 1);
     store(b, addr, val);
+}
+
+/// Address of local `idx` in call frame `frame`, after checking the slot is
+/// inside `ctx.locals` (`frame * frame_locals + idx <u JIT_MAX_LOCALS`).
+fn local_slot(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    frame: ir::Value,
+    idx: usize,
+    frame_locals: i64,
+) -> ir::Value {
+    let first = imul_imm(b, frame, frame_locals);
+    let slot = iadd_imm(b, first, idx as i64);
+    bounds_guard(b, ctx, slot, JIT_MAX_LOCALS as i64, ERR_FRAME);
+    let base = iadd_imm(b, ctx, OFF_LOCALS);
+    let off = imul_imm(b, slot, 8);
+    iadd(b, base, off)
 }
 
 /// Frame-relative local addressing.
@@ -654,21 +731,13 @@ fn lload(b: &mut FunctionBuilder, ctx: ir::Value, idx: usize, frame_locals: i64)
     // Uses MemFlagsData::new() to avoid aggressive trusted() hoisting.
     let cst_addr = iadd_imm(b, ctx, OFF_CALL_STACK_TOP);
     let frame = b.ins().load(types::I64, MemFlagsData::new(), cst_addr, 0);
-    let stride = iconst(b, frame_locals * 8);
-    let frame_off = imul(b, frame, stride);
-    let base = iadd_imm(b, ctx, OFF_LOCALS);
-    let off = iadd_imm(b, frame_off, (idx as i64) * 8);
-    let addr = iadd(b, base, off);
+    let addr = local_slot(b, ctx, frame, idx, frame_locals);
     load(b, addr)
 }
 fn lstore(b: &mut FunctionBuilder, ctx: ir::Value, idx: usize, val: ir::Value, frame_locals: i64) {
     let cst_addr = iadd_imm(b, ctx, OFF_CALL_STACK_TOP);
     let frame = b.ins().load(types::I64, MemFlagsData::new(), cst_addr, 0);
-    let stride = iconst(b, frame_locals * 8);
-    let frame_off = imul(b, frame, stride);
-    let base = iadd_imm(b, ctx, OFF_LOCALS);
-    let off = iadd_imm(b, frame_off, (idx as i64) * 8);
-    let addr = iadd(b, base, off);
+    let addr = local_slot(b, ctx, frame, idx, frame_locals);
     store(b, addr, val);
 }
 
@@ -1048,17 +1117,7 @@ fn emit_one(
             poke(b, ctx, 0, bv);
         }
 
-        Add => {
-            // Route to OP_ADD_STR which handles string concat, int add,
-            // and float promotion. Pop operands from CLIF and runtime,
-            // push them back so the helper can pop them again (the CLIF
-            // push restores the stack position for the helper).
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_ADD_STR, 0, _ptr_ty, helper_sig);
-        }
+        Add => emit_add_fast(b, ctx, _ptr_ty, helper_sig),
         Sub => arith(b, ctx, true, false, _ptr_ty, helper_sig),
         Mul => arith(b, ctx, false, true, _ptr_ty, helper_sig),
         Div => arith(b, ctx, false, false, _ptr_ty, helper_sig),
@@ -1199,57 +1258,63 @@ fn emit_one(
             b.seal_block(merge_bb);
         }
 
-        // EQ/NE delegate to the OP_CMP_EQUAL runtime helper, which uses the
-        // canonical structural equality shared with FastVM (CRUSH-215):
-        // strings, arrays and maps compare by value, and `!=` is the exact
-        // negation of `==` for every kind. Selector: 0 = EQ, 1 = NE.
-        Eq => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_EQUAL, 0, _ptr_ty, helper_sig);
-        }
-        Ne => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_EQUAL, 1, _ptr_ty, helper_sig);
-        }
-        // Ordered comparison (LT/LE/GT/GE): pop both operands from
-        // the CLIF shadow stack, push them back (so the shadow stack
-        // stays synced with the runtime stack), then dispatch to the
-        // OP_CMP_ORDERED runtime helper which pops two values and
-        // pushes a bool/null.  Selector values: 0=LT, 1=LE, 2=GT, 3=GE.
-        Lt => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 0, _ptr_ty, helper_sig);
-        }
-        Le => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 1, _ptr_ty, helper_sig);
-        }
-        Gt => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 2, _ptr_ty, helper_sig);
-        }
-        Ge => {
-            let bv = pop(b, ctx);
-            let a = pop(b, ctx);
-            push(b, ctx, a);
-            push(b, ctx, bv);
-            emit_helper_call(b, ctx, OP_CMP_ORDERED, 3, _ptr_ty, helper_sig);
-        }
+        // EQ/NE: inline fast path when both operands are TAG_INT (identical
+        // 64-bit NaN-box representation iff equal); all other types delegate
+        // to OP_CMP_EQUAL for canonical structural equality (CRUSH-215).
+        Eq => emit_cmp_int_fast(b, ctx, IntCC::Equal, true, OP_CMP_EQUAL, 0, _ptr_ty, helper_sig),
+        Ne => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::NotEqual,
+            true,
+            OP_CMP_EQUAL,
+            1,
+            _ptr_ty,
+            helper_sig,
+        ),
+        // Ordered comparison (LT/LE/GT/GE): inline fast path when both
+        // operands are TAG_INT; floats/strings/errors delegate to
+        // OP_CMP_ORDERED (0=LT, 1=LE, 2=GT, 3=GE).
+        Lt => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedLessThan,
+            false,
+            OP_CMP_ORDERED,
+            0,
+            _ptr_ty,
+            helper_sig,
+        ),
+        Le => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedLessThanOrEqual,
+            false,
+            OP_CMP_ORDERED,
+            1,
+            _ptr_ty,
+            helper_sig,
+        ),
+        Gt => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedGreaterThan,
+            false,
+            OP_CMP_ORDERED,
+            2,
+            _ptr_ty,
+            helper_sig,
+        ),
+        Ge => emit_cmp_int_fast(
+            b,
+            ctx,
+            IntCC::SignedGreaterThanOrEqual,
+            false,
+            OP_CMP_ORDERED,
+            3,
+            _ptr_ty,
+            helper_sig,
+        ),
 
         And => {
             let bv = pop(b, ctx);
@@ -1317,14 +1382,21 @@ fn emit_one(
                 // This used to reverse them, mirroring FastVM's Call — both
                 // bound multi-argument calls backwards (CRUSH-138).
 
-                // Guard: check call-stack depth before pushing. Only
-                // `JIT_MAX_LOCALS / frame_locals` frames fit in the shared
-                // `locals` array before a deeper frame would run off its end.
+                // Guard: check call-stack depth before pushing. Frames
+                // 0..max_frames fit in the shared `locals` array (and in
+                // `call_stack`); the callee goes in frame `cst + 1`, so the
+                // call is allowed only while `cst + 1 < max_frames`.
+                // Unsigned, so a corrupted huge `cst` is refused too.
+                let max_frames =
+                    ((JIT_MAX_LOCALS as i64) / frame_locals).min(JIT_MAX_CALL_DEPTH as i64);
+                if max_frames < 2 {
+                    // No room for a callee frame: run the program on FastVM.
+                    return Err(CompileError::Unsupported(vec![Call]));
+                }
                 let cst_addr = iadd_imm(b, ctx, OFF_CALL_STACK_TOP);
                 let cst = load(b, cst_addr);
-                let max_frames = (JIT_MAX_LOCALS as i64) / frame_locals;
-                let limit = iconst(b, max_frames);
-                let overflow = icmp(b, IntCC::SignedGreaterThanOrEqual, cst, limit);
+                let limit = iconst(b, max_frames - 1);
+                let overflow = icmp(b, IntCC::UnsignedGreaterThanOrEqual, cst, limit);
                 let ok_bb = b.create_block();
                 let overflow_bb = b.create_block();
                 b.ins().brif(
@@ -1468,7 +1540,7 @@ fn emit_one(
             poke(b, ctx, 0, a);
         }
         Pick => {
-            let n = instr.arg as u32;
+            let n = stack_depth_arg(instr)?;
             let v = peek(b, ctx, n);
             push(b, ctx, v);
         }
@@ -1497,25 +1569,18 @@ fn emit_one(
         MathRound => math_unary(b, ctx, MathOp::Round),
         MathFloor => math_unary(b, ctx, MathOp::Floor),
         MathCeil => math_unary(b, ctx, MathOp::Ceil),
-        MathPow => {
-            let cv = iconst(b, TAG_NULL);
-            push(b, ctx, cv);
-        } // TODO: runtime pow(f64, f64) helper
+        // Not JIT-compiled: there is no pow helper yet, and a placeholder
+        // result would differ from FastVM. `JitEngine` falls back to FastVM.
+        MathPow => return Err(CompileError::Unsupported(vec![MathPow])),
 
         // ── Arena-dependent ops (Phase 3b: runtime helpers) ─────────────────
         PushStr => emit_helper_call(b, ctx, OP_PUSH_STR, instr.arg as i64, _ptr_ty, helper_sig), // M2 Phase 6: infallible — arena alloc never errors
 
-        Roll => {
-            let n = instr.arg as u32;
-            let len_a = iadd_imm(b, ctx, OFF_STACK_TOP);
-            let top = load(b, len_a);
-            let idx = iadd_imm(b, top, -(n as i64 + 1));
-            let base = iadd_imm(b, ctx, OFF_STACK);
-            let off = imul_imm(b, idx, 8);
-            let addr = iadd(b, base, off);
-            let v = load(b, addr);
-            push(b, ctx, v);
-        }
+        // Not JIT-compiled: `Roll n` moves the value n deep to the top (the
+        // stack keeps its height), which needs a variable-length shift; a
+        // copy would leave the stack one slot taller than FastVM's.
+        // `JitEngine` falls back to FastVM.
+        Roll => return Err(CompileError::Unsupported(vec![Roll])),
 
         MakeList => emit_helper_call(b, ctx, OP_MAKE_LIST, instr.arg as i64, _ptr_ty, helper_sig),
         MakeMap => emit_helper_call(b, ctx, OP_MAKE_MAP, instr.arg as i64, _ptr_ty, helper_sig),
@@ -1528,6 +1593,10 @@ fn emit_one(
         // Checked: pop on a non-array stops the run here, like FastVM.
         ArrayPopValue => {
             emit_helper_call_checked(b, ctx, OP_ARRAY_POP_VALUE, 0, _ptr_ty, helper_sig)
+        }
+        CallArrayMember => {
+            let packed = ((instr.arg2 as i64) << 32) | (instr.arg as i64 & 0xffff_ffff);
+            emit_helper_call_checked(b, ctx, OP_CALL_ARRAY_MEMBER, packed, _ptr_ty, helper_sig)
         }
         ArrSet => emit_helper_call(b, ctx, OP_ARR_SET, 0, _ptr_ty, helper_sig),
 
@@ -1886,9 +1955,113 @@ fn math_apply_f64(b: &mut FunctionBuilder, v: ir::Value, op: &MathOp) -> ir::Val
     }
 }
 
-// ── Comparison dispatch ────────────────────────────────────────────────────
-//
-// EQ/NE are lowered to the OP_CMP_EQUAL runtime helper (see the `Eq`/`Ne`
-// arms above), which calls the canonical structural equality shared with
-// FastVM. Ordered comparisons (LT/LE/GT/GE) use OP_CMP_ORDERED. There is no
-// inline comparison lowering any more (CRUSH-215).
+// ── Inline int-int fast paths for Add and Comparisons ──────────────────────
+
+/// Inline `int + int` fast path with 48-bit overflow check; falls back to
+/// `OP_ADD_STR` for floats, strings, arrays, or type errors.
+fn emit_add_fast(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    ptr_ty: types::Type,
+    helper_sig: ir::SigRef,
+) {
+    let bv = pop(b, ctx);
+    let a = pop(b, ctx);
+    let ia = is_int(b, a);
+    let ib = is_int(b, bv);
+    let both_int = band(b, ia, ib);
+
+    let int_bb = b.create_block();
+    let slow_bb = b.create_block();
+    let merge_bb = b.create_block();
+    b.ins()
+        .brif(both_int, int_bb, &[] as &[BlockArg], slow_bb, &[] as &[BlockArg]);
+
+    // Fast path: 48-bit signed integer addition with overflow check.
+    b.switch_to_block(int_bb);
+    let av = eint(b, a);
+    let bvv = eint(b, bv);
+    let ri = iadd(b, av, bvv);
+    let shifted = ishl_imm(b, ri, 16);
+    let low48 = sshr_imm(b, shifted, 16);
+    let of_cond = icmp(b, IntCC::NotEqual, ri, low48);
+    let ok_bb = b.create_block();
+    let err_bb = b.create_block();
+    b.ins()
+        .brif(of_cond, err_bb, &[] as &[BlockArg], ok_bb, &[] as &[BlockArg]);
+
+    b.switch_to_block(ok_bb);
+    let rti = tint(b, ri);
+    push(b, ctx, rti);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(ok_bb);
+
+    b.switch_to_block(err_bb);
+    serr_arith_overflow(b, ctx);
+    let nv = iconst(b, TAG_NULL);
+    push(b, ctx, nv);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(err_bb);
+    b.seal_block(int_bb);
+
+    // Slow path: float/string/array/error via OP_ADD_STR.
+    b.switch_to_block(slow_bb);
+    push(b, ctx, a);
+    push(b, ctx, bv);
+    emit_helper_call(b, ctx, OP_ADD_STR, 0, ptr_ty, helper_sig);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(slow_bb);
+
+    b.switch_to_block(merge_bb);
+    b.seal_block(merge_bb);
+}
+
+/// Inline `int <cmp> int` fast path; falls back to `helper_op` (`OP_CMP_EQUAL`
+/// or `OP_CMP_ORDERED`) for floats, strings, refs, mixed numeric, or errors.
+#[allow(clippy::too_many_arguments)]
+fn emit_cmp_int_fast(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    cc: IntCC,
+    raw_tag_eq: bool,
+    helper_op: i64,
+    selector: i64,
+    ptr_ty: types::Type,
+    helper_sig: ir::SigRef,
+) {
+    let bv = pop(b, ctx);
+    let a = pop(b, ctx);
+    let ia = is_int(b, a);
+    let ib = is_int(b, bv);
+    let both_int = band(b, ia, ib);
+
+    let int_bb = b.create_block();
+    let slow_bb = b.create_block();
+    let merge_bb = b.create_block();
+    b.ins()
+        .brif(both_int, int_bb, &[] as &[BlockArg], slow_bb, &[] as &[BlockArg]);
+
+    b.switch_to_block(int_bb);
+    let cond = if raw_tag_eq {
+        // Two TAG_INT values have identical 64-bit representations iff equal.
+        icmp(b, cc, a, bv)
+    } else {
+        let av = eint(b, a);
+        let bvv = eint(b, bv);
+        icmp(b, cc, av, bvv)
+    };
+    let res = tbool(b, cond);
+    push(b, ctx, res);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(int_bb);
+
+    b.switch_to_block(slow_bb);
+    push(b, ctx, a);
+    push(b, ctx, bv);
+    emit_helper_call(b, ctx, helper_op, selector, ptr_ty, helper_sig);
+    b.ins().jump(merge_bb, &[] as &[BlockArg]);
+    b.seal_block(slow_bb);
+
+    b.switch_to_block(merge_bb);
+    b.seal_block(merge_bb);
+}

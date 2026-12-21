@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-486 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | In Progress (`str.byte_len` added in stdlib via PR #661 / #632; `str.bytes` and VM built-in `caps.rs` registration remain open) |
 | **Phase** | 0.12 (freeze prep) |
 | **Issue** | [#486](https://github.com/nixpt/crush-ast/issues/486) |
 | **Size** | M |

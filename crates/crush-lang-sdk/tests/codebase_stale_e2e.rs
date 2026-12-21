@@ -19,16 +19,16 @@
 //!
 //! Both tests pin `today = 2026-06-20` via `register_at`, so the
 //! 90-day boundary asserts reproduce deterministically regardless
-//! of `chrono::Utc::now()` at test time. Production callers default
+//! of `kaal::compat::Utc::now()` at test time. Production callers default
 //! `today` to wall-clock via `register(caps, index)`; tests that
 //! exercise boundary math must use the `*_at` test seam directly.
 
-use chrono::NaiveDate;
 use crush_cast::Program;
 use crush_frontend::parser::Parser;
 use crush_index::CrushIndex;
 use crush_lang_sdk::codebase::register_at;
 use crush_lang_sdk::{HostCaps, ProgramBuilder, Runtime};
+use kaal::compat::NaiveDate;
 use std::sync::Arc;
 
 /// Pinned "today" so the 90-day boundary math is wall-clock-independent:

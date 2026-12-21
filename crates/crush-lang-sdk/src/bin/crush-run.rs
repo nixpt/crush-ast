@@ -92,6 +92,10 @@ struct RunArgs {
     #[arg(long)]
     fs: bool,
 
+    /// Enable read-only filesystem host capabilities (fs.read/read_bytes/readlink/exists/is_dir/is_file/stat/list, fs.ls/cat/pwd/cd/find, text.head/tail/wc/cut/grep), confined to --fs-root (#652).
+    #[arg(long = "fs-read-only")]
+    fs_read_only: bool,
+
     /// Enable polyglot execution (@python / @javascript / @bash blocks spawn interpreters with
     /// the host process's authority). OFF by default — polyglot is NOT ambient.
     #[arg(long)]
@@ -163,6 +167,12 @@ struct RunArgs {
     /// Maximum HTTP response size in bytes.
     #[arg(long, value_name = "N", default_value = "1048576")]
     net_max_response_bytes: usize,
+
+    /// Enable terminal capabilities (term.read_key, term.raw, term.size) for
+    /// games and TUIs (#636). The terminal is always restored on exit, error
+    /// and panic; while raw mode is on Ctrl-C arrives as the key "ctrl+c".
+    #[arg(long)]
+    term: bool,
 
     /// Enable raw TCP client sockets (tcp.connect/send/recv/close/ping/tls_wrap). Separate from
     /// --net (HTTP only); does not allow tcp.listen/accept.
@@ -525,14 +535,17 @@ fn list_caps() {
     println!("  io.print      write args to stdout");
     println!("  io.read       read one line from stdin (EOF → empty string)");
     println!("  io.read_line  read one line from stdin (EOF → null; a blank line is \"\")");
+    println!(
+        "  io.flush      push everything written so far to the real output (streaming hosts flush per part; the AOT flushes stdout)"
+    );
     println!("  str.concat    concatenate args → string");
-    println!("  str.len       byte length of a string");
+    println!("  str.len       character length of a string (use str.byte_len for UTF-8 bytes)");
     println!("  str.ord/chr   character ↔ codepoint (the str.* names for conv.ord/conv.chr)");
     println!(
         "  push/pop      array push (returns the array) / pop (returns the element; a.pop() method form)"
     );
     println!();
-    println!("Host capabilities (enable with --fs / --env / --time):");
+    println!("Host capabilities (enable with --fs / --fs-read-only / --env / --time / --term):");
     println!("  fs.read PATH           read file contents");
     println!("  fs.write PATH DATA     write file contents");
     println!("  fs.append PATH DATA    append to a file, creating it if it is missing");
@@ -591,9 +604,24 @@ fn list_caps() {
     println!("  codebase.stale_temporaries / .decisions / .annotation_history NAME");
     println!("Process capabilities (enable with --process):");
     println!("  process.exec CMD [ARGS...]  run subprocess, return {{exit_code, stdout, stderr}}");
+    println!("  sys.pid                     return current OS process ID");
     println!("Cryptography capabilities (enable with --crypto):");
     println!("  crypto.sha256 DATA          return hex SHA-256 digest");
+    println!("  crypto.sha512 DATA          return hex SHA-512 digest");
+    println!("  crypto.hmac_sha256 KEY DATA return hex HMAC-SHA256");
+    println!("  crypto.constant_time_eq A B constant-time byte/string comparison");
     println!("  crypto.random N             return N random bytes as base64 (max 4096)");
+    println!("Terminal capabilities (enable with --term):");
+    println!("  term.read_key MS       one key without Enter, as a browser-style name");
+    println!(
+        "                         (\"Enter\", \"ArrowUp\", \"ctrl+c\", …), null on timeout/EOF;"
+    );
+    println!(
+        "                         MS 0 polls, negative blocks; a resize arrives as \"resize\""
+    );
+    println!("  term.raw BOOL          raw / no-echo mode; the host restores the terminal");
+    println!("                         on normal exit, error and panic");
+    println!("  term.size              {{cols, rows}} (80x24 when there is no terminal to ask)");
     println!("Graphics capabilities (enable with --graphics):");
     println!("  graphics.canvas W H         create canvas, return handle");
     println!("  graphics.rect HANDLE X Y W H FILL");
@@ -623,6 +651,10 @@ fn list_caps() {
         println!(
             "  tcp.recv ID [OPTS]     blocking read, return a string (may be partial: loop; \"\" = closed)"
         );
+        println!("  tcp.recv_bytes ID [OPTS] blocking read, return raw Bytes");
+        println!("  tcp.local_addr ID      return local \"ip:port\" for a listener or connection");
+        println!("  tcp.peer_addr ID       return remote \"ip:port\" for a connection");
+        println!("  net.resolve HOST       resolve hostname to IP address list");
         println!("  tcp.close ID           drop the connection");
         println!("  tcp.ping X             returns \"pong\"");
         println!(
@@ -630,6 +662,7 @@ fn list_caps() {
         );
         println!("  tcp.listen URI         bind tcp://IP:PORT, return a listener id");
         println!("  tcp.accept LISTENER [OPTS]  blocking accept, return a connection id");
+        println!("  tcp.tls_accept ID CERT KEY  upgrade an accepted connection to server-side TLS");
         println!(
             "  OPTS for tcp.recv / tcp.accept: {{timeout_ms: N}} (a catchable error after N ms)"
         );
@@ -656,7 +689,7 @@ fn list_caps() {
     {
         println!("Standard library capabilities (on by default; --no-stdlib to disable):");
         println!(
-            "  str.len/split/join/trim/replace/contains/starts_with/ends_with/to_upper/to_lower"
+            "  str.len/byte_len/split/join/trim/replace/contains/starts_with/ends_with/to_upper/to_lower"
         );
         println!("  str.pad_left/pad_right/repeat/substring/char_at/index_of/format");
         println!("  math.sqrt/abs/floor/ceil/round/sin/cos/tan/pow/min/max/pi");
@@ -729,6 +762,8 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
             &[]
         })
         .fs(args.fs)
+        .fs_read_only(args.fs_read_only)
+        .fs_caps(args.caps.iter().cloned())
         .fs_root(args.fs_root.to_string_lossy())
         .env(args.env)
         .time(args.time)
@@ -797,6 +832,15 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
         eprintln!(
             "warning: --tcp/--tcp-listen require the 'tcp' feature (not enabled in this build)"
         );
+    }
+
+    #[cfg(feature = "term")]
+    {
+        builder = builder.term(args.term);
+    }
+    #[cfg(not(feature = "term"))]
+    if args.term {
+        eprintln!("warning: --term requires the 'term' feature (not enabled in this build)");
     }
 
     #[cfg(feature = "db")]
@@ -879,6 +923,13 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
             return Err(NotGranted::new(&args.path, &missing).into());
         }
     }
+
+    // #636: with --term the host owns the terminal state, not the program:
+    // dropping the guard restores raw mode off (and the cursor visible when
+    // raw mode ran) on normal exit, error and panic, even when the program
+    // leaves raw mode on. While raw mode is on, Ctrl-C is the key "ctrl+c".
+    #[cfg(feature = "term")]
+    let _term_guard = args.term.then(crush_lang_sdk::term::TermGuard::install);
 
     // Output goes to stdout as the program prints it, so a long-running script
     // shows progress and nothing printed before an error is lost.
