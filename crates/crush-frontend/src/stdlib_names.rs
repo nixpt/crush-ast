@@ -19,7 +19,8 @@
 //! program declares itself (`@capabilities [str.mine]`): the checker leaves
 //! declared names to the host rather than guessing.
 //!
-//! [`FUNCTIONS`] mirrors what `crush-lang-sdk`'s stdlib registers plus the
+//! [`FUNCTIONS`] mirrors what `crush-lang-sdk`'s stdlib registers (checked
+//! against 0.15.1 by listing `HostCaps::names()` after `stdlib::register`) plus the
 //! names this crate lowers inline (`str.contains`, `math.power`, …), minus
 //! `io.` and `sys.` for the reason above. Keeping it complete matters more than
 //! keeping it small: a name missing here would turn a valid call into a compile
@@ -33,7 +34,7 @@ use std::cmp::Ordering;
 const MODULES: [&str; 5] = ["collections", "conv", "json", "math", "str"];
 
 /// Every function those modules provide, dotted and sorted.
-const FUNCTIONS: [&str; 72] = [
+const FUNCTIONS: [&str; 79] = [
     "collections.all",
     "collections.any",
     "collections.chunk",
@@ -65,11 +66,17 @@ const FUNCTIONS: [&str; 72] = [
     "json.stringify_pretty",
     "math.abs",
     "math.add",
+    "math.atan2",
     "math.ceil",
     "math.cos",
+    "math.exp",
     "math.floor",
     "math.floordiv",
     "math.floormod",
+    "math.is_inf",
+    "math.is_nan",
+    "math.log",
+    "math.log10",
     "math.max",
     "math.min",
     "math.pi",
@@ -84,6 +91,7 @@ const FUNCTIONS: [&str; 72] = [
     "math.tan",
     "math.truediv",
     "math.trunc",
+    "str.byte_len",
     "str.char_at",
     "str.chr",
     "str.concat",

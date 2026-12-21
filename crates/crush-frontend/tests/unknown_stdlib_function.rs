@@ -85,6 +85,15 @@ fn known_stdlib_functions_still_compile() {
         "math.round(1.5)",
         "conv.to_str(1)",
         "json.stringify_pretty(1)",
+        // Added to the runtime after the table was first written (0.14/0.15).
+        "str.byte_len(\"abc\")",
+        "math.trunc(1.5)",
+        "math.log10(100)",
+        "math.log(2)",
+        "math.exp(1)",
+        "math.atan2(1, 2)",
+        "math.is_nan(1.5)",
+        "math.is_inf(1.5)",
     ] {
         let source = format!("fn main() {{\n    print({call})\n}}\n");
         program_of(&source);
