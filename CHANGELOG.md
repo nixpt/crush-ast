@@ -11,6 +11,24 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.4] - 2026-12-21
+
+- Merge main into CRUSH-544-async-main
+- fix(frontend): check `main`, not CAST `entry`, for an async entry (#544)
+- fix(frontend): refuse `async fn main` as the entry point (#544)
+
+
+
+- fix(frontend): `async fn main` as the entry point is a compile error (#544). An `async fn`
+  compiles to a wrapper that spawns its body and returns the task handle; nothing awaited the
+  entry point's handle, so `async fn main() { print(5) }` printed nothing and exited 0, and any
+  top-level statements (merged into `main`) were dropped with it. It is now refused on every
+  engine: ``line 1, col 7: `async fn main` cannot be the entry point: nothing awaits it, so its
+  body would never run. Write `fn main` instead (it can still `spawn` and `await` tasks)``. Other
+  `async fn`s are unchanged, and so is an imported module's own `async fn main`. The check is on
+  `main`, the function every engine runs, not on CAST `entry` (no engine reads it). Walker CAST with
+  an async `main` is refused too, with a message that does not ask for Crush syntax.
+
 ## [0.15.3] - 2026-12-21
 
 - Merge remote-tracking branch 'origin/main' into fix/630-unknown-stdlib-fn
