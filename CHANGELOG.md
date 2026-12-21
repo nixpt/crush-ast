@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-21
+
+- fix(vm): str.split parity across scheduler, PortableVm and FastVM (#444)
+
+
+
 - `str.split` engine parity (#444, ruling: parity only, the scheduler VM is the reference). FastVM's
   `StrSplit` (the `str_split` opcode, which CAST `"str.split"` calls from the Python frontend and the
   shell walker lower to) now renders a non-string target or delimiter as text the way the scheduler
