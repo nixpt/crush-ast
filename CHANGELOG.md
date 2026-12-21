@@ -3,16 +3,77 @@
 All notable changes to this project are documented here.
 
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versioning is [SemVer](https://semver.org/), applied automatically by
-`bump-version` (`scripts/bump-version.sh` + `.github/workflows/release.yml`) —
-every push to `main` computes a bump from conventional-commit subjects since
-the last `v*` tag and appends a mechanical entry below. Hand-written entries
-are welcome for anything the mechanical summary won't capture well (a
-behavioral note, a migration hint); the automation appends rather than
-overwrites, so edit this file directly for that and let the next auto-bump
-add its entry after yours.
+Versioning is [SemVer]. Every merged PR is a patch bump (+0.0.1) with a
+mechanical entry appended below at merge time; a release is a minor (or
+major) bump, tagged `vX.Y.0`. Hand-written entries are welcome for anything
+the mechanical summary won't capture well (a behavioural note, a migration
+hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
+
+### Summary of changes since v0.13.0
+
+**Behaviour changes (read before upgrading)**
+
+- String length and indexing use Unicode character units everywhere: `len(s)`,
+  `str.len`, `str.index_of`, `str.substring`, `str.pad_left`/`str.pad_right`
+  agree across VM, JIT, AOT (Rust/C) and stdlib (#632). Use `str.byte_len(s)`
+  for the UTF-8 byte length; the Rust walker lowers `.len()` on strings to it.
+- Int comparisons are exact `i64`, not lossy `f64` (#620).
+- AOT Rust and C follow the VM's array-index contract: an out-of-range index
+  is a loud error, never a silent null.
+- The lexer drops the `\0` escape and refuses U+0000 in `\u`/`\U` escapes (NUL
+  safety in the C backend); `\u`/`\U` escapes are otherwise supported.
+- The parser depth limit is 2048 (configurable).
+
+**Language and runtime**
+
+- Structured concurrency: `scope { ... }` joins every task spawned inside it,
+  including from helpers and lambdas, and a child's unhandled error reaches the
+  enclosing `try`/`catch` after all children are joined (#176). Non-blocking
+  host capabilities underneath (async sleep and TCP).
+- Native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence.
+- Array and map literals can span lines; friendlier parse error for compound
+  assignment (#655).
+- `has_key` and `map_get`: computed-key map probes.
+- Type checker: optional-vs-null comparisons, per-branch null narrowing, every
+  statement kind handled.
+
+**Stdlib and capabilities**
+
+- Pure stdlib essentials: bytes hex/base64, math (incl. `math.trunc`),
+  `int.parse`, gzip, `err.*`, `io.is_tty`, `io.flush`.
+- Granted synchronous filesystem, env, crypto, process and TCP/TLS/DNS
+  primitives; `term.*` terminal capabilities behind `--term` (#636).
+- New grants `--fs-read-only`, `--cap fs.<name>` and the fs-read family (#652).
+
+**Polyglot front-ends**
+
+- Rust: narrow integer arithmetic wraps at its width like `rustc -O`, exact
+  `wrapping_*` methods, masked shift counts, division edges refused as rustc
+  does.
+- C: switch fallthrough refused; nested breaks, dead code and casts corrected.
+- Python and JavaScript: unsupported forms are refused instead of miscompiled;
+  optional chaining short-circuits (#604, #605).
+- `@bash` blocks: variable collection ignores comments and quotes (#645);
+  unrepresentable polyglot outputs fail loudly (#646).
+
+**Performance**
+
+- VM: flat frame slots, O(1) ASCII string indexing.
+- JIT (Cranelift): inline int add/compare fast paths.
+- AOT: pooled per-frame stacks and basic-block fusion (Rust backend); direct
+  goto control flow, hoisted GC safepoints and unboxed int64 arrays (C backend).
+- Wall-clock budgets hold across every VM path.
+
+**Tools**
+
+- REPL: line editor with history, tab completion and highlighting; capsule
+  discovery and opt-in grants; rollback on error.
+- The visual debugger is now part of the workspace (`crush-visuals-*` crates).
+- `errand`: repo hygiene and the conformance gate, written in Crush.
+- Releases: every release is a normal GitHub release marked latest. Versions are
+  bumped at merge time; only `vX.Y.0` tags build artifacts and publish.
 
 - **Behaviour change** — `len(s)`, `str.len(s)`, `str.index_of`, `str.substring`, and `str.pad_left`/`str.pad_right` now use Unicode character (scalar value) units consistently across VM, JIT, AOT (Rust/C), and stdlib (#632, CRUSH-467, ruling 3); use `str.byte_len(s)` for UTF-8 byte length.
 - feat(parser): native Crush parses bitwise operators `& | ^ << >> ~` with Python precedence, matching CPython on the #425 cases (CRUSH-378)
