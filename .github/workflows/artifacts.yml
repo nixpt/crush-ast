@@ -224,6 +224,10 @@ jobs:
   upload:
     name: Attach to the GitHub Release
     needs: [validate, binaries, web-pkg]
+    # The CLI binaries ship even if the browser package failed (v0.15.0 lost
+    # both to a web-pkg failure). The run still ends red, and a re-dispatch
+    # adds the web package later (uploads are --clobber).
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.binaries.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: release tags vX.Y.0 only
@@ -234,6 +238,9 @@ jobs:
         with:
           path: dl
           merge-multiple: true
+      - name: say what is missing
+        if: needs.web-pkg.result != 'success'
+        run: echo "::warning::crush-web browser package did not build (${{ needs.web-pkg.result }}); attaching the CLI binaries only"
       - name: SHA256SUMS
         run: |
           cd dl
