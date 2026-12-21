@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.5] - 2026-12-21
+
+- chore(milestones): release and crates.io facts as of v0.15
+
+
+
 ## [0.15.4] - 2026-12-21
 
 - Merge main into CRUSH-544-async-main
