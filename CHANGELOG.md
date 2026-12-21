@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-21
+
+- fix(release): refresh crush-web's Cargo.lock; ship CLI binaries even if the web package fails
+
+
+
 ## [0.15.0] - 2026-12-21
 
 - fix(build): crush-walker-core-no-tree-sitter pins 0.14.0, not 0.13.0
