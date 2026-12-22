@@ -141,6 +141,8 @@ libc = "0.2"
 getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
+# Path only (no version), so publishing strips it: the #710 engine differential.
+crush-jit = { path = "../crush-jit" }
 crush-cast = { workspace = true }
 crush-frontend = { workspace = true }
 crush-cosm = { workspace = true }

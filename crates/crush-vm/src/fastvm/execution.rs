@@ -127,6 +127,113 @@ fn index_str(s: &str, key: &RuntimeValue, arena: &mut Arena) -> Result<RuntimeVa
     Ok(RuntimeValue::Ref(arena.alloc(Object::Str(c))))
 }
 
+/// The string of a map key. Keys are strings only, so `1` and `"1"` cannot
+/// collide; the error wording is CVM1's (`map_ops::map_key_string`).
+fn map_key(key: &RuntimeValue, arena: &Arena) -> Result<String, FastError> {
+    match key {
+        RuntimeValue::String(s) => Ok(s.clone()),
+        RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
+            Some(Object::Str(s)) => Ok(s.clone()),
+            _ => Err(FastError::TypeError {
+                expected: "string key",
+                got: cvm1_type_name(key, arena),
+            }),
+        },
+        _ => Err(FastError::TypeError {
+            expected: "string key",
+            got: cvm1_type_name(key, arena),
+        }),
+    }
+}
+
+/// `container[key]` with the CVM1 contract (scheduler.rs / portable_vm.rs
+/// `ARR_GET`), shared by FastVM and the JIT. Out of range, a non-Int index, a
+/// missing map key and a non-container receiver are catchable errors; they
+/// used to read as null (#445, #710).
+pub fn index_value(
+    arena: &mut Arena,
+    container: &RuntimeValue,
+    key: &RuntimeValue,
+) -> Result<RuntimeValue, FastError> {
+    let not_a_container = |arena: &Arena| FastError::TypeError {
+        expected: "array, map, or string",
+        got: cvm1_type_name(container, arena),
+    };
+    match container {
+        RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
+            Some(Object::Array(items)) => {
+                let RuntimeValue::Int(idx) = *key else {
+                    return Err(FastError::BadIndex(cvm1_type_name(key, arena)));
+                };
+                let len = items.len();
+                let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+                Ok(items[i].clone())
+            }
+            // A struct instance reads its fields by name, as a map does.
+            Some(Object::Map(map) | Object::Object { fields: map, .. }) => map
+                .get(&map_key(key, arena)?)
+                .cloned()
+                .ok_or(FastError::TypeError {
+                    expected: "present map key",
+                    got: "absent key",
+                }),
+            Some(Object::Str(s)) => {
+                let s = s.clone();
+                index_str(&s, key, arena)
+            }
+            _ => Err(not_a_container(arena)),
+        },
+        RuntimeValue::String(s) => index_str(s, key, arena),
+        _ => Err(not_a_container(arena)),
+    }
+}
+
+/// `container[key] = val` with the CVM1 contract (`ARR_SET`), shared by
+/// FastVM and the JIT. A write out of range or with a non-Int index is an
+/// error (#442), and so is a write to anything but an array, map or struct
+/// instance (it used to be dropped silently, #710).
+pub fn set_index(
+    arena: &mut Arena,
+    container: &RuntimeValue,
+    key: &RuntimeValue,
+    val: RuntimeValue,
+) -> Result<(), FastError> {
+    // The key is resolved before the mutable borrow of `arena`.
+    let name = map_key(key, arena);
+    let key_type = cvm1_type_name(key, arena);
+    let container_type = cvm1_type_name(container, arena);
+    let not_an_array = FastError::TypeError {
+        expected: "array",
+        got: container_type,
+    };
+    let RuntimeValue::Ref(ptr) = container else {
+        return Err(not_an_array);
+    };
+    match arena.get_mut(*ptr) {
+        Ok(Object::Array(arr)) => {
+            let RuntimeValue::Int(idx) = *key else {
+                return Err(FastError::BadIndex(key_type));
+            };
+            let len = arr.len();
+            let i = wrap_index(idx, len).ok_or(FastError::ArrayBounds { index: idx, len })?;
+            arr[i] = val;
+        }
+        Ok(Object::Map(map)) => {
+            map.insert(name?, val);
+        }
+        Ok(Object::Object {
+            fields, class_name, ..
+        }) => {
+            let name = name?;
+            crate::fastvm::check_sealed_write(class_name, &name)
+                .map_err(FastError::ExecutionError)?;
+            fields.insert(name, val);
+        }
+        _ => return Err(not_an_array),
+    }
+    Ok(())
+}
+
 /// Execute a single instruction
 #[inline(always)]
 #[allow(clippy::too_many_arguments)] // one VM dispatch signature; a params struct would obscure the opcode plumbing
@@ -628,53 +735,7 @@ pub fn execute_one(
         FastOp::Index => {
             let key = stack.pop().ok_or(FastError::StackUnderflow)?;
             let container = stack.pop().ok_or(FastError::StackUnderflow)?;
-
-            // #445: the CVM1 contract (scheduler.rs / portable_vm.rs ARR_GET).
-            // Out of range, a non-Int index and a non-container receiver are
-            // catchable errors with the CVM1 wording; they used to read as null.
-            let val = match &container {
-                RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
-                    Some(Object::Array(items)) => {
-                        let RuntimeValue::Int(idx) = key else {
-                            return Err(FastError::BadIndex(cvm1_type_name(&key, arena)));
-                        };
-                        let len = items.len();
-                        let i = wrap_index(idx, len)
-                            .ok_or(FastError::ArrayBounds { index: idx, len })?;
-                        items[i].clone()
-                    }
-                    Some(Object::Map(map)) => {
-                        // String keys only (no int→string coercion); missing key is an error.
-                        let RuntimeValue::Ref(key_ptr) = &key else {
-                            return Err(FastError::TypeMismatch);
-                        };
-                        let Some(Object::Str(s)) = arena.get(*key_ptr) else {
-                            return Err(FastError::TypeMismatch);
-                        };
-                        let Some(val) = map.get(s) else {
-                            return Err(FastError::TypeMismatch);
-                        };
-                        val.clone()
-                    }
-                    Some(Object::Str(s)) => {
-                        let s = s.clone();
-                        index_str(&s, &key, arena)?
-                    }
-                    _ => {
-                        return Err(FastError::TypeError {
-                            expected: "array, map, or string",
-                            got: cvm1_type_name(&container, arena),
-                        });
-                    }
-                },
-                RuntimeValue::String(s) => index_str(s, &key, arena)?,
-                _ => {
-                    return Err(FastError::TypeError {
-                        expected: "array, map, or string",
-                        got: cvm1_type_name(&container, arena),
-                    });
-                }
-            };
+            let val = index_value(arena, &container, &key)?;
             stack.push(val);
         }
 
@@ -683,7 +744,7 @@ pub fn execute_one(
             if let RuntimeValue::Ref(ptr) = val {
                 let len = match arena.get(ptr) {
                     Some(Object::Array(a)) => a.len(),
-                    Some(Object::Map(m)) => m.len(),
+                    // A map is refused, as by CVM1's `ARR_LEN` (#710).
                     // CRUSH-114: shared byte-length semantics with every backend.
                     Some(Object::Str(s)) => crate::str_len::str_len(s) as usize,
                     Some(Object::Bytes(b)) => b.len(),
@@ -852,12 +913,10 @@ pub fn execute_one(
             }
         }
 
+        // An object literal is a map, as on CVM1 (`NEW_OBJ`); struct instances
+        // of a sealed Kind are `NewStruct` (#710).
         FastOp::NewObj => {
-            let ptr = arena.alloc(Object::Object {
-                lang: "crush".to_string(),
-                class_name: "Object".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
+            let ptr = arena.alloc(Object::Map(std::collections::HashMap::new()));
             stack.push(RuntimeValue::Ref(ptr));
         }
 
@@ -875,7 +934,7 @@ pub fn execute_one(
             let name = &symbols.strings[instr.arg as usize];
             let target = stack.pop().ok_or(FastError::StackUnderflow)?;
             if let RuntimeValue::Ref(ptr) = target {
-                if let Some(Object::Object { fields, .. }) = arena.get(ptr) {
+                if let Some(Object::Map(fields) | Object::Object { fields, .. }) = arena.get(ptr) {
                     stack.push(fields.get(name).cloned().unwrap_or(RuntimeValue::Null));
                 } else {
                     stack.push(RuntimeValue::Null);
@@ -889,21 +948,23 @@ pub fn execute_one(
             let name = &symbols.strings[instr.arg as usize];
             let val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let target = stack.pop().ok_or(FastError::StackUnderflow)?;
-            if let RuntimeValue::Ref(ptr) = target {
-                if let Ok(Object::Object {
+            let RuntimeValue::Ref(ptr) = target else {
+                return Err(FastError::TypeMismatch);
+            };
+            match arena.get_mut(ptr) {
+                Ok(Object::Map(map)) => {
+                    map.insert(name.clone(), val);
+                }
+                Ok(Object::Object {
                     fields, class_name, ..
-                }) = arena.get_mut(ptr)
-                {
+                }) => {
                     // COSM K1.4: an instance of a sealed Kind takes only its
                     // declared fields, as on the VMs.
                     crate::fastvm::check_sealed_write(class_name, name)
                         .map_err(FastError::ExecutionError)?;
                     fields.insert(name.clone(), val);
-                } else {
-                    return Err(FastError::TypeMismatch);
                 }
-            } else {
-                return Err(FastError::TypeMismatch);
+                _ => return Err(FastError::TypeMismatch),
             }
             // CVM1's contract: the map is pushed back (object literals chain
             // on it; `m.x = v` pops it). CRUSH-145.
@@ -920,48 +981,10 @@ pub fn execute_one(
             let val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let key = stack.pop().ok_or(FastError::StackUnderflow)?;
             let container = stack.pop().ok_or(FastError::StackUnderflow)?;
-            if let RuntimeValue::Ref(ptr) = container {
-                // Resolve string keys before taking a mutable borrow of `arena`.
-                // Int keys are rejected for maps (no `1`/`"1"` collision).
-                let map_key = match &key {
-                    RuntimeValue::Ref(key_ptr) => {
-                        if let Some(Object::Str(s)) = arena.get(*key_ptr) {
-                            Some(s.clone())
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                let key_type = cvm1_type_name(&key, arena);
-                match arena.get_mut(ptr) {
-                    Ok(Object::Array(arr)) => {
-                        // #442: a negative index counts from the end, and a
-                        // write out of range or with a non-Int index is an
-                        // error, as on CVM1 (it used to be dropped silently).
-                        // #445: the same catchable errors and wording as a read.
-                        let RuntimeValue::Int(idx) = key else {
-                            return Err(FastError::BadIndex(key_type));
-                        };
-                        let len = arr.len();
-                        let i = wrap_index(idx, len)
-                            .ok_or(FastError::ArrayBounds { index: idx, len })?;
-                        arr[i] = val;
-                    }
-                    Ok(Object::Map(map)) => {
-                        let Some(k) = map_key else {
-                            return Err(FastError::TypeMismatch);
-                        };
-                        map.insert(k, val);
-                    }
-                    _ => {}
-                }
-                // Indexed mutation is also expression-valued and must return
-                // the container for assignment/chaining parity with CVM1.
-                stack.push(RuntimeValue::Ref(ptr));
-            } else {
-                return Err(FastError::TypeMismatch);
-            }
+            set_index(arena, &container, &key, val)?;
+            // Indexed mutation is also expression-valued and must return
+            // the container for assignment/chaining parity with CVM1.
+            stack.push(container);
         }
         FastOp::NewTuple => {
             let size = instr.arg as usize;
@@ -1550,7 +1573,10 @@ pub fn exec_array_member(
                     return Err(FastError::TypeMismatch);
                 };
                 let indices = crate::seq::slice_indices(arr.len() as i64, start, end, 1);
-                indices.into_iter().map(|i| arr[i as usize].clone()).collect()
+                indices
+                    .into_iter()
+                    .map(|i| arr[i as usize].clone())
+                    .collect()
             };
             let new_ptr = arena.alloc(Object::Array(sliced));
             Ok(RuntimeValue::Ref(new_ptr))
