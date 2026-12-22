@@ -14,6 +14,7 @@
 //! (see `scheduler::run_exec_lang_stdout`'s feature-gated branch).
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -97,6 +98,7 @@ pub(crate) fn build_sandboxed_command(
     budget_ms: u64,
 ) -> Result<(std::process::Command, u64), String> {
     validate_deps(deps)?;
+    require_bwrap(std::env::var_os("PATH").as_deref())?;
 
     let bucket_spec = lang_to_bucket_spec(lang).unwrap_or(binary).to_string();
     let mut specs = vec![bucket_spec];
@@ -137,6 +139,18 @@ pub(crate) fn build_sandboxed_command(
     Ok((cmd, remaining_ms))
 }
 
+/// Refuse here when `bwrap` is not on `path`. `sandboxed_command` cannot be
+/// relied on for it: crates.io `crush-buckets` 0.1.0, which published builds
+/// use, runs the program unsandboxed in that case.
+fn require_bwrap(path: Option<&OsStr>) -> Result<(), String> {
+    let found = path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join("bwrap").is_file()));
+    if found {
+        Ok(())
+    } else {
+        Err("bwrap not found on PATH; refusing to run the block unsandboxed".to_string())
+    }
+}
+
 /// Validate a `@lang[...]` dependency spec list before handing it to
 /// `buckets::resolve_multi` (CRUSH-66). Deps are opaque buckets specs —
 /// bare bottle aliases (`openssl@^1.1`) or registry specs (`pypi:six`,
@@ -159,14 +173,14 @@ pub(crate) fn validate_deps(deps: &[String]) -> Result<(), String> {
         if dep.trim().is_empty() {
             return Err("empty dependency spec in @lang[...] list".to_string());
         }
-        if let Some(rest) = dep.strip_prefix("npm:") {
-            if rest.starts_with('@') {
-                return Err(format!(
-                    "scoped npm package {dep:?} is not supported by buckets v1 \
-                     (unscoped registry names only); use an unscoped package or \
-                     install it into the host cellar manually"
-                ));
-            }
+        if let Some(rest) = dep.strip_prefix("npm:")
+            && rest.starts_with('@')
+        {
+            return Err(format!(
+                "scoped npm package {dep:?} is not supported by buckets v1 \
+                 (unscoped registry names only); use an unscoped package or \
+                 install it into the host cellar manually"
+            ));
         }
     }
     Ok(())
@@ -178,6 +192,20 @@ mod tests {
 
     fn s(v: &str) -> String {
         v.to_string()
+    }
+
+    #[test]
+    fn refuses_without_bwrap_on_path() {
+        let dir = std::env::temp_dir().join(format!("crush-bwrap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for path in [None, Some(dir.as_os_str())] {
+            let err = require_bwrap(path).unwrap_err();
+            assert!(err.contains("refusing"), "{err}");
+        }
+        std::fs::write(dir.join("bwrap"), "").unwrap();
+        let found = require_bwrap(Some(dir.as_os_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.is_ok());
     }
 
     #[test]
