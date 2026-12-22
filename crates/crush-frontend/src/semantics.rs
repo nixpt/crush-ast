@@ -733,15 +733,17 @@ impl SemanticAnalyzer {
                     "==" | "!=" | "<" | ">" | "<=" | ">=" => {
                         // `null` compares against an optional: an inferred-nullable
                         // value's natural presence test is `x != null` (CRUSH-346).
-                        // Ordering against `null` stays refused.
-                        let optional_vs_null = matches!(operator.as_str(), "==" | "!=")
-                            && ((l_type == Type::Null && matches!(r_type, Type::Optional(_)))
-                                || (r_type == Type::Null && matches!(l_type, Type::Optional(_))));
+                        // A map takes the same test (#714). Ordering against
+                        // `null` stays refused.
+                        let nullable = |t: &Type| matches!(t, Type::Optional(_) | Type::Map(_, _));
+                        let presence_test = matches!(operator.as_str(), "==" | "!=")
+                            && ((l_type == Type::Null && nullable(&r_type))
+                                || (r_type == Type::Null && nullable(&l_type)));
                         if l_type == r_type
                             || (self.is_numeric(&l_type) && self.is_numeric(&r_type))
                             || l_type == Type::Any
                             || r_type == Type::Any
-                            || optional_vs_null
+                            || presence_test
                         {
                             Ok(Type::Bool)
                         } else {
