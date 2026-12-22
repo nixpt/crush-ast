@@ -423,8 +423,32 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Python scopes a name to its function (or module), not to the block that
+    /// assigns it. In a body the Python walker marked `scope: "python"`, every
+    /// name assigned at any depth is known in the whole body, at unknown type;
+    /// a read before the assignment has run fails at run time (#719). `meta` is
+    /// the function's or lambda's own; its `nonlocal` names are not its locals.
+    fn declare_python_locals(
+        &mut self,
+        meta: &HashMap<String, serde_json::Value>,
+        body: &[Statement],
+    ) {
+        if meta.get("scope").and_then(|s| s.as_str()) != Some("python") {
+            return;
+        }
+        let mut names = Vec::new();
+        assigned_names(body, &mut names);
+        let nonlocals = meta.get("nonlocal").and_then(|n| n.as_array());
+        for name in names {
+            if !nonlocals.is_some_and(|ns| ns.iter().any(|n| n.as_str() == Some(name))) {
+                self.define_var(name, Type::Any);
+            }
+        }
+    }
+
     fn check_function(&mut self, func: &Function) -> Result<()> {
         self.enter_scope();
+        self.declare_python_locals(&func.meta, &func.body);
         // Add params to scope
         for (param_name, cast_type) in &func.params {
             let ty = self.parse_cast_type(cast_type)?;
@@ -446,11 +470,6 @@ impl SemanticAnalyzer {
 
     fn check_stmt_inner(&mut self, stmt: &Statement) -> Result<()> {
         match stmt {
-            // A walker's declaration of a function-scoped name (#719): known
-            // from here on, of whatever type a block assigns it.
-            Statement::VarDecl { name, meta, .. } if meta.contains_key("decl_only") => {
-                self.define_var(name, Type::Any);
-            }
             Statement::VarDecl {
                 name,
                 value,
@@ -569,10 +588,7 @@ impl SemanticAnalyzer {
                 self.check_expr(value)?;
             }
             Statement::TryCatch {
-                body,
-                error_var,
-                handler,
-                ..
+                body, error_var, handler, ..
             } => {
                 self.check_block(body)?;
                 self.enter_scope();
@@ -599,9 +615,7 @@ impl SemanticAnalyzer {
                     self.check_expr(v)?;
                 }
             }
-            Statement::DomEventListener {
-                target, callback, ..
-            } => {
+            Statement::DomEventListener { target, callback, .. } => {
                 self.check_expr(target)?;
                 self.check_expr(callback)?;
             }
@@ -990,8 +1004,9 @@ impl SemanticAnalyzer {
                 self.check_expr(end)?;
                 Ok(Type::Array(Box::new(Type::Int)))
             }
-            Expression::Lambda { params, body, .. } => {
+            Expression::Lambda { params, body, meta } => {
                 self.enter_scope();
+                self.declare_python_locals(meta, body);
                 let result = (|| {
                     let mut param_types = Vec::new();
                     for (name, ty) in params {
@@ -1269,6 +1284,7 @@ impl SemanticAnalyzer {
 
     fn infer_function_return_type(&mut self, func: &Function) -> Result<Type> {
         self.enter_scope();
+        self.declare_python_locals(&func.meta, &func.body);
         for (param_name, cast_type) in &func.params {
             let ty = self.parse_cast_type(cast_type)?;
             self.define_var(param_name, ty);
@@ -1298,9 +1314,6 @@ impl SemanticAnalyzer {
     ) -> Result<()> {
         for stmt in stmts {
             match stmt {
-                Statement::VarDecl { name, meta, .. } if meta.contains_key("decl_only") => {
-                    self.define_var(name, Type::Any);
-                }
                 Statement::VarDecl { name, value, .. } => {
                     if matches!(value, Expression::Lambda { .. }) {
                         self.define_var(name, Type::Any);
@@ -1402,6 +1415,41 @@ impl SemanticAnalyzer {
             }
         }
         Ok(())
+    }
+}
+
+/// The names `stmts` assigns, at any block depth but not inside a nested
+/// function. A `binding: "block"` declaration belongs to its block only.
+pub(crate) fn assigned_names<'a>(stmts: &'a [Statement], out: &mut Vec<&'a str>) {
+    for stmt in stmts {
+        match stmt {
+            Statement::VarDecl { name, meta, .. } => {
+                if meta.get("binding").and_then(|b| b.as_str()) != Some("block") {
+                    out.push(name);
+                }
+            }
+            Statement::Assign { target, .. } => out.push(target),
+            Statement::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                assigned_names(then_body, out);
+                if let Some(else_body) = else_body {
+                    assigned_names(else_body, out);
+                }
+            }
+            Statement::While { body, .. } => assigned_names(body, out),
+            Statement::For { variable, body, .. } => {
+                out.push(variable);
+                assigned_names(body, out);
+            }
+            Statement::TryCatch { body, handler, .. } => {
+                assigned_names(body, out);
+                assigned_names(handler, out);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1671,9 +1719,8 @@ mod statement_kind_tests {
             meta: HashMap::new(),
         };
         assert_eq!(statement_kind_name(&try_catch), "TryCatch");
-        let brk = Statement::Break {
-            meta: Default::default(),
-        };
+        let brk = Statement::Break { meta: Default::default() };
         assert_eq!(statement_kind_name(&brk), "Break");
     }
 }
+

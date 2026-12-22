@@ -3,7 +3,7 @@
 use crush_walker_core::LowerCtx;
 use py_ast::Ranged;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crush_cast::{CastType, Expression, ImportStatement, Statement};
@@ -138,126 +138,24 @@ pub(crate) fn python_lambda_meta(
     meta
 }
 
-// ── Function scope (#719) ───────────────────────────────────────────────────
-//
-// Python scopes a name to the function (or module), not to the block that
-// assigns it. The semantic checker `crush-run` uses scopes `if` / `for` /
-// `while` / `try` bodies, so a name first assigned in one is declared in the
-// enclosing scope just before that statement.
-
-/// The names `stmt` assigns inside its blocks (and a `for`'s own target), in
-/// source order. A nested `def` or `class` is its own scope. An `except ...
-/// as e` name is unbound after its handler, and `y += 1` alone binds nothing
-/// Python could read, so neither counts.
-fn block_bound_names(stmt: &py_ast::Stmt, out: &mut Vec<String>) {
-    let blocks = |bodies: &[&[py_ast::Stmt]], out: &mut Vec<String>| {
-        for inner in bodies.iter().copied().flatten() {
-            if let py_ast::Stmt::Assign(a) = inner {
-                out.extend(a.targets.iter().filter_map(target_name));
-            }
-            block_bound_names(inner, out);
-        }
-    };
-    match stmt {
-        py_ast::Stmt::If(s) => blocks(&[&s.body, &s.orelse], out),
-        py_ast::Stmt::While(s) => blocks(&[&s.body, &s.orelse], out),
-        py_ast::Stmt::For(s) => {
-            out.extend(target_name(&s.target));
-            blocks(&[&s.body, &s.orelse], out);
-        }
-        py_ast::Stmt::Try(s) => {
-            blocks(&[&s.body], out);
-            for py_ast::ExceptHandler::ExceptHandler(h) in &s.handlers {
-                blocks(&[&h.body], out);
-            }
-            blocks(&[&s.orelse, &s.finalbody], out);
-        }
-        _ => {}
-    }
-}
-
-fn target_name(target: &py_ast::Expr) -> Option<String> {
-    match target {
-        py_ast::Expr::Name(n) => Some(n.id.to_string()),
-        _ => None,
-    }
-}
-
-/// The declaration of a hoisted name. Its `decl_only` meta makes it a name for
-/// the checker only: the compiler stores nothing, so reading it before an
-/// assignment has run still fails, as in Python. `[null][0]` is what a consumer
-/// that ignores the key would store.
-fn hoisted_decl(name: String, mut meta: HashMap<String, serde_json::Value>) -> Statement {
-    meta.insert("decl_only".to_string(), serde_json::json!(true));
-    let null = Expression::NullLiteral { meta: meta.clone() };
-    Statement::VarDecl {
-        name,
-        value: Expression::Index {
-            target: Box::new(Expression::ArrayLiteral {
-                elements: vec![null],
-                meta: meta.clone(),
-            }),
-            index: Box::new(Expression::IntLiteral {
-                value: 0,
-                meta: meta.clone(),
-            }),
-            meta: meta.clone(),
-        },
-        type_hint: CastType::Any,
-        meta,
-    }
-}
-
-/// Lower one statement of a function or module body itself (not of a block in
-/// it) onto `out`, first declaring the names its blocks bind that `bound` (the
-/// scope's parameters, `nonlocal`s and names bound so far) doesn't have.
-pub(crate) fn push_scope_stmt(
-    out: &mut Vec<Statement>,
-    bound: &mut HashSet<String>,
-    stmt: &py_ast::Stmt,
-    ctx: &LowerCtx<'_>,
-) -> anyhow::Result<()> {
-    let lowered = lower_stmt(stmt, ctx)?;
-    let mut names = Vec::new();
-    block_bound_names(stmt, &mut names);
-    for name in names {
-        if bound.insert(name.clone()) {
-            let meta = ctx.meta_at(u32::from(stmt.start()) as usize);
-            out.push(hoisted_decl(name, meta));
-        }
-    }
-    match stmt {
-        py_ast::Stmt::Assign(a) => bound.extend(a.targets.iter().filter_map(target_name)),
-        py_ast::Stmt::FunctionDef(f) => {
-            bound.insert(f.name.to_string());
-        }
-        _ => {}
-    }
-    push_lowered(out, lowered);
-    Ok(())
+/// Meta saying a function follows Python scoping: the semantic checker then
+/// knows each name its body assigns throughout that body (#719).
+pub(crate) fn python_scope_meta(
+    mut meta: HashMap<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    meta.insert("scope".to_string(), serde_json::json!("python"));
+    meta
 }
 
 /// Lower the body of a `def`: one `def` level deeper, so a `def` in it is a
 /// closure over the body's locals (CRUSH-251), not a program-wide function.
 /// Also how an inline-lowered `@python` block's body is lowered (CRUSH-272).
-/// `params` are the names already bound on entry.
-pub fn lower_def_body(
-    body: &[py_ast::Stmt],
-    params: &[String],
-    ctx: &LowerCtx<'_>,
-) -> anyhow::Result<Vec<Statement>> {
-    let mut bound: HashSet<String> = params.iter().cloned().collect();
-    let mut nonlocals = Vec::new();
-    nonlocal_names(body, &mut nonlocals);
-    bound.extend(nonlocals);
+pub fn lower_def_body(body: &[py_ast::Stmt], ctx: &LowerCtx<'_>) -> anyhow::Result<Vec<Statement>> {
     let depth = DEF_DEPTH.with(|d| d.get());
     DEF_DEPTH.with(|d| d.set(depth + 1));
-    let mut out = Vec::with_capacity(body.len());
-    let lowered = body
-        .iter()
-        .try_for_each(|stmt| push_scope_stmt(&mut out, &mut bound, stmt, ctx));
+    let lowered = lower_block(body, ctx);
     DEF_DEPTH.with(|d| d.set(depth));
-    lowered.map(|()| out)
+    lowered
 }
 
 /// Lower a Python AST statement to a CAST statement.
@@ -292,14 +190,13 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 .map(|a| (a.def.arg.to_string(), CastType::Any))
                 .collect();
             let depth = DEF_DEPTH.with(|d| d.get());
-            let names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
-            let lowered_body = lower_def_body(body, &names, ctx)?;
+            let lowered_body = lower_def_body(body, ctx)?;
             if depth == 0 {
                 return Ok(Statement::FunctionDef {
                     name: name.to_string(),
                     params,
                     body: lowered_body,
-                    meta,
+                    meta: python_scope_meta(meta),
                 });
             }
             // A nested `def` binds a closure to its name in the enclosing
@@ -600,13 +497,12 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 .iter()
                 .map(|a| (a.def.arg.to_string(), CastType::Any))
                 .collect();
-            let names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
-            let lowered_body = lower_def_body(body, &names, ctx)?;
+            let lowered_body = lower_def_body(body, ctx)?;
             Ok(Statement::FunctionDef {
                 name: name.to_string(),
                 params,
                 body: lowered_body,
-                meta,
+                meta: python_scope_meta(meta),
             })
         }
         py_ast::Stmt::AsyncFor { .. } => anyhow::bail!("async for not yet supported"),
@@ -855,6 +751,9 @@ fn lower_except_chain(
 
     let mut branch_body = Vec::new();
     if let Some(bind_name) = name {
+        // Python unbinds the name after the handler, so it is the handler's own.
+        let mut bind_meta = meta.clone();
+        bind_meta.insert("binding".to_string(), serde_json::json!("block"));
         branch_body.push(Statement::VarDecl {
             name: bind_name.to_string(),
             value: Expression::Var {
@@ -862,7 +761,7 @@ fn lower_except_chain(
                 meta: meta.clone(),
             },
             type_hint: CastType::Any,
-            meta: meta.clone(),
+            meta: bind_meta,
         });
     }
     branch_body.extend(lower_block(body, ctx)?);

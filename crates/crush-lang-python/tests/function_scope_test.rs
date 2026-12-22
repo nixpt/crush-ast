@@ -110,8 +110,6 @@ fn a_nested_def_and_a_lambda_see_the_name() {
 fn a_name_that_is_never_assigned_is_still_undefined() {
     for source in [
         "if True:\n    y = 1\nprint(z)\n",
-        "print(y)\nif True:\n    y = 1\n",
-        "if True:\n    y += 1\nprint(y)\n",
         "try:\n    raise ValueError(\"x\")\nexcept ValueError as e:\n    pass\nprint(e)\n",
         "def f():\n    if True:\n        y = 1\nf()\nprint(y)\n",
     ] {
@@ -120,14 +118,31 @@ fn a_name_that_is_never_assigned_is_still_undefined() {
     }
 }
 
+/// The checker knows the name, so these compile; CPython raises `NameError`
+/// when they run, and so must the VM.
 #[test]
-fn a_name_whose_assignment_did_not_run_fails_instead_of_reading_as_none() {
+fn a_read_before_an_assignment_has_run_fails_instead_of_reading_as_none() {
     for source in [
         "if False:\n    y = 1\nprint(y)\n",
+        "print(y)\nif True:\n    y = 1\n",
+        "if True:\n    y += 1\nprint(y)\n",
         "for i in []:\n    pass\nprint(i)\n",
         "def f(a):\n    if a:\n        y = 1\n    return y\nprint(f(False))\n",
     ] {
-        let out = run_cli_route(source);
-        assert!(out.is_err(), "{source}: {out:?}");
+        let cast = crush_lang_python::python_to_cast(source).unwrap();
+        let vm = compile_cast_program(cast, &CompileOptions::default()).expect(source);
+        let run = crush_vm::run_with_caps(&vm, &crush_vm::Quotas::default(), None);
+        assert!(run.is_err(), "{source}: {:?}", run.map(|r| r.output));
     }
+}
+
+#[test]
+fn a_read_written_before_its_assignment_works_once_it_has_run() {
+    let source =
+        "i = 0\nwhile i < 3:\n    if i > 0:\n        print(prev)\n    prev = i\n    i = i + 1\n";
+    assert_prints(source, "0\n1\n");
+    assert_prints(&in_def(source), "0\n1\n");
+    let call = "for i in [0, 1]:\n    if i > 0:\n        print(g(i))\n    g = lambda x: x + 1\n";
+    assert_prints(call, "2\n");
+    assert_prints(&in_def(call), "2\n");
 }

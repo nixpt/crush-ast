@@ -11,7 +11,7 @@ pub mod parser;
 pub mod sdk;
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crush_cast::{Function, Program, Statement};
 use crush_walker_core::{FeatureReport, Frontend, LowerCtx};
@@ -111,7 +111,7 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
                         Function {
                             params,
                             body,
-                            meta: HashMap::new(),
+                            meta: lower_stmt::python_scope_meta(HashMap::new()),
                             ..Default::default()
                         },
                     );
@@ -131,7 +131,7 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
                         Function {
                             params,
                             body,
-                            meta: HashMap::new(),
+                            meta: lower_stmt::python_scope_meta(HashMap::new()),
                             is_async: true,
                             ..Default::default()
                         },
@@ -142,12 +142,11 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
         }
     }
 
-    let mut bound = HashSet::new();
     for stmt in &stmts {
         match stmt {
             py_ast::Stmt::FunctionDef { .. } | py_ast::Stmt::AsyncFunctionDef { .. } => {}
             _ => {
-                lower_stmt::push_scope_stmt(&mut main_body, &mut bound, stmt, &ctx)?;
+                lower_stmt::push_lowered(&mut main_body, lower_stmt::lower_stmt(stmt, &ctx)?);
             }
         }
     }
@@ -160,7 +159,7 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
             Function {
                 params: vec![],
                 body: main_body,
-                meta: HashMap::new(),
+                meta: lower_stmt::python_scope_meta(HashMap::new()),
                 ..Default::default()
             },
         );
