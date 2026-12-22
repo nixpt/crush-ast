@@ -10,6 +10,32 @@
 //!   `cargo test -p crush-jit --test fastop_parity -- --ignored` shows them.
 //! * `cargo test -p crush-jit --test fastop_parity -- --ignored --nocapture
 //!   print_table` prints the per-op table.
+//!
+//! # Measured on main at 53807f6f (debug build)
+//!
+//! 112 `FastOp`s: 25 refused (FastVM fallback), 42 agree, 45 differ.
+//!
+//! * Refused: `BitAnd BitOr BitXor BitNot Shl Shr MathPow Roll Yield Restart
+//!   Watchdog ExportVar CallInterface ExecLang CrossLangCall` and the ten
+//!   `Ai*` ops.
+//! * Differ, as differing/compiled cases: `PushFloat` 1/1, `LoadLocal` 1/2,
+//!   `Call` 2/5, `Return` 1/2, `CapCall` 2/38, `Add` 149/1157, `Sub` 8/1156,
+//!   `Mul` 6/1156, `Div` 2/1157, `Mod` 88/1156, `Neg` 21/34, `Lt` 1/1157,
+//!   `Index` 1133/1156, `Halt` 2/2, `Spawn` 1/2, `EnterTry` 2/3, `Throw` 1/5,
+//!   `SetField` 33/34, `ArrSet` 500/1000, `ArrayPush` 1/1157, `TuplePush`,
+//!   `ListPush`, `VectorPush`, `SetPush` 1122/1156 each, `Len` 22/34,
+//!   `MakeRange` 1008/1024, `Break` 2/3, `Continue` 1/2, `TypeOf` 5/34,
+//!   `Cast` 78/170, `StrContains StrSim StrStartsWith StrEndsWith` 1107/1156
+//!   each, `StrSplit` 1114/1156, `StrReplace` 973/1000, `StrJoin` 1142/1156,
+//!   `StrToUpper StrToLower StrTrim` 27/34 each, `MathSqrt MathAbs MathFloor
+//!   MathCeil` 20/34 each, `MathRound` 22/34.
+//!
+//! The counts weigh wrong-type operands heavily: most differing cases are a
+//! FastVM error that the JIT answers with null. The programs are hand-built,
+//! so a difference here does not show that Crush source can reach it.
+//! `LoadLocal`'s one is FastVM's: an unassigned slot reads as a dangling ref.
+//! Release builds were not measured; `JitValue::int`'s range check is a
+//! `debug_assert`.
 
 use crush_jit::JitEngine;
 use crush_jit::runtime::JitContext;
