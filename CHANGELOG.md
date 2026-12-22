@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- AOT: `a.arr_set(i, v)` and `a.arr_get(i)` on a receiver known only at run time raise the VM's
+  array-index errors on AOT Rust and AOT C (#447). AOT C used to truncate the index to `int` there,
+  so `a.arr_set(4294967296, 7)` overwrote `a[0]`. The other array-write paths already raised.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
