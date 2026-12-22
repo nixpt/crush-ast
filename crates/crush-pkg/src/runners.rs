@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -238,28 +239,30 @@ impl ScriptRunner {
     }
 
     /// Resolve this runtime through buckets: a pinned toolchain version,
-    /// installed to `~/.buckets/`, run under `bwrap`. What happens without
-    /// `bwrap` on PATH depends on the `buckets` build (`buckets::sandbox`):
-    /// the sibling checkout refuses (the command runs nothing and exits 126),
-    /// while crates.io `crush-buckets` 0.1.0 warns and runs unsandboxed.
+    /// installed to `~/.buckets/`, run under `bwrap`.
     /// `cwd` is bound read-write (the sandbox's fresh mount namespace needs
     /// it to exist, and scripts commonly read/write files beside themselves).
     /// `runtime_version` is the manifest's `capsule.runtime_version`, if
     /// set — appended as `"{alias}@{version}"` so the resolved toolchain is
     /// actually pinned, not just "latest".
     ///
-    /// Returns `None` if this runtime has no buckets spec, or if resolution
-    /// fails (offline, unknown alias, bottle fetch error, ...) — callers
-    /// fall back to a bare host-PATH `Command` in either case, so a
+    /// Returns `Ok(None)` if this runtime has no buckets spec, or if
+    /// resolution fails (offline, unknown alias, bottle fetch error, ...) —
+    /// callers fall back to a bare host-PATH `Command` in either case, so a
     /// network hiccup degrades a capsule run rather than breaking it.
+    ///
+    /// Returns an error, and the capsule does not run, if the toolchain
+    /// resolved but `bwrap` isn't on PATH.
     fn buckets_command(
         &self,
         runtime_bin: &str,
         args: &[String],
         cwd: &Path,
         runtime_version: Option<&str>,
-    ) -> Option<Command> {
-        let alias = self.buckets_spec()?;
+    ) -> anyhow::Result<Option<Command>> {
+        let Some(alias) = self.buckets_spec() else {
+            return Ok(None);
+        };
         let spec = match runtime_version {
             Some(v) => format!("{alias}@{v}"),
             None => alias.to_string(),
@@ -272,9 +275,10 @@ impl ScriptRunner {
                 eprintln!(
                     "crush-pkg: buckets resolution for '{spec}' failed ({e}), falling back to host {runtime_bin}"
                 );
-                return None;
+                return Ok(None);
             }
         };
+        require_bwrap(std::env::var_os("PATH").as_deref())?;
         let profile = buckets::sandbox::SandboxProfile {
             project_dir: Some(cwd.to_path_buf()),
             extra_ro_binds: resolved
@@ -289,14 +293,26 @@ impl ScriptRunner {
             // against both, so a published crush-pkg builds (CRUSH-161).
             ..Default::default()
         };
-        Some(buckets::sandbox::sandboxed_command(
+        Ok(Some(buckets::sandbox::sandboxed_command(
             runtime_bin,
             args,
             cwd,
             &resolved.env,
             &profile,
-        ))
+        )))
     }
+}
+
+/// Refuse when `bwrap` is not on `path`. `sandboxed_command` cannot be relied
+/// on for it: crates.io `crush-buckets` 0.1.0, which published builds use,
+/// runs the program unsandboxed in that case.
+fn require_bwrap(path: Option<&OsStr>) -> anyhow::Result<()> {
+    let found = path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join("bwrap").is_file()));
+    anyhow::ensure!(
+        found,
+        "bwrap not found on PATH; refusing to run the capsule unsandboxed"
+    );
+    Ok(())
 }
 
 impl CapsuleRunner for ScriptRunner {
@@ -324,7 +340,7 @@ impl CapsuleRunner for ScriptRunner {
                 &full_args,
                 &cwd,
                 manifest.capsule.runtime_version.as_deref(),
-            )
+            )?
             .unwrap_or_else(|| {
                 let mut c = Command::new(runtime_bin);
                 c.args(&full_args);
@@ -475,12 +491,24 @@ mod tests {
     }
 
     #[test]
+    fn test_refuses_without_bwrap_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [None, Some(dir.path().as_os_str())] {
+            let err = require_bwrap(path).unwrap_err().to_string();
+            assert!(err.contains("refusing"), "{err}");
+        }
+        std::fs::write(dir.path().join("bwrap"), "").unwrap();
+        assert!(require_bwrap(Some(dir.path().as_os_str())).is_ok());
+    }
+
+    #[test]
     fn test_buckets_command_returns_none_for_sona() {
         let runner = ScriptRunner::new(ScriptRuntime::Sona);
         let dir = tempfile::tempdir().unwrap();
         assert!(
             runner
                 .buckets_command("sona", &[], dir.path(), None)
+                .unwrap()
                 .is_none()
         );
     }
