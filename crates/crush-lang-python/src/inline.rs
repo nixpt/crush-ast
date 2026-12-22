@@ -39,7 +39,7 @@ pub fn lower_block_function(
     refuse_module_illegal(&stmts)?;
     drop_builtin_module_imports(&mut stmts)?;
     let ctx = LowerCtx::new(code, "<crush>", "python");
-    let mut body = with_strict_tuples(|| lower_stmt::lower_def_body(&stmts, &ctx))?;
+    let mut body = with_strict_tuples(|| lower_stmt::lower_def_body(&stmts, params, &ctx))?;
     let meta: HashMap<String, serde_json::Value> = HashMap::new();
     body.push(Statement::Return {
         value: Some(Expression::ArrayLiteral {

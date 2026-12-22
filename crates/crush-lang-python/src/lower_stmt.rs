@@ -3,7 +3,7 @@
 use crush_walker_core::LowerCtx;
 use py_ast::Ranged;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crush_cast::{CastType, Expression, ImportStatement, Statement};
@@ -138,15 +138,123 @@ pub(crate) fn python_lambda_meta(
     meta
 }
 
+// ── Function scope (#719) ───────────────────────────────────────────────────
+//
+// Python scopes a name to the function (or module), not to the block that
+// assigns it. The semantic checker `crush-run` uses scopes `if` / `for` /
+// `while` / `try` bodies, so a name first assigned in one is declared in the
+// enclosing scope just before that statement.
+
+/// The names `stmt` assigns inside its blocks (and a `for`'s own target), in
+/// source order. A nested `def` or `class` is its own scope. An `except ...
+/// as e` name is unbound after its handler, and `y += 1` alone binds nothing
+/// Python could read, so neither counts.
+fn block_bound_names(stmt: &py_ast::Stmt, out: &mut Vec<String>) {
+    let blocks = |bodies: &[&[py_ast::Stmt]], out: &mut Vec<String>| {
+        for inner in bodies.iter().copied().flatten() {
+            if let py_ast::Stmt::Assign(a) = inner {
+                out.extend(a.targets.iter().filter_map(target_name));
+            }
+            block_bound_names(inner, out);
+        }
+    };
+    match stmt {
+        py_ast::Stmt::If(s) => blocks(&[&s.body, &s.orelse], out),
+        py_ast::Stmt::While(s) => blocks(&[&s.body, &s.orelse], out),
+        py_ast::Stmt::For(s) => {
+            out.extend(target_name(&s.target));
+            blocks(&[&s.body, &s.orelse], out);
+        }
+        py_ast::Stmt::Try(s) => {
+            blocks(&[&s.body], out);
+            for py_ast::ExceptHandler::ExceptHandler(h) in &s.handlers {
+                blocks(&[&h.body], out);
+            }
+            blocks(&[&s.orelse, &s.finalbody], out);
+        }
+        _ => {}
+    }
+}
+
+fn target_name(target: &py_ast::Expr) -> Option<String> {
+    match target {
+        py_ast::Expr::Name(n) => Some(n.id.to_string()),
+        _ => None,
+    }
+}
+
+/// The declaration of a hoisted name. `[null][0]` is `null` at run time and of
+/// unknown type to the checker, so what the block assigns can be used after it.
+fn hoisted_decl(name: String, meta: HashMap<String, serde_json::Value>) -> Statement {
+    let null = Expression::NullLiteral { meta: meta.clone() };
+    Statement::VarDecl {
+        name,
+        value: Expression::Index {
+            target: Box::new(Expression::ArrayLiteral {
+                elements: vec![null],
+                meta: meta.clone(),
+            }),
+            index: Box::new(Expression::IntLiteral {
+                value: 0,
+                meta: meta.clone(),
+            }),
+            meta: meta.clone(),
+        },
+        type_hint: CastType::Any,
+        meta,
+    }
+}
+
+/// Lower one statement of a function or module body itself (not of a block in
+/// it) onto `out`, first declaring the names its blocks bind that `bound` (the
+/// scope's parameters, `nonlocal`s and names bound so far) doesn't have.
+pub(crate) fn push_scope_stmt(
+    out: &mut Vec<Statement>,
+    bound: &mut HashSet<String>,
+    stmt: &py_ast::Stmt,
+    ctx: &LowerCtx<'_>,
+) -> anyhow::Result<()> {
+    let lowered = lower_stmt(stmt, ctx)?;
+    let mut names = Vec::new();
+    block_bound_names(stmt, &mut names);
+    for name in names {
+        if bound.insert(name.clone()) {
+            let meta = ctx.meta_at(u32::from(stmt.start()) as usize);
+            out.push(hoisted_decl(name, meta));
+        }
+    }
+    match stmt {
+        py_ast::Stmt::Assign(a) => bound.extend(a.targets.iter().filter_map(target_name)),
+        py_ast::Stmt::FunctionDef(f) => {
+            bound.insert(f.name.to_string());
+        }
+        _ => {}
+    }
+    push_lowered(out, lowered);
+    Ok(())
+}
+
 /// Lower the body of a `def`: one `def` level deeper, so a `def` in it is a
 /// closure over the body's locals (CRUSH-251), not a program-wide function.
 /// Also how an inline-lowered `@python` block's body is lowered (CRUSH-272).
-pub fn lower_def_body(body: &[py_ast::Stmt], ctx: &LowerCtx<'_>) -> anyhow::Result<Vec<Statement>> {
+/// `params` are the names already bound on entry.
+pub fn lower_def_body(
+    body: &[py_ast::Stmt],
+    params: &[String],
+    ctx: &LowerCtx<'_>,
+) -> anyhow::Result<Vec<Statement>> {
+    let mut bound: HashSet<String> = params.iter().cloned().collect();
+    let mut nonlocals = Vec::new();
+    nonlocal_names(body, &mut nonlocals);
+    bound.extend(nonlocals);
     let depth = DEF_DEPTH.with(|d| d.get());
     DEF_DEPTH.with(|d| d.set(depth + 1));
-    let lowered = lower_block(body, ctx);
+    let mut out = Vec::with_capacity(body.len());
+    let lowered = body
+        .iter()
+        .try_for_each(|stmt| push_scope_stmt(&mut out, &mut bound, stmt, ctx));
     DEF_DEPTH.with(|d| d.set(depth));
-    lowered
+    lowered.map(|()| out)
 }
 
 /// Lower a Python AST statement to a CAST statement.
@@ -181,7 +289,8 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 .map(|a| (a.def.arg.to_string(), CastType::Any))
                 .collect();
             let depth = DEF_DEPTH.with(|d| d.get());
-            let lowered_body = lower_def_body(body, ctx)?;
+            let names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+            let lowered_body = lower_def_body(body, &names, ctx)?;
             if depth == 0 {
                 return Ok(Statement::FunctionDef {
                     name: name.to_string(),
@@ -488,7 +597,8 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 .iter()
                 .map(|a| (a.def.arg.to_string(), CastType::Any))
                 .collect();
-            let lowered_body = lower_def_body(body, ctx)?;
+            let names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+            let lowered_body = lower_def_body(body, &names, ctx)?;
             Ok(Statement::FunctionDef {
                 name: name.to_string(),
                 params,
