@@ -359,6 +359,13 @@ pub enum LowerError {
     /// can't service: the `Spawn`/`Await` requests these lower to have no host
     /// loop, so a task would be silently skipped.
     GreenTasksUnsupported(String),
+    /// An array built-in called with the wrong argument count (#702), worded
+    /// like the CVM1 engines' `VmError::CapArity`.
+    ArityMismatch(String),
+}
+
+fn array_arity(name: &str, expected: u32, got: u32) -> LowerError {
+    LowerError::ArityMismatch(format!("{name} takes {expected} arg(s), got {got}"))
 }
 
 /// The engines that run a [`LoweredProgram`], as a COSM refusal names them.
@@ -373,6 +380,7 @@ impl std::fmt::Display for LowerError {
             LowerError::FunctionNotFound(name) => write!(f, "Function not found: {}", name),
             LowerError::CosmUnsupported(msg) => write!(f, "{}", msg),
             LowerError::GreenTasksUnsupported(msg) => write!(f, "{}", msg),
+            LowerError::ArityMismatch(msg) => write!(f, "{}", msg),
         }
     }
 }
@@ -1102,6 +1110,12 @@ fn lower_instruction(
                 "arr_get" | "index" if argc == 2 => Ok(FastInstr::simple(FastOp::Index)),
                 "arr_set" if argc == 3 => Ok(FastInstr::simple(FastOp::ArrSet)),
                 "arr_len" if argc == 1 => Ok(FastInstr::simple(FastOp::Len)),
+                // A built-in with the wrong count must not fall through to a
+                // host capability of the same name (#702).
+                "push" | "append" | "arr_get" => Err(array_arity(name, 2, argc)),
+                "pop" => Err(array_arity(name, 1, argc)),
+                "arr_set" => Err(array_arity(name, 3, argc)),
+                "arr_slice" if argc != 3 => Err(array_arity(name, 3, argc)),
                 _ => {
                     let idx = symbols.register_capability(name);
                     Ok(FastInstr::new(FastOp::CapCall, idx as u64, argc))
