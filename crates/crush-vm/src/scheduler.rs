@@ -2231,7 +2231,13 @@ fn execute_one(
             // built-in `SubprocessExecutor`. Every green task shares this
             // `host_caps`, so spawned tasks use the same executor.
             let outputs = crate::lang_exec::declared_outputs(&spec);
+            let grants = crate::lang_exec::effective_grants(
+                host_caps,
+                |name| declared.contains(name),
+                quotas,
+            );
             let request = crate::lang_exec::PolyglotRequest {
+                grants: &grants,
                 lang,
                 code: code_str,
                 vars: &env_vars,

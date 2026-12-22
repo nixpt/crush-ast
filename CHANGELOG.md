@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- crush-vm: `PolyglotRequest::grants` carries the capabilities the program holds for the run, and `polyglot_access` derives from them what a confined `@lang` block may touch (#696). No built-in executor uses it yet.
+- crush-vm `sandboxed-polyglot`: a block is refused when `bwrap` is not on `PATH`, also in builds against crates.io `crush-buckets` 0.1.0, which would run it unsandboxed.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

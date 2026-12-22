@@ -238,8 +238,10 @@ impl ScriptRunner {
     }
 
     /// Resolve this runtime through buckets: a pinned toolchain version,
-    /// installed to `~/.buckets/`, run under `bwrap` (falling back to
-    /// unsandboxed if `bwrap` isn't on PATH — see `buckets::sandbox`).
+    /// installed to `~/.buckets/`, run under `bwrap`. What happens without
+    /// `bwrap` on PATH depends on the `buckets` build (`buckets::sandbox`):
+    /// the sibling checkout refuses (the command runs nothing and exits 126),
+    /// while crates.io `crush-buckets` 0.1.0 warns and runs unsandboxed.
     /// `cwd` is bound read-write (the sandbox's fresh mount namespace needs
     /// it to exist, and scripts commonly read/write files beside themselves).
     /// `runtime_version` is the manifest's `capsule.runtime_version`, if
