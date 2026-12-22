@@ -183,9 +183,12 @@ fn target_name(target: &py_ast::Expr) -> Option<String> {
     }
 }
 
-/// The declaration of a hoisted name. `[null][0]` is `null` at run time and of
-/// unknown type to the checker, so what the block assigns can be used after it.
-fn hoisted_decl(name: String, meta: HashMap<String, serde_json::Value>) -> Statement {
+/// The declaration of a hoisted name. Its `decl_only` meta makes it a name for
+/// the checker only: the compiler stores nothing, so reading it before an
+/// assignment has run still fails, as in Python. `[null][0]` is what a consumer
+/// that ignores the key would store.
+fn hoisted_decl(name: String, mut meta: HashMap<String, serde_json::Value>) -> Statement {
+    meta.insert("decl_only".to_string(), serde_json::json!(true));
     let null = Expression::NullLiteral { meta: meta.clone() };
     Statement::VarDecl {
         name,

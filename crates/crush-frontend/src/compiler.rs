@@ -529,7 +529,8 @@ impl Compiler {
                     let outer_prim = std::mem::take(&mut self.provably_primitive);
                     let body_start =
                         self.enter_function_scope(params, body, &mut func_instrs, meta);
-                    self.provably_primitive = provably_primitive_vars(params, body, &self.boxed, &[]);
+                    self.provably_primitive =
+                        provably_primitive_vars(params, body, &self.boxed, &[]);
                     let nested: Result<()> = body
                         .iter()
                         .try_for_each(|inner_stmt| self.compile_stmt(inner_stmt, &mut func_instrs));
@@ -1027,6 +1028,11 @@ impl Compiler {
         }
 
         match stmt {
+            // Checker-only (#719): no code, so the name stays unbound until
+            // an assignment runs.
+            Statement::VarDecl { name, meta, .. } if meta.contains_key("decl_only") => {
+                self.declared_vars.insert(name.clone());
+            }
             Statement::VarDecl {
                 name, value, meta, ..
             } => {

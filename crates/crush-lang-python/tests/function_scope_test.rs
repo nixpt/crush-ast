@@ -119,3 +119,15 @@ fn a_name_that_is_never_assigned_is_still_undefined() {
         assert!(err.to_string().contains("Undefined variable"), "{err}");
     }
 }
+
+#[test]
+fn a_name_whose_assignment_did_not_run_fails_instead_of_reading_as_none() {
+    for source in [
+        "if False:\n    y = 1\nprint(y)\n",
+        "for i in []:\n    pass\nprint(i)\n",
+        "def f(a):\n    if a:\n        y = 1\n    return y\nprint(f(False))\n",
+    ] {
+        let out = run_cli_route(source);
+        assert!(out.is_err(), "{source}: {out:?}");
+    }
+}

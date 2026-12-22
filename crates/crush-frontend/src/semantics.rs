@@ -446,6 +446,11 @@ impl SemanticAnalyzer {
 
     fn check_stmt_inner(&mut self, stmt: &Statement) -> Result<()> {
         match stmt {
+            // A walker's declaration of a function-scoped name (#719): known
+            // from here on, of whatever type a block assigns it.
+            Statement::VarDecl { name, meta, .. } if meta.contains_key("decl_only") => {
+                self.define_var(name, Type::Any);
+            }
             Statement::VarDecl {
                 name,
                 value,
@@ -564,7 +569,10 @@ impl SemanticAnalyzer {
                 self.check_expr(value)?;
             }
             Statement::TryCatch {
-                body, error_var, handler, ..
+                body,
+                error_var,
+                handler,
+                ..
             } => {
                 self.check_block(body)?;
                 self.enter_scope();
@@ -591,7 +599,9 @@ impl SemanticAnalyzer {
                     self.check_expr(v)?;
                 }
             }
-            Statement::DomEventListener { target, callback, .. } => {
+            Statement::DomEventListener {
+                target, callback, ..
+            } => {
                 self.check_expr(target)?;
                 self.check_expr(callback)?;
             }
@@ -1288,6 +1298,9 @@ impl SemanticAnalyzer {
     ) -> Result<()> {
         for stmt in stmts {
             match stmt {
+                Statement::VarDecl { name, meta, .. } if meta.contains_key("decl_only") => {
+                    self.define_var(name, Type::Any);
+                }
                 Statement::VarDecl { name, value, .. } => {
                     if matches!(value, Expression::Lambda { .. }) {
                         self.define_var(name, Type::Any);
@@ -1658,8 +1671,9 @@ mod statement_kind_tests {
             meta: HashMap::new(),
         };
         assert_eq!(statement_kind_name(&try_catch), "TryCatch");
-        let brk = Statement::Break { meta: Default::default() };
+        let brk = Statement::Break {
+            meta: Default::default(),
+        };
         assert_eq!(statement_kind_name(&brk), "Break");
     }
 }
-
