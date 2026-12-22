@@ -710,12 +710,6 @@ fn do_not(stack: &mut Vec<RuntimeValue>) {
 }
 
 #[inline(always)]
-fn wrap_index(idx: i64, len: usize) -> Option<usize> {
-    let ilen = len as i64;
-    let wrapped = if idx < 0 { ilen + idx } else { idx };
-    if wrapped >= 0 && wrapped < ilen { Some(wrapped as usize) } else { None }
-}
-
 /// Read one line from stdin using the same LF/CRLF stripping and EOF-empty
 /// convention as `crush_vm::io_read`.
 fn io_read_line() -> String {
@@ -1617,11 +1611,11 @@ fn emit_body(
                         out.push_str(&next_pc_str);
                     }
                     ("arr_get", 1) => {
-                        out.push_str(&format!("{ind}{{ let __recv = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); if let RuntimeValue::Array(ref a) = __recv {{ let a = a.borrow(); if let RuntimeValue::Int(i) = __idx {{ if let Some(j) = wrap_index(i, a.len()) {{ stack.push(a[j].clone()); }} else {{ eprintln!(\"crush(aot): array index out of range: {{}} (len {{}})\", i, a.len()); std::process::exit(1); }} }} else {{ eprintln!(\"crush(aot): array index must be int, got {{:?}}\", __idx); std::process::exit(1); }} }} else {{ eprintln!(\"crush(aot): `.arr_get(…)` requires an array receiver on AOT, got {{:?}}\", __recv); std::process::exit(1); }} }}\n"));
+                        out.push_str(&format!("{ind}{{ let __recv = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); if let RuntimeValue::Array(ref a) = __recv {{ let a = a.borrow(); stack.push(a[arr_index(&__idx, a.len())].clone()); }} else {{ eprintln!(\"crush(aot): `.arr_get(…)` requires an array receiver on AOT, got {{:?}}\", __recv); std::process::exit(1); }} }}\n"));
                         out.push_str(&next_pc_str);
                     }
                     ("arr_set", 2) => {
-                        out.push_str(&format!("{ind}{{ let __recv = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __val = stack.pop().unwrap_or(RuntimeValue::Null); if let RuntimeValue::Array(ref a) = __recv {{ let mut a = a.borrow_mut(); if let RuntimeValue::Int(i) = __idx {{ if let Some(j) = wrap_index(i, a.len()) {{ a[j] = __val; drop(a); stack.push(__recv); }} else {{ eprintln!(\"crush(aot): array index out of range: {{}} (len {{}})\", i, a.len()); std::process::exit(1); }} }} else {{ eprintln!(\"crush(aot): array index must be int, got {{:?}}\", __idx); std::process::exit(1); }} }} else {{ eprintln!(\"crush(aot): `.arr_set(…)` requires an array receiver on AOT, got {{:?}}\", __recv); std::process::exit(1); }} }}\n"));
+                        out.push_str(&format!("{ind}{{ let __recv = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __val = stack.pop().unwrap_or(RuntimeValue::Null); if let RuntimeValue::Array(ref a) = __recv {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; stack.push(__recv); }} else {{ eprintln!(\"crush(aot): `.arr_set(…)` requires an array receiver on AOT, got {{:?}}\", __recv); std::process::exit(1); }} }}\n"));
                         out.push_str(&next_pc_str);
                     }
                     ("arr_slice", 1) => {
