@@ -105,6 +105,26 @@ struct RunArgs {
     #[arg(long, value_name = "DIR", default_value = ".")]
     fs_root: PathBuf,
 
+    /// With `--polyglot` on a zandbox-polyglot build: host variables that a
+    /// block may see when the program holds `env.get` (repeatable). No other
+    /// host variable reaches a block. (CRUSH-696)
+    #[cfg(feature = "zandbox-polyglot")]
+    #[arg(long = "polyglot-env", value_name = "NAME")]
+    polyglot_env: Vec<String>,
+
+    /// With `--polyglot` on a zandbox-polyglot build: the delegated cgroup v2
+    /// directory that bounds a block's memory and tasks (default
+    /// `$ZANDBOX_CGROUP_PARENT`). Without one, a block is refused.
+    #[cfg(feature = "zandbox-polyglot")]
+    #[arg(long = "polyglot-cgroup", value_name = "DIR")]
+    polyglot_cgroup: Option<PathBuf>,
+
+    /// Run blocks without cgroup limits (the PID namespace and the deadline
+    /// kill still apply). An explicit opt-out of the fail-closed default.
+    #[cfg(feature = "zandbox-polyglot")]
+    #[arg(long = "polyglot-no-cgroup")]
+    polyglot_no_cgroup: bool,
+
     /// Enable environment-variable host capabilities (env.get, env.all, env.home_dir).
     #[arg(long)]
     env: bool,
@@ -772,6 +792,24 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
         .akg(args.akg)
         .process(args.process)
         .crypto(args.crypto);
+    // CRUSH-696: `@lang` blocks run inside a zandbox sandbox derived from the
+    // grants and --fs-root; a host that cannot provide it refuses the block.
+    #[cfg(feature = "zandbox-polyglot")]
+    if args.polyglot {
+        let root = std::fs::canonicalize(&args.fs_root).unwrap_or_else(|_| args.fs_root.clone());
+        let mut containment = crush_vm::zandbox_exec::Containment::default()
+            .with_fs_root(root)
+            .with_env_allow(args.polyglot_env.iter().cloned());
+        if let Some(dir) = &args.polyglot_cgroup {
+            containment = containment.with_cgroup_parent(dir);
+        }
+        if args.polyglot_no_cgroup {
+            containment = containment.without_cgroup();
+        }
+        builder = builder.polyglot_executor(std::sync::Arc::new(
+            crush_vm::zandbox_exec::ZandboxExecutor::new(containment),
+        ));
+    }
     if !args.codebase.is_empty() {
         builder = builder.codebase(
             crush_lang_sdk::runtime::index_files(&args.codebase)

@@ -40,6 +40,11 @@
 //! `frame.emit`/`bus.send`/`bus.recv`) through to the wheel instead of
 //! falling back to the pure-Python VM whenever those caps are declared. Both
 //! kwargs default to `None` — existing callers are unaffected.
+#[cfg(feature = "sandbox")]
+mod proto;
+#[cfg(feature = "sandbox")]
+mod sandbox;
+
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
@@ -254,6 +259,248 @@ fn run_blob<'py>(
     Ok(d)
 }
 
+// ---------------------------------------------------------------------
+// CRUSH-696 prototype: the guest VM in a zandbox-contained child process.
+// ---------------------------------------------------------------------
+#[cfg(feature = "sandbox")]
+mod sandboxed {
+    use super::*;
+    use crate::sandbox::{Cfg, Fail, Worker};
+    use serde_json::{Value as J, json};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    pyo3::create_exception!(crush_vm, SandboxError, PyRuntimeError);
+
+    fn json_to_py(py: Python<'_>, v: &J) -> PyObject {
+        match v {
+            J::Null => py.None(),
+            J::Bool(b) => b.into_py(py),
+            J::Number(n) => match n.as_i64() {
+                Some(i) => i.into_py(py),
+                None => n.as_f64().unwrap_or(f64::NAN).into_py(py),
+            },
+            J::String(s) => s.into_py(py),
+            J::Array(a) => {
+                let items: Vec<PyObject> = a.iter().map(|x| json_to_py(py, x)).collect();
+                items.into_py(py)
+            }
+            J::Object(o) => {
+                if let Some(J::Array(b)) = o.get("bytes") {
+                    let bytes: Vec<u8> = b
+                        .iter()
+                        .filter_map(|x| x.as_u64().map(|n| n as u8))
+                        .collect();
+                    return PyBytes::new_bound(py, &bytes).into_py(py);
+                }
+                let d = PyDict::new_bound(py);
+                for (k, x) in o {
+                    let _ = d.set_item(k, json_to_py(py, x));
+                }
+                d.into_py(py)
+            }
+        }
+    }
+
+    fn reply_to_py<'py>(py: Python<'py>, r: J) -> PyResult<Bound<'py, PyDict>> {
+        if r.get("ok").and_then(J::as_bool) != Some(true) {
+            let msg = r
+                .get("error")
+                .and_then(J::as_str)
+                .unwrap_or("worker error")
+                .to_string();
+            return Err(match r.get("kind").and_then(J::as_str) {
+                Some("value") => PyValueError::new_err(msg),
+                Some("crash") => SandboxError::new_err(msg),
+                _ => PyRuntimeError::new_err(msg),
+            });
+        }
+        let d = PyDict::new_bound(py);
+        for k in [
+            "output",
+            "result",
+            "return_value",
+            "stack",
+            "steps",
+            "halted",
+        ] {
+            d.set_item(k, json_to_py(py, r.get(k).unwrap_or(&J::Null)))?;
+        }
+        Ok(d)
+    }
+
+    fn worker_path(explicit: Option<String>) -> PyResult<PathBuf> {
+        explicit
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("CRUSH_VM_WORKER").map(PathBuf::from))
+            .ok_or_else(|| {
+                PyValueError::new_err("worker_path (or $CRUSH_VM_WORKER) must name crush-vm-worker")
+            })
+    }
+
+    fn cfg(
+        worker: Option<String>,
+        cgroup_parent: Option<String>,
+        memory_max: u64,
+        pids_max: u64,
+        strict: bool,
+    ) -> PyResult<Cfg> {
+        Ok(Cfg {
+            worker: worker_path(worker)?,
+            // `Some("")` opts out of cgroup limits explicitly; `None` reads
+            // $ZANDBOX_CGROUP_PARENT.
+            cgroup_parent: match cgroup_parent {
+                Some(p) if p.is_empty() => None,
+                Some(p) => Some(PathBuf::from(p)),
+                None => std::env::var_os("ZANDBOX_CGROUP_PARENT").map(PathBuf::from),
+            },
+            memory_max,
+            pids_max,
+            strict,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request(
+        max_steps: Option<usize>,
+        max_output: Option<usize>,
+        max_stack: Option<usize>,
+        max_call_depth: Option<usize>,
+        allowed_caps: Option<Vec<String>>,
+        wall_ms: u64,
+    ) -> J {
+        json!({
+            "max_steps": max_steps, "max_output": max_output, "max_stack": max_stack,
+            "max_call_depth": max_call_depth, "allowed_caps": allowed_caps, "wall_ms": wall_ms,
+        })
+    }
+
+    fn fail(e: Fail) -> PyErr {
+        SandboxError::new_err(e.to_string())
+    }
+
+    /// Run `blob` in a fresh zandbox-contained worker (no host caps).
+    #[pyfunction]
+    #[pyo3(signature = (blob, max_steps=None, max_output=None, max_stack=None, max_call_depth=None, allowed_caps=None, wall_ms=30000, worker_path=None, cgroup_parent=None, memory_max=1073741824, pids_max=64, strict=true))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_blob_sandboxed<'py>(
+        py: Python<'py>,
+        blob: &[u8],
+        max_steps: Option<usize>,
+        max_output: Option<usize>,
+        max_stack: Option<usize>,
+        max_call_depth: Option<usize>,
+        allowed_caps: Option<Vec<String>>,
+        wall_ms: u64,
+        worker_path: Option<String>,
+        cgroup_parent: Option<String>,
+        memory_max: u64,
+        pids_max: u64,
+        strict: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let cfg = cfg(worker_path, cgroup_parent, memory_max, pids_max, strict)?;
+        let req = request(
+            max_steps,
+            max_output,
+            max_stack,
+            max_call_depth,
+            allowed_caps,
+            wall_ms,
+        );
+        let blob = blob.to_vec();
+        // The GIL is released for the whole child run.
+        let r = py
+            .allow_threads(move || crate::sandbox::run_once(&cfg, &blob, &req, wall_ms))
+            .map_err(fail)?;
+        reply_to_py(py, r)
+    }
+
+    /// One long-lived sandboxed worker serving many `run` calls.
+    #[pyclass]
+    pub struct SandboxedWorker {
+        inner: Mutex<Worker>,
+        max_calls: u64,
+    }
+
+    #[pymethods]
+    impl SandboxedWorker {
+        #[new]
+        #[pyo3(signature = (worker_path=None, cgroup_parent=None, memory_max=1073741824, pids_max=64, strict=true, max_calls=1000))]
+        fn new(
+            worker_path: Option<String>,
+            cgroup_parent: Option<String>,
+            memory_max: u64,
+            pids_max: u64,
+            strict: bool,
+            max_calls: u64,
+        ) -> PyResult<Self> {
+            Ok(Self {
+                inner: Mutex::new(Worker::new(cfg(
+                    worker_path,
+                    cgroup_parent,
+                    memory_max,
+                    pids_max,
+                    strict,
+                )?)),
+                max_calls,
+            })
+        }
+
+        #[pyo3(signature = (blob, max_steps=None, max_output=None, max_stack=None, max_call_depth=None, allowed_caps=None, wall_ms=30000))]
+        #[allow(clippy::too_many_arguments)]
+        fn run<'py>(
+            &self,
+            py: Python<'py>,
+            blob: &[u8],
+            max_steps: Option<usize>,
+            max_output: Option<usize>,
+            max_stack: Option<usize>,
+            max_call_depth: Option<usize>,
+            allowed_caps: Option<Vec<String>>,
+            wall_ms: u64,
+        ) -> PyResult<Bound<'py, PyDict>> {
+            let req = request(
+                max_steps,
+                max_output,
+                max_stack,
+                max_call_depth,
+                allowed_caps,
+                wall_ms,
+            );
+            let blob = blob.to_vec();
+            let max_calls = self.max_calls;
+            let r = py
+                .allow_threads(|| {
+                    let mut w = self.inner.lock().unwrap();
+                    let r = w.call(&blob, &req, wall_ms);
+                    // Recycle a worker that served enough calls: the next run
+                    // starts from a fresh process.
+                    if w.calls >= max_calls {
+                        w.kill();
+                        w.calls = 0;
+                    }
+                    r
+                })
+                .map_err(fail)?;
+            reply_to_py(py, r)
+        }
+
+        fn close(&self, py: Python<'_>) {
+            py.allow_threads(|| {
+                self.inner.lock().unwrap().kill();
+            });
+        }
+
+        fn __enter__(slf: Py<Self>) -> Py<Self> {
+            slf
+        }
+
+        fn __exit__(&self, py: Python<'_>, _a: PyObject, _b: PyObject, _c: PyObject) {
+            self.close(py);
+        }
+    }
+}
+
 // The Python module name stays `crush_vm` so `import crush_vm` in
 // chroma/tessera keeps working unchanged — the *crate* is `crush-vm-py`, the
 // module is not. The Rust fn is deliberately named something else and the
@@ -263,5 +510,14 @@ fn run_blob<'py>(
 #[pyo3(name = "crush_vm")]
 fn crush_vm_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_blob, m)?)?;
+    #[cfg(feature = "sandbox")]
+    {
+        m.add_function(wrap_pyfunction!(sandboxed::run_blob_sandboxed, m)?)?;
+        m.add_class::<sandboxed::SandboxedWorker>()?;
+        m.add(
+            "SandboxError",
+            m.py().get_type_bound::<sandboxed::SandboxError>(),
+        )?;
+    }
     Ok(())
 }
