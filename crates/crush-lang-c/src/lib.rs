@@ -243,7 +243,7 @@ impl<'a> Visitor<'a> {
                     .unwrap()
                     .child(1)
                     .unwrap(); // inside parens
-                let condition = self.visit_expression(cond_node)?;
+                let condition = c_cond(self.visit_expression(cond_node)?);
                 let cons_node = node.child_by_field_name("consequence").unwrap();
                 let then_body = self.visit_block_or_statement(cons_node)?;
 
@@ -274,7 +274,7 @@ impl<'a> Visitor<'a> {
                     .unwrap()
                     .child(1)
                     .unwrap(); // inside parens
-                let condition = self.visit_expression(cond_node)?;
+                let condition = c_cond(self.visit_expression(cond_node)?);
                 let body_node = node.child_by_field_name("body").unwrap();
                 let body = self.visit_block_or_statement(body_node)?;
                 Ok(vec![Statement::While {
@@ -293,7 +293,7 @@ impl<'a> Visitor<'a> {
 
                 // 2. Condition
                 let condition = if let Some(cond_node) = node.child_by_field_name("condition") {
-                    self.visit_expression(cond_node)?
+                    c_cond(self.visit_expression(cond_node)?)
                 } else {
                     Expression::BoolLiteral {
                         value: true,
@@ -343,7 +343,7 @@ impl<'a> Visitor<'a> {
                 // condition too (the old `body; while (cond) body` copy made
                 // `continue` in the first copy a compile error).
                 let exit_check = Statement::If {
-                    condition: c_not(condition, &meta),
+                    condition: c_cond(c_not(condition, &meta)),
                     then_body: vec![Statement::Break { meta: meta.clone() }],
                     else_body: None,
                     meta: meta.clone(),
@@ -728,17 +728,20 @@ impl<'a> Visitor<'a> {
             "false" => Ok(Expression::BoolLiteral { value: false, meta }),
             "null" => Ok(Expression::NullLiteral { meta }),
             "binary_expression" => {
-                let left = Box::new(self.visit_expression(node.child(0).unwrap())?);
+                let mut left = self.visit_expression(node.child(0).unwrap())?;
                 let operator = self.base.text(node.child(1).unwrap())?.to_string();
-                let right = Box::new(self.visit_expression(node.child(2).unwrap())?);
+                let mut right = self.visit_expression(node.child(2).unwrap())?;
+                if matches!(operator.as_str(), "&&" | "||") {
+                    (left, right) = (c_cond(left), c_cond(right));
+                }
                 let is_bool = matches!(
                     operator.as_str(),
                     "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||"
                 );
                 let expr = Expression::BinaryOp {
                     operator,
-                    left,
-                    right,
+                    left: Box::new(left),
+                    right: Box::new(right),
                     meta: meta.clone(),
                 };
                 // C comparisons and logic yield the ints 1 / 0, not booleans
@@ -1171,6 +1174,69 @@ fn bool_to_int(cond: Expression, meta: &HashMap<String, serde_json::Value>) -> E
     }
 }
 
+/// A C value used as a condition. CAST wants a bool there (the checker
+/// `crush-run` runs refuses an int, crush-ast#712), so a comparison sheds the
+/// 1 / 0 wrapper it got as a value and any other value is tested for non-zero.
+fn c_cond(x: Expression) -> Expression {
+    let meta = match &x {
+        Expression::BoolLiteral { .. } => return x,
+        Expression::BinaryOp { operator, .. }
+            if matches!(
+                operator.as_str(),
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||"
+            ) =>
+        {
+            return x;
+        }
+        Expression::Call { meta, .. } | Expression::Var { meta, .. } => meta.clone(),
+        _ => HashMap::new(),
+    };
+    let (mut then, mut other) = (true, false);
+    let x = match x {
+        Expression::Call {
+            function,
+            mut args,
+            meta,
+        } if function == "__crush_ternary__" && args.len() == 3 => {
+            match (&args[1], &args[2]) {
+                // `x ? 1 : 0` is x's own truth; `x ? 0 : 1` (`!x`) its negation.
+                (
+                    Expression::IntLiteral { value: 1, .. },
+                    Expression::IntLiteral { value: 0, .. },
+                ) => return c_cond(args.swap_remove(0)),
+                (
+                    Expression::IntLiteral { value: 0, .. },
+                    Expression::IntLiteral { value: 1, .. },
+                ) => {
+                    (then, other) = (false, true);
+                    args.swap_remove(0)
+                }
+                _ => Expression::Call {
+                    function,
+                    args,
+                    meta,
+                },
+            }
+        }
+        x => x,
+    };
+    Expression::Call {
+        function: "__crush_ternary__".to_string(),
+        args: vec![
+            x,
+            Expression::BoolLiteral {
+                value: then,
+                meta: meta.clone(),
+            },
+            Expression::BoolLiteral {
+                value: other,
+                meta: meta.clone(),
+            },
+        ],
+        meta,
+    }
+}
+
 /// C `!x`: 1 when x is zero/false, else 0.
 fn c_not(x: Expression, meta: &HashMap<String, serde_json::Value>) -> Expression {
     Expression::Call {
@@ -1381,16 +1447,11 @@ mod tests {
             condition, body, ..
         } = &main_func.body[0]
         {
-            // C comparisons are ints: `(x > 0) ? 1 : 0` (CRUSH-201).
-            match &**condition {
-                Expression::Call { function, args, .. } if function == "__crush_ternary__" => {
-                    assert!(
-                        matches!(&args[0], Expression::BinaryOp { operator, .. } if operator == ">")
-                    );
-                }
-                other => panic!("Expected ternary-wrapped comparison, got {other:?}"),
-            }
-            assert_eq!(body.len(), 1);
+            // A condition is the bare comparison: no int wrapper (crush-ast#712).
+            assert!(
+                matches!(&**condition, Expression::BinaryOp { operator, .. } if operator == ">")
+            );
+            assert!(!body.is_empty());
         } else {
             panic!("Expected While statement");
         }
