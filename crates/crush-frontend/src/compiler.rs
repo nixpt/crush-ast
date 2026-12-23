@@ -111,26 +111,28 @@ pub struct Compiler {
     /// method resolves on the receiver's Kind, never as the global
     /// capability `m`.
     receiver_methods: std::collections::BTreeSet<String>,
-    /// Depth of active structured-concurrency scopes (`scope { ... }`, part
-    /// of issue #176) lexically enclosing the code being compiled. This is
-    /// only a *compile-time* count, used to emit the right number of
-    /// `exit_try` + `scope_drain` pairs when `return`/`break`/`continue`
-    /// unwinds out of scopes. Membership itself is dynamic: the runtime
-    /// keeps a per-task scope stack (`SCOPE_BEGIN`/`SCOPE_END`/`SCOPE_DRAIN`),
-    /// so a `spawn` executed while a frame is innermost registers the child
-    /// in it — including spawns in a helper function or lambda called from
-    /// inside the scope. Reset to 0 while compiling a lambda body: the
-    /// lambda is a separate function, and its `return` must not drain the
-    /// enclosing function's scopes (those belong to the caller, which is
-    /// still inside the scope when the lambda returns).
-    task_scope_depth: usize,
+    /// Stack of active `enter_try` guards lexically enclosing the code being
+    /// compiled — both ordinary `try`/`catch` blocks and structured-concurrency
+    /// `scope { ... }` frames (issue #176, #725). Keeping them in one ordered
+    /// stack lets `return`/`break`/`continue` unwind guards in exact LIFO
+    /// order, popping every `try` guard and draining every `scope` frame with
+    /// its own guard already removed. Reset to empty while compiling a lambda
+    /// body: the lambda is a separate function, and its `return` must not
+    /// unwind or drain the enclosing function's guards.
+    try_stack: Vec<TryKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TryKind {
+    Try,
+    Scope,
 }
 
 struct LoopInfo {
     continue_target: usize,
     continue_indices: Vec<usize>,
     break_indices: Vec<usize>,
-    scope_depth: usize,
+    try_depth: usize,
 }
 
 impl Default for Compiler {
@@ -161,7 +163,7 @@ impl Compiler {
             scopes: Vec::new(),
             cosm: None,
             receiver_methods: Default::default(),
-            task_scope_depth: 0,
+            try_stack: Vec::new(),
         }
     }
 
@@ -169,6 +171,24 @@ impl Compiler {
     /// it declares no struct, impl or trait.
     pub fn cosm_module(&self) -> Option<&crush_cosm::CosmModule> {
         self.cosm.as_ref()
+    }
+
+    /// Emit `exit_try` (and `scope_drain` for `TryKind::Scope`) for every
+    /// guard above `from_depth`, innermost first, so `return`/`break`/`continue`
+    /// never leak a `try` handler or drain a `scope` while its guard is live.
+    fn emit_unwind(
+        &mut self,
+        from_depth: usize,
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) {
+        let kinds: Vec<TryKind> = self.try_stack[from_depth..].iter().rev().copied().collect();
+        for kind in kinds {
+            instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+            if kind == TryKind::Scope {
+                instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
+            }
+        }
     }
 
     /// The program's Kind named `name` (COSM K1.4).
@@ -986,7 +1006,7 @@ impl Compiler {
                 continue_target: 0,
                 continue_indices: Vec::new(),
                 break_indices: Vec::new(),
-                scope_depth: self.task_scope_depth,
+                try_depth: self.try_stack.len(),
             });
 
             let loop_start = instrs.len();
@@ -1091,7 +1111,7 @@ impl Compiler {
                 }
             }
             Statement::Return { value, meta } => {
-                if self.task_scope_depth == 0 {
+                if !self.try_stack.contains(&TryKind::Scope) {
                     if let Some(val) = value {
                         self.compile_expr(val, instrs)?;
                         self.emit_value_copy(instrs, meta);
@@ -1113,12 +1133,10 @@ impl Compiler {
                         serde_json::json!({"name": &ret_var}),
                         meta,
                     ));
-                    // Unwind every enclosing scope: pop its try guard and
-                    // drain (join) its children before returning.
-                    for _ in 0..self.task_scope_depth {
-                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
-                        instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
-                    }
+                    // Unwind every enclosing try/scope guard in LIFO order:
+                    // pop each guard, draining scope frames once their own
+                    // try guard is removed.
+                    self.emit_unwind(0, instrs, meta);
                     instrs.push(self.create_instr(
                         "load",
                         serde_json::json!({"name": &ret_var}),
@@ -1177,7 +1195,7 @@ impl Compiler {
                     continue_target: loop_start,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
-                    scope_depth: self.task_scope_depth,
+                    try_depth: self.try_stack.len(),
                 });
 
                 self.compile_expr(condition, instrs)?;
@@ -1253,7 +1271,7 @@ impl Compiler {
                     continue_target: 0,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
-                    scope_depth: self.task_scope_depth,
+                    try_depth: self.try_stack.len(),
                 });
 
                 // Load array and get length (push array, call len)
@@ -1360,9 +1378,11 @@ impl Compiler {
                 let enter_try_idx = instrs.len();
                 instrs.push(self.create_instr("enter_try", serde_json::json!({"target": 0}), meta));
 
-                for s in body {
-                    self.compile_stmt(s, instrs)?;
-                }
+                self.try_stack.push(TryKind::Try);
+                let body_res: Result<()> =
+                    body.iter().try_for_each(|s| self.compile_stmt(s, instrs));
+                self.try_stack.pop();
+                body_res?;
 
                 instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
 
@@ -1478,14 +1498,10 @@ impl Compiler {
                 }
             }
             Statement::Break { meta } => {
-                if let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) {
-                    // Unwind scopes opened inside the loop (deeper than the
-                    // loop's own depth): pop each try guard and drain (join)
-                    // its children before jumping out.
-                    for _ in scope_depth..self.task_scope_depth {
-                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
-                        instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
-                    }
+                if let Some(try_depth) = self.loop_stack.last().map(|l| l.try_depth) {
+                    // Unwind try/scope guards opened inside the loop (deeper
+                    // than the loop's own depth) in LIFO order before jumping out.
+                    self.emit_unwind(try_depth, instrs, meta);
                     let idx = instrs.len();
                     let instr = self.create_instr("jmp", serde_json::json!({"target": 0}), meta);
                     instrs.push(instr);
@@ -1496,16 +1512,13 @@ impl Compiler {
                 }
             }
             Statement::Continue { meta } => {
-                let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) else {
+                let Some(try_depth) = self.loop_stack.last().map(|l| l.try_depth) else {
                     bail!("continue outside of loop");
                 };
-                // Unwind scopes opened inside the loop (deeper than the
-                // loop's own depth): pop each try guard and drain (join) its
-                // children before jumping to the loop head.
-                for _ in scope_depth..self.task_scope_depth {
-                    instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
-                    instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
-                }
+                // Unwind try/scope guards opened inside the loop (deeper than
+                // the loop's own depth) in LIFO order before jumping to the
+                // loop head.
+                self.emit_unwind(try_depth, instrs, meta);
                 let idx = instrs.len();
                 instrs.push(self.create_instr("jmp", serde_json::json!({"target": 0}), meta));
                 self.loop_stack
@@ -3148,10 +3161,10 @@ impl Compiler {
                 let enter_try_idx = instrs.len();
                 instrs.push(self.create_instr("enter_try", serde_json::json!({"target": 0}), meta));
 
-                self.task_scope_depth += 1;
+                self.try_stack.push(TryKind::Scope);
                 let body_res: Result<()> =
                     body.iter().try_for_each(|s| self.compile_stmt(s, instrs));
-                self.task_scope_depth -= 1;
+                self.try_stack.pop();
                 body_res?;
 
                 instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
@@ -3315,11 +3328,11 @@ impl Compiler {
                         .cloned()
                         .collect(),
                 );
-                let outer_scope_depth = std::mem::take(&mut self.task_scope_depth);
+                let outer_try_stack = std::mem::take(&mut self.try_stack);
                 let body_result: Result<()> = body
                     .iter()
                     .try_for_each(|inner_stmt| self.compile_stmt(inner_stmt, &mut func_instrs));
-                self.task_scope_depth = outer_scope_depth;
+                self.try_stack = outer_try_stack;
                 self.scopes.pop();
                 self.lambda_aliases.pop();
                 self.lambda_outer_vars.pop();
