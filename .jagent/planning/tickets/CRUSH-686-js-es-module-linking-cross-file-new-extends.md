@@ -58,3 +58,7 @@ export function f() { return new A().v; }
 
 - Running three.js (see CRUSH-276 non-goals).
 - The swc lowering.
+
+## 2026-12-23 review notes (claude)
+
+three.js r180, all 710 `src/*.js`, walked and compiled per file with the CRUSH-276 harness on boa at `53807f6` (nothing run): 141 compile. First blockers in the other 569: `new` of a class from another file 177, method call on a class value 121 (CRUSH-zorro-44), parent class from another file (`cosm::unknown_parent`) 56, `undefined` 31 (CRUSH-zorro-12), Map/Set 23, `Math.PI` 14, string/array methods 11. This ticket covers 233 of the 569 (177 + 56), the largest single lever for three.js and maya-engine. Unchanged by PR #739, because the 11 method files hit another blocker next.

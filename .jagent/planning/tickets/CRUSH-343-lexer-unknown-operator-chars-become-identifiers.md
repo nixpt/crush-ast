@@ -32,3 +32,7 @@ It fails loudly (not silently wrong), but the message points at the wrong proble
       `unexpected character '&' at line 2, column 11` (or `&` is given a real meaning, if bitwise
       operators are wanted — a language decision, not this ticket's).
 - [ ] A test per formerly-ident-ified character.
+
+## 2026-12-23 review notes (claude)
+
+Same family as #648 (unknown string escapes silently dropped the backslash), which PR #735 fixes by refusing unknown escapes with line, column and the supported list. This ticket's operator-character case is still open; the same error shape would fit.

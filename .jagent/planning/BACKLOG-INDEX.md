@@ -93,6 +93,7 @@ new review-exit matrices automatically.
 | xps  | Box-scoped Rust ↔ Crush pipeline: xps-1 manual host-approved plugins; xps-2 phased design; xps-3 shared SDK walker registry; xps-5 exact-or-loud harness (merged #220); xps-13 AOT mapped-capability parity; xps-6 lexical bindings (merged #224); xps-6..12 Rust parity, semantic-analysis, closure, and expression-lowering fixes; xps-4 gated shared-registry CLI dispatch; #213 merged (xps-3 Done; xps-10..12 In Progress on their review-exit criteria) |
 | 231 | s476 (kai): CI toolchain pin dead + 24 crates never run tests in CI |
 | 340   | (ex-266) JS walker drops the bodies of exported declarations — Done, PR #283 (renumbered by the 2026-10-31 survey) |
+| 720–752, 129a | 2026-12-23 review (claude): VM speed (720–728), runtime and concurrency (729–732), capabilities and packages (733–738), testing and tooling (739–746), Blood spike (747, Deferred), JS (748–749), repo notes and CLI (750–752), `print(main())` residue (129a). Allocated by `ticket-id`'s rule: highest ID on every branch, branch name and open PR title was 719 |
 | 351+  | Free above the highest allocated ID as of 2026-10-31 (345–350 minted same day). Gaps below 341 are **not** guaranteed free: agents allocate in 29x–31x concurrently, so check branches and PR titles first (PR #291 proposes a `ticket-id` allocator). No per-cap stdlib rewrite tickets will be minted (CRUSH-57 superseded by CRUSH-169) |
 
 ## How to dispatch from this index
@@ -334,3 +335,44 @@ zorro-44 Backlog (design PR #290 open).
 - Blast-radius ranking (§2) for any casm/cast/value/frontend change: notebook
   casm mapping > visuals cast matches > value-enum split (razor vs bozo) >
   frontend facade — check the matrix before landing breaking changes.
+
+## 2026-12-23 review (720–752, 129a)
+
+Filed from one day of review work (perf pass, VM comparison with exosphere's nanovm, study of anomalyco/blood, zandbox review, memory-model study, backlog pass), measured or read at `main` `53807f6`. Existing tickets that already covered an item got a dated "2026-12-23 review notes" section instead of a new ticket: CRUSH-41, 106, 121, 250, 343, 378, 686, zorro-12, zorro-20, zorro-44. Work already in open PRs #735–#740 has no ticket here.
+
+| ID | Title | Effort | Gate |
+|----|-------|--------|------|
+| CRUSH-720 | Decode CVM1 once at load (scheduler, PortableVm) | L | PR #740 |
+| CRUSH-721 | CAP_CALL: resolve each capability once per run | M | PR #740 |
+| CRUSH-722 | Scheduler: run a thread's slice in an inner loop | M | PR #740 |
+| CRUSH-723 | VM strings as shared values (`Rc<str>`) | L | — |
+| CRUSH-724 | Peephole pass and superinstructions | M | — |
+| CRUSH-725 | Pre-size frame slots | S | — |
+| CRUSH-726 | crushc: drop the second program clone | S | PR #740 |
+| CRUSH-727 | CLIs: skip freeing at exit | S | — |
+| CRUSH-728 | Compiler analyses on CAST, not JSON | M | — |
+| CRUSH-729 | Deadline on `scope {}` | M | — |
+| CRUSH-730 | `export_var` is a compile error, not NOP | XS | — |
+| CRUSH-731 | Cycle collector for the scheduler and PortableVm | M | — |
+| CRUSH-732 | Compile-time refcount elision (Perceus-style) | L | 731 |
+| CRUSH-733 | Capability limits per dependency in crush-pkg | L | stage 3: 4 decisions |
+| CRUSH-734 | Required vs optional capabilities; site policy | M | — |
+| CRUSH-735 | Init-only grants: drop a capability at run time | S–M | — |
+| CRUSH-736 | Per-package virtual filesystem | L | 733 |
+| CRUSH-737 | zandbox for `process.exec` children | M | CRUSH-696 |
+| CRUSH-738 | `crush run --os-sandbox` | L | 737 |
+| CRUSH-739 | `test` blocks and `crush-pkg test` | L | — |
+| CRUSH-740 | Property tests with shrinking and replay | M | 739 |
+| CRUSH-741 | Deterministic green-thread scheduling for tests | M | 739 |
+| CRUSH-742 | Step budgets per test | S–M | 739, 41 |
+| CRUSH-743 | Stable diagnostic codes, fixes in `--json` | M | — |
+| CRUSH-744 | Compat shims carry an expiry date | S | — |
+| CRUSH-745 | Docs drift tests; AGENTS.md size budget | S–M | — |
+| CRUSH-746 | Optional `needs` annotations | M | — |
+| CRUSH-747 | Spike: Blood as a Wasm guest (Deferred) | S | user said not yet |
+| CRUSH-748 | JS `.length` counts UTF-16 units | S | — |
+| CRUSH-749 | `js.method` on AOT Rust and C | M | PR #739 |
+| CRUSH-750 | Refresh `.dejavue` state/handoff and `.jagent/TODO.md` | S | — |
+| CRUSH-751 | crush-debug flag parity; idempotent TermGuard | S–M | PR #738 |
+| CRUSH-752 | Decide crush-run's default quotas | XS | maintainer decision |
+| CRUSH-129a | `print(main())` still recurses into `fn main` | S | — |
