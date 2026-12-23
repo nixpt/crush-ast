@@ -644,11 +644,18 @@ impl Optimizer {
                 Statement::While { body, .. } => {
                     Self::collect_mutated_vars(body, out);
                 }
-                Statement::For { body, .. } => {
+                Statement::For { variable, body, .. } => {
+                    out.insert(variable.clone());
                     Self::collect_mutated_vars(body, out);
                 }
-                Statement::TryCatch { body, handler, .. } => {
+                Statement::TryCatch {
+                    body,
+                    error_var,
+                    handler,
+                    ..
+                } => {
                     Self::collect_mutated_vars(body, out);
+                    out.insert(error_var.clone());
                     Self::collect_mutated_vars(handler, out);
                 }
                 _ => {}
@@ -682,5 +689,30 @@ mod rust_method_float_tests {
             Optimizer::optimize_expr(&mut e);
             assert!(matches!(e, Expression::BinaryOp { .. }));
         }
+    }
+
+    #[test]
+    fn collect_mutated_vars_tracks_for_and_catch_bindings() {
+        let stmts = vec![
+            Statement::For {
+                variable: "i".into(),
+                iterable: Box::new(Expression::ArrayLiteral {
+                    elements: vec![],
+                    meta: Default::default(),
+                }),
+                body: vec![],
+                meta: Default::default(),
+            },
+            Statement::TryCatch {
+                body: vec![],
+                error_var: "e".into(),
+                handler: vec![],
+                meta: Default::default(),
+            },
+        ];
+        let mut mutated = HashSet::new();
+        Optimizer::collect_mutated_vars(&stmts, &mut mutated);
+        assert!(mutated.contains("i"));
+        assert!(mutated.contains("e"));
     }
 }

@@ -798,6 +798,8 @@ fn prepare_stmts(
                         }
                         if !inputs.is_empty() || !output_names.is_empty() {
                             *code = rewrite_python_marshaling(code, &inputs, &output_names);
+                        } else {
+                            *code = dedent(code);
                         }
                         *variables = inputs;
                     }
@@ -2702,6 +2704,23 @@ mod tests {
         assert_eq!(dedent("    a\n    b\n"), "a\nb");
         assert_eq!(dedent("  a\n    b\n"), "a\n  b");
         assert_eq!(dedent("a"), "a");
+    }
+
+    #[test]
+    #[cfg(feature = "polyglot-python")]
+    fn test_single_line_python_block_dedented() {
+        let mut program = crush_frontend::parse_source(
+            "fn main() {\n  @python { print(2 + 3) }\n}\n",
+        )
+        .unwrap();
+        prepare_polyglot_blocks(&mut program).unwrap();
+        let main = program.functions.get("main").unwrap();
+        let body = main.body.iter().find_map(|s| match s {
+            crush_cast::Statement::LangBlock { code, .. } => Some(code.as_str()),
+            _ => None,
+        });
+        assert_eq!(body.map(str::trim), Some("print(2 + 3)"));
+        assert!(!body.unwrap().starts_with(' '));
     }
 
     /// CRUSH-226: a compiled `@lang` block declares its gate, so the VM's
