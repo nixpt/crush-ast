@@ -22,6 +22,7 @@ use crush_lang_sdk::MessageFormat;
 
 #[derive(Parser)]
 #[command(name = "crush-compile")]
+#[command(version)]
 #[command(about = "Assemble CVM1 assembly (.cvms) or CASM JSON (.casm) to CVM1 bytecode (.cvm1)")]
 struct Cli {
     /// Input: CVM1 assembly (`.cvms`) or CASM JSON (`.casm`, `.sno`).

@@ -7,6 +7,7 @@ use std::time::Instant;
 #[derive(Parser)]
 #[command(
     name = "crush-walk-run",
+    version,
     about = "Run a script through the walkers: parse → CAST → CASM → CVM1.",
     after_help = "What a script may touch:\n  \
   read directory names (pathname expansion)   fs.exists, fs.list, fs.is_dir   always\n  \
