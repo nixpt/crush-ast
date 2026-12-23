@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 
 use crate::bytecode::{self, *};
-use crate::caps::capabilities;
 use crate::host::HostCaps;
 use crate::vm::{
     Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult, WaitState,
@@ -673,12 +672,8 @@ fn run_from(
             return_value: None,
         });
     }
-    let declared: std::collections::HashSet<&str> = program
-        .manifest
-        .permissions
-        .iter()
-        .map(|s| s.as_str())
-        .collect();
+    // Load-time verdicts for CAP_CALL (see `cap_gate`).
+    let gate = crate::cap_gate::CapGate::new(program, quotas, host_caps);
 
     let func_entry: HashMap<&str, usize> = program
         .manifest
@@ -701,7 +696,7 @@ fn run_from(
         n,
         program,
         quotas,
-        declared: &declared,
+        gate: &gate,
         host_caps,
         func_entry: &func_entry,
         const_entry: &const_entry,
@@ -1170,7 +1165,8 @@ struct StepCtx<'a> {
     n: usize,
     program: &'a crate::bytecode::Program,
     quotas: &'a Quotas,
-    declared: &'a std::collections::HashSet<&'a str>,
+    /// Load-time verdicts for `CAP_CALL` (see `cap_gate`).
+    gate: &'a crate::cap_gate::CapGate<'a>,
     host_caps: Option<&'a HostCaps>,
     func_entry: &'a HashMap<&'a str, usize>,
     /// `CALL`'s target for each const-pool entry that names a function.
@@ -1194,7 +1190,7 @@ fn execute_one(
         n,
         program,
         quotas,
-        declared,
+        gate,
         host_caps,
         func_entry,
         const_entry,
@@ -1917,26 +1913,27 @@ fn execute_one(
         CAP_CALL => {
             let idx = u16::from_be_bytes(code[ip + 1..ip + 3].try_into().unwrap()) as usize;
             let argc = code[ip + 3] as usize;
-            let cap = program
+            let cap: &str = program
                 .consts
                 .get(idx)
                 .ok_or(VmError::ConstOutOfRange(idx))?
-                .clone();
+                .as_str();
             let mut args = Vec::with_capacity(argc);
             for _ in 0..argc {
                 args.push(pop!());
             }
             args.reverse();
-            if crate::cosm_rt::is_text_cap(&cap) {
+            if gate.is_text(idx, cap) {
                 for a in args.iter_mut() {
                     if let Some(text) = render_hooked!(a) {
                         *a = text;
                     }
                 }
             }
-            if crate::cosm_rt::is_index_cap(&cap, &args) {
-                let access = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)
-                    .and_then(|()| crate::cosm_rt::index_cap(&cap, &args));
+            if gate.maybe_index(idx, cap) && crate::cosm_rt::is_index_cap(cap, &args) {
+                let access = gate
+                    .check(idx, cap)
+                    .and_then(|()| crate::cosm_rt::index_cap(cap, &args));
                 // CRUSH-165 hook: an index cap's outcome.
                 #[cfg(feature = "transcript")]
                 crate::transcript::active::cap(
@@ -1964,10 +1961,11 @@ fn execute_one(
                 }
                 return Ok(StepAction::Continue);
             }
-            let args = crate::cosm_rt::cap_args(&cap, args)?;
+            let args = crate::cosm_rt::cap_args(cap, args)?;
             if cap == "parallel_map" {
                 // Needs the program to start workers, so it isn't in dispatch_cap.
-                let mapped = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)
+                let mapped = gate
+                    .check(idx, cap)
                     .and_then(|()| parallel_map(program, quotas, &args));
                 // CRUSH-165 hook: parallel_map's results (its workers aren't transcribed).
                 #[cfg(feature = "transcript")]
@@ -1995,8 +1993,8 @@ fn execute_one(
                     crate::block_capture::emit(captures, out_parts, output);
                 }
                 push!(results);
-            } else if !capabilities().contains_key(cap.as_str())
-                && let Some(handler) = host_caps.and_then(|h| h.get(&cap))
+            } else if !gate.is_builtin(idx, cap)
+                && let Some(handler) = gate.handler(idx, cap)
             {
                 // Non-blocking host capability path (Track A): start_async may
                 // return Pending so this green thread parks instead of blocking
@@ -2004,7 +2002,7 @@ fn execute_one(
                 #[cfg(feature = "transcript")]
                 let recorded_args = args.clone();
                 #[allow(clippy::question_mark)]
-                if let Err(e) = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas) {
+                if let Err(e) = gate.check(idx, cap) {
                     #[cfg(feature = "transcript")]
                     crate::transcript::active::cap(
                         &cap,
@@ -2018,7 +2016,7 @@ fn execute_one(
                     && args.len() != expected
                 {
                     let e = VmError::CapArity {
-                        cap: cap.clone(),
+                        cap: cap.to_string(),
                         expected,
                         got: args.len(),
                     };
@@ -2044,7 +2042,7 @@ fn execute_one(
                 };
                 match handler.start_async(args, deadline_ms) {
                     crate::host::HostCapPoll::Ready(res) => {
-                        let mapped = map_host_cap_result(&cap, quotas.max_wall_time_ms, res);
+                        let mapped = map_host_cap_result(cap, quotas.max_wall_time_ms, res);
                         #[cfg(feature = "transcript")]
                         crate::transcript::active::cap(
                             &cap,
@@ -2058,7 +2056,7 @@ fn execute_one(
                     }
                     crate::host::HostCapPoll::Pending { op, wake_at } => {
                         return Ok(StepAction::ParkCap {
-                            cap_name: cap,
+                            cap_name: cap.to_string(),
                             #[cfg(feature = "transcript")]
                             recorded_args,
                             op,
@@ -2071,14 +2069,15 @@ fn execute_one(
                 #[cfg(feature = "transcript")]
                 let recorded_args = args.clone();
                 let result = dispatch_cap(
-                    &cap,
+                    cap,
                     args,
-                    declared,
+                    gate.check(idx, cap),
                     quotas,
                     out_parts,
                     out_len,
                     err_parts,
-                    host_caps,
+                    gate.builtin_spec(idx, cap),
+                    gate.handler(idx, cap),
                     captures,
                     call_stack.len(),
                 );
@@ -2276,8 +2275,9 @@ fn execute_one(
             // exo-light: derived from the CapabilitySet). No grant → refuse, loudly.
             // The gate is a capability like any other: declared in the manifest (the compiler
             // declares it for every block) and inside the embedder's `allowed_caps` (CRUSH-226).
+            let gate_check = gate;
             let gate = polyglot_gate_name(lang);
-            check_cap_permitted(&gate, declared.contains(gate.as_str()), quotas)?;
+            gate_check.check_name(&gate)?;
             if host_caps.map(|h| h.get(&gate).is_none()).unwrap_or(true) {
                 return Err(VmError::UnknownCap(format!(
                     "@{lang} requires the '{gate}' capability (run with --polyglot to grant it); refusing to spawn"
@@ -2954,18 +2954,22 @@ pub(crate) fn parallel_map_counted(
 fn dispatch_cap(
     cap: &str,
     args: Vec<Value>,
-    declared: &std::collections::HashSet<&str>,
+    // The caller's verdict for `cap` (`CapGate::check`), made before the call.
+    permitted: Result<(), VmError>,
     quotas: &Quotas,
     out_parts: &mut Vec<String>,
     out_len: &mut usize,
     err_parts: &mut Vec<String>,
-    host_caps: Option<&HostCaps>,
+    // `cap`'s VM built-in spec and host handler, looked up by the caller
+    // (`CapGate::builtin_spec`, `CapGate::handler`).
+    builtin: Option<&'static crate::caps::CapabilitySpec>,
+    handler: Option<&dyn crate::host::HostCap>,
     captures: &mut Vec<crate::block_capture::OutputCapture>,
     call_depth: usize,
 ) -> Result<Option<Value>, VmError> {
-    check_cap_permitted(cap, declared.contains(cap), quotas)?;
+    permitted?;
 
-    if let Some(spec) = capabilities().get(cap) {
+    if let Some(spec) = builtin {
         if let Some(expected) = spec.argc
             && args.len() != expected
         {
@@ -3154,9 +3158,7 @@ fn dispatch_cap(
         };
     }
 
-    if let Some(host) = host_caps
-        && let Some(handler) = host.get(cap)
-    {
+    if let Some(handler) = handler {
         let spec = handler.spec();
         if let Some(expected) = spec.argc
             && args.len() != expected
