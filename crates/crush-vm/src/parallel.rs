@@ -155,9 +155,9 @@ impl Unmover {
             Moved::Str(s) => Value::Str(s),
             Moved::Array(xs) => Value::Array(shared(self, xs)),
             Moved::Tuple(xs) => Value::Tuple(xs.into_iter().map(|x| self.into_value(x)).collect()),
-            Moved::List(xs) => Value::List(std::rc::Rc::new(std::cell::RefCell::new(
-                xs.into_iter().map(|x| self.into_value(x)).collect(),
-            ))),
+            Moved::List(xs) => {
+                Value::list_from(xs.into_iter().map(|x| self.into_value(x)).collect())
+            }
             Moved::Vector(xs) => Value::Vector(shared(self, xs)),
             Moved::Set(xs) => Value::Set(shared(self, xs)),
             Moved::Map(entries) => {
@@ -173,11 +173,11 @@ impl Unmover {
                 name,
                 arity,
                 captured,
-            } => Value::Func(std::rc::Rc::new(FuncValue {
+            } => Value::new_func(FuncValue {
                 name,
                 arity,
                 captured: captured.into_iter().map(|x| self.into_value(x)).collect(),
-            })),
+            }),
             Moved::Cell(id, value) => {
                 // Registered before its value is rebuilt, so a reference back to
                 // it (a closure capturing its own variable) finds it.
@@ -466,11 +466,11 @@ mod tests {
     #[test]
     fn shared_and_self_referencing_cells_survive_a_move() {
         let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Null));
-        let f = Value::Func(std::rc::Rc::new(FuncValue {
+        let f = Value::new_func(FuncValue {
             name: "f".into(),
             arity: 0,
             captured: vec![Value::Cell(cell.clone())],
-        }));
+        });
         *cell.borrow_mut() = f.clone(); // f captures a cell holding f
         let mut mover = Mover::default();
         let moved = vec![

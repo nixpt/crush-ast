@@ -976,5 +976,16 @@ fn debug_env_set() -> bool {
 
 fn print_result(result: &VmResult) {
     // The output itself was streamed while the program ran.
-    eprintln!("[steps={}, stack={}]", result.steps, result.stack.len());
+    // Cycles the cycle collector freed, when there were any (same line, so
+    // tools that drop the `[steps=` line drop this too).
+    let freed = crush_vm::cycles::stats().freed;
+    if freed > 0 {
+        eprintln!(
+            "[steps={}, stack={}, cycles_freed={freed}]",
+            result.steps,
+            result.stack.len()
+        );
+    } else {
+        eprintln!("[steps={}, stack={}]", result.steps, result.stack.len());
+    }
 }

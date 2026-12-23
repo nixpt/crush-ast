@@ -60,6 +60,6 @@ impl UiEvent {
         map.insert("id".into(), Value::Str(self.id.clone()));
         map.insert("value".into(), Value::Str(self.value.clone()));
         map.insert("key".into(), Value::Str(self.key.clone()));
-        Value::Map(std::rc::Rc::new(std::cell::RefCell::new(map)))
+        Value::map_from(map)
     }
 }
