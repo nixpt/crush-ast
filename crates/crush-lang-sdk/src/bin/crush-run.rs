@@ -29,6 +29,7 @@ use crush_vm::{Quotas, VmResult};
 
 #[derive(Parser)]
 #[command(name = "crush-run")]
+#[command(version)]
 #[command(about = "Run CRUSH/CVM1 programs")]
 struct Cli {
     #[command(subcommand)]

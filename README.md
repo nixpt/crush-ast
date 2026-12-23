@@ -123,8 +123,14 @@ crates/
 ├── crush-net/            # Raw TCP/TLS sockets as `tcp.*` capabilities (`--tcp`, `--tcp-listen`)
 ├── crush-tui/            # Terminal UI front-end
 ├── crush-gui/            # Desktop GUI: `ui.*` capabilities on arniko/bliss (`crush gui run`, `--ui`; not a default member, needs fontconfig)
+├── crush-visuals-cli/    # crush-visuals — visual debugger and explorer: graph, dot, serve and trace views of source, CAST and VM execution
+├── crush-visuals-core/   # VisualGraph model behind crush-visuals (nodes, edges, groups, timelines, layout hints)
+├── crush-visuals-debug-bridge/  # crush-debugger VmDriver events → crush-visuals ExecutionTrace / VisualGraph
+├── crush-visuals-egui/   # Self-contained HTML/SVG renderer for crush-visuals graphs (no GUI toolkit needed)
+├── crush-visuals-source-bridge/ # Crush source → VisualGraph via crush-frontend and CAST (AST Mind Map, Dataflow views)
 ├── crush-pkg/            # Package manager — cargo-like build tool for Crush (uses buckets for sandboxed script runtimes)
 └── crush-installer/      # Toolchain installer and uninstaller
+xtask/                    # Repo tooling: ticket-id, conformance runner, lints (not published)
 ```
 
 ## 🚀 Quick Start
