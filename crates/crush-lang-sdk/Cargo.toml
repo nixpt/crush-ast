@@ -35,6 +35,11 @@ name = "crush-debug"
 path = "src/bin/crush-debug.rs"
 required-features = ["debug"]
 
+[[bin]]
+name = "crush-diff"
+path = "src/bin/crush-diff.rs"
+required-features = ["native-plugins"]
+
 [features]
 # `crush-debug` / `crush debug`: the interactive debugger (CRUSH-317). Pulls
 # crush-debugger, whose crush-vm dependency has default features, so the wasm
