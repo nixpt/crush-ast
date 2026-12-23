@@ -936,6 +936,19 @@ fn handle_check(json_mode: bool, strict_mode: bool) -> anyhow::Result<()> {
     if !json_mode {
         let used: Vec<&str> = report.used.iter().map(String::as_str).collect();
         println!("check passed; capabilities used: {}", used.join(", "));
+        if report.packages.iter().any(|p| p.name.is_some()) {
+            println!("capabilities by package (not enforced yet):");
+            for p in &report.packages {
+                let used: Vec<&str> = p.used.iter().map(String::as_str).collect();
+                let name = p.name.as_deref().unwrap_or("(this package)");
+                let limit = match (&p.name, &p.limit) {
+                    (None, _) => "[capabilities]".to_string(),
+                    (Some(_), None) => "none given".to_string(),
+                    (Some(_), Some(l)) => l.join(", "),
+                };
+                println!("  {name}: uses {}; limit: {limit}", used.join(", "));
+            }
+        }
     }
     Ok(())
 }
