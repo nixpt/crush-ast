@@ -726,3 +726,300 @@ fn group_array_elements(
     }
     Ok(output)
 }
+
+// ── String.prototype methods ────────────────────────────────────────────
+//
+// JS strings are UTF-16: every index, length and pad counts code units, as
+// node does. A crush string is UTF-8, so a result that would hold half of a
+// surrogate pair (`'😀'.charAt(0)`) has no crush value and is an `Err`, never
+// a replacement character.
+
+/// JS `ToNumber` of a primitive (the conversion a method argument gets).
+pub fn to_number(v: &JsNode) -> Result<f64, String> {
+    primitive_number(v)
+}
+
+/// `ToIntegerOrInfinity`: NaN is 0, everything else truncates toward 0.
+pub fn to_integer(f: f64) -> f64 {
+    if f.is_nan() { 0.0 } else { f.trunc() }
+}
+
+/// A relative index (`slice`, `at`, array `indexOf`'s start): a negative one
+/// counts back from `len`; the result is clamped to `0..=len`.
+pub fn relative_index(f: f64, len: usize) -> usize {
+    let i = to_integer(f);
+    let len_f = len as f64;
+    let r = if i < 0.0 {
+        (len_f + i).max(0.0)
+    } else {
+        i.min(len_f)
+    };
+    r as usize
+}
+
+/// An absolute index clamped to `0..=len` (`substring`, `startsWith`'s start).
+pub fn clamp_index(f: f64, len: usize) -> usize {
+    to_integer(f).clamp(0.0, len as f64) as usize
+}
+
+/// V8's longest string, in code units; a longer result is a RangeError.
+pub const MAX_STRING_UNITS: usize = (1 << 29) - 24;
+
+pub fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+pub fn from_units(u: &[u16]) -> Result<String, String> {
+    String::from_utf16(u).map_err(|_| {
+        "the result would split a character outside the BMP (a lone UTF-16 surrogate), \
+         which has no crush string value"
+            .to_string()
+    })
+}
+
+fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return (from <= hay.len()).then_some(from);
+    }
+    if needle.len() > hay.len() {
+        return None;
+    }
+    (from..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()] == *needle)
+}
+
+/// `s.indexOf(search, pos)`: the first code-unit index at or after `pos`, or -1.
+pub fn str_index_of(s: &str, search: &str, pos: f64) -> i64 {
+    let hay = units(s);
+    let start = clamp_index(pos, hay.len());
+    find_units(&hay, &units(search), start).map_or(-1, |i| i as i64)
+}
+
+/// `s.lastIndexOf(search, pos)`: `pos` NaN (or absent) means the end.
+pub fn str_last_index_of(s: &str, search: &str, pos: f64) -> i64 {
+    let hay = units(s);
+    let needle = units(search);
+    let start = if pos.is_nan() {
+        hay.len()
+    } else {
+        clamp_index(pos, hay.len())
+    };
+    if needle.len() > hay.len() {
+        return -1;
+    }
+    let last = start.min(hay.len() - needle.len());
+    (0..=last)
+        .rev()
+        .find(|&i| hay[i..i + needle.len()] == *needle)
+        .map_or(-1, |i| i as i64)
+}
+
+/// `s.startsWith(search, pos)`.
+pub fn str_starts_with(s: &str, search: &str, pos: f64) -> bool {
+    let hay = units(s);
+    let needle = units(search);
+    let start = clamp_index(pos, hay.len());
+    hay.len() - start >= needle.len() && hay[start..start + needle.len()] == *needle
+}
+
+/// `s.endsWith(search, endPos)`: `end_pos` `None` is the string's length.
+pub fn str_ends_with(s: &str, search: &str, end_pos: Option<f64>) -> bool {
+    let hay = units(s);
+    let needle = units(search);
+    let end = end_pos.map_or(hay.len(), |e| clamp_index(e, hay.len()));
+    end >= needle.len() && hay[end - needle.len()..end] == *needle
+}
+
+/// `s.slice(start, end)`: relative indices; `end` `None` is the length.
+pub fn str_slice(s: &str, start: f64, end: Option<f64>) -> Result<String, String> {
+    let u = units(s);
+    let from = relative_index(start, u.len());
+    let to = end.map_or(u.len(), |e| relative_index(e, u.len()));
+    if from >= to {
+        Ok(String::new())
+    } else {
+        from_units(&u[from..to])
+    }
+}
+
+/// `s.substring(start, end)`: clamped indices, swapped when reversed.
+pub fn str_substring(s: &str, start: f64, end: Option<f64>) -> Result<String, String> {
+    let u = units(s);
+    let a = clamp_index(start, u.len());
+    let b = end.map_or(u.len(), |e| clamp_index(e, u.len()));
+    let (from, to) = if a <= b { (a, b) } else { (b, a) };
+    from_units(&u[from..to])
+}
+
+/// `s.charAt(pos)`: one code unit, or `''` out of range.
+pub fn str_char_at(s: &str, pos: f64) -> Result<String, String> {
+    let u = units(s);
+    let i = to_integer(pos);
+    if i < 0.0 || i >= u.len() as f64 {
+        return Ok(String::new());
+    }
+    from_units(&u[i as usize..i as usize + 1])
+}
+
+/// `s.charCodeAt(pos)`: the code unit, or `None` (NaN) out of range.
+pub fn str_char_code_at(s: &str, pos: f64) -> Option<i64> {
+    let u = units(s);
+    let i = to_integer(pos);
+    (i >= 0.0 && i < u.len() as f64).then(|| i64::from(u[i as usize]))
+}
+
+/// `s.repeat(count)`.
+pub fn str_repeat(s: &str, count: f64) -> Result<String, String> {
+    let n = to_integer(count);
+    if n < 0.0 || n.is_infinite() {
+        return Err(format!(
+            "RangeError: Invalid count value: {}",
+            number_text(count)
+        ));
+    }
+    let len = s.encode_utf16().count();
+    if len > 0 && n > (MAX_STRING_UNITS / len) as f64 {
+        return Err("RangeError: Invalid string length".to_string());
+    }
+    Ok(s.repeat(n as usize))
+}
+
+/// `s.padStart(maxLength, fill)` / `s.padEnd(…)`; `fill` `None` is `' '`.
+pub fn str_pad(
+    s: &str,
+    max_len: f64,
+    fill: Option<&str>,
+    at_start: bool,
+) -> Result<String, String> {
+    let u = units(s);
+    let target = to_integer(max_len);
+    let fill = units(fill.unwrap_or(" "));
+    if target <= u.len() as f64 || fill.is_empty() {
+        return Ok(s.to_string());
+    }
+    if target > MAX_STRING_UNITS as f64 {
+        return Err("RangeError: Invalid string length".to_string());
+    }
+    let need = target as usize - u.len();
+    let pad: Vec<u16> = fill.iter().copied().cycle().take(need).collect();
+    let pad = from_units(&pad)?;
+    Ok(if at_start {
+        format!("{pad}{s}")
+    } else {
+        format!("{s}{pad}")
+    })
+}
+
+/// `s.trim()` (`start`, `end`: which sides), JS's whitespace and line
+/// terminators, not Rust's (`\u{85}` stays, `\u{feff}` goes).
+pub fn str_trim(s: &str, start: bool, end: bool) -> &str {
+    let s = if start {
+        s.trim_start_matches(is_js_space)
+    } else {
+        s
+    };
+    if end {
+        s.trim_end_matches(is_js_space)
+    } else {
+        s
+    }
+}
+
+/// `s.split(sep, limit)` with a string separator; `limit` is `ToUint32`'d.
+pub fn str_split(s: &str, sep: &str, limit: Option<f64>) -> Result<Vec<String>, String> {
+    let lim = match limit {
+        None => u32::MAX as usize,
+        Some(f) => {
+            let f = to_integer(f);
+            if f.is_infinite() {
+                0
+            } else {
+                f.rem_euclid(4_294_967_296.0) as usize
+            }
+        }
+    };
+    if lim == 0 {
+        return Ok(Vec::new());
+    }
+    let hay = units(s);
+    let needle = units(sep);
+    if needle.is_empty() {
+        return hay
+            .iter()
+            .take(lim)
+            .map(|u| from_units(std::slice::from_ref(u)))
+            .collect();
+    }
+    if hay.is_empty() {
+        return Ok(vec![String::new()]);
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    while let Some(i) = find_units(&hay, &needle, start) {
+        out.push(from_units(&hay[start..i])?);
+        if out.len() == lim {
+            return Ok(out);
+        }
+        start = i + needle.len();
+    }
+    out.push(from_units(&hay[start..])?);
+    Ok(out)
+}
+
+/// `GetSubstitution` for a string pattern (no capture groups): `$$`, `$&`,
+/// `` $` `` and `$'`; anything else after `$` stays as written.
+fn substitution(hay: &[u16], at: usize, matched_len: usize, replacement: &str) -> Vec<u16> {
+    let r = units(replacement);
+    let mut out = Vec::with_capacity(r.len());
+    let mut i = 0;
+    while i < r.len() {
+        if r[i] == u16::from(b'$') && i + 1 < r.len() {
+            match r[i + 1] {
+                c if c == u16::from(b'$') => out.push(c),
+                c if c == u16::from(b'&') => out.extend_from_slice(&hay[at..at + matched_len]),
+                c if c == u16::from(b'`') => out.extend_from_slice(&hay[..at]),
+                c if c == u16::from(b'\'') => out.extend_from_slice(&hay[at + matched_len..]),
+                c => {
+                    out.push(r[i]);
+                    out.push(c);
+                }
+            }
+            i += 2;
+        } else {
+            out.push(r[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `s.replace(pattern, replacement)` / `s.replaceAll(…)` with string
+/// arguments (a RegExp or a replacer function is the lowering's to refuse).
+pub fn str_replace(s: &str, pattern: &str, replacement: &str, all: bool) -> Result<String, String> {
+    let hay = units(s);
+    let needle = units(pattern);
+    let mut out: Vec<u16> = Vec::with_capacity(hay.len());
+    let mut last = 0;
+    let mut from = 0;
+    while let Some(at) = find_units(&hay, &needle, from) {
+        out.extend_from_slice(&hay[last..at]);
+        out.extend(substitution(&hay, at, needle.len(), replacement));
+        last = at + needle.len();
+        if !all {
+            break;
+        }
+        from = last + usize::from(needle.is_empty());
+        if out.len() > MAX_STRING_UNITS {
+            return Err("RangeError: Invalid string length".to_string());
+        }
+        if from > hay.len() {
+            break;
+        }
+    }
+    out.extend_from_slice(&hay[last..]);
+    from_units(&out)
+}
+
+/// JS's default `sort()` order: by `ToString`, comparing UTF-16 code units.
+pub fn compare_units(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}

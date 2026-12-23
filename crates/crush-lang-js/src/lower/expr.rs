@@ -1560,6 +1560,19 @@ impl Lower<'_> {
                     }
                 }
             }
+            Lowering::JsMethod => {
+                let Some(recv) = receiver else {
+                    return Err(self.unsupported(format!("`{shown}` without a receiver"), span));
+                };
+                let mut call_args = Vec::with_capacity(args.len() + 2);
+                call_args.push(CastExpr::StringLiteral {
+                    value: row.name.to_string(),
+                    meta: m.clone(),
+                });
+                call_args.push(self.expr(recv)?);
+                call_args.extend(args);
+                js_cap("js.method", call_args, m)
+            }
             Lowering::Planned(_) => unreachable!("refused above"),
         })
     }
