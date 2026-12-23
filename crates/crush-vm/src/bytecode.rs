@@ -354,7 +354,7 @@ pub enum OperandKind {
 
 impl OperandKind {
     #[inline]
-    pub fn byte_width(self) -> usize {
+    pub const fn byte_width(self) -> usize {
         match self {
             OperandKind::None => 0,
             OperandKind::I64 | OperandKind::F64 => 8,
@@ -366,7 +366,7 @@ impl OperandKind {
     }
 }
 
-pub fn operand_kind(opcode: u8) -> Option<OperandKind> {
+pub const fn operand_kind(opcode: u8) -> Option<OperandKind> {
     match opcode {
         NOP | POP | DUP | SWAP | ROT | PUSH_NULL | PRINT | RET | EXIT_TRY | THROW
         | STR_CONTAINS | STR_SPLIT | STR_REPLACE | STR_JOIN | MAKE_RANGE | YIELD | AWAIT | HALT
@@ -407,9 +407,27 @@ pub fn operand_kind(opcode: u8) -> Option<OperandKind> {
     }
 }
 
+/// Size in bytes of every opcode's instruction (0: not an opcode), built at
+/// compile time from [`operand_kind`]. The interpreters look this up on every
+/// step, so a table load replaces the `match` (perf audit).
+static INSTRUCTION_SIZES: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut op = 0;
+    while op < 256 {
+        if let Some(kind) = operand_kind(op as u8) {
+            table[op] = 1 + kind.byte_width() as u8;
+        }
+        op += 1;
+    }
+    table
+};
+
 #[inline]
 pub fn instruction_size(opcode: u8) -> Option<usize> {
-    operand_kind(opcode).map(|k| 1 + k.byte_width())
+    match INSTRUCTION_SIZES[opcode as usize] {
+        0 => None,
+        size => Some(size as usize),
+    }
 }
 
 /// Optional function entry in the manifest function table.

@@ -91,7 +91,7 @@ pub struct Compiler {
     /// (V3b, #522).
     created_fns: Vec<String>,
     /// Names bound more than once in the top-level function being compiled
-    /// (see `rebound_names`): a lambda bound to one gets no alias.
+    /// (see `rebound_names_json`): a lambda bound to one gets no alias.
     rebound: HashSet<String>,
     /// Arity of every program function (top-level and nested defs), for
     /// `make_closure` when a function's name is used as a value.
@@ -337,11 +337,25 @@ impl Compiler {
         instrs: &mut Vec<Instruction>,
         meta: &HashMap<String, serde_json::Value>,
     ) -> usize {
-        let pnames: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
         let body_json = serde_json::to_value(body).unwrap_or_default();
-        self.boxed = boxed_names(&pnames, &body_json);
+        self.enter_function_scope_json(params, &body_json, instrs, meta)
+    }
+
+    /// [`enter_function_scope`](Self::enter_function_scope) on a body already
+    /// serialized to JSON, so a caller that also needs the JSON (for
+    /// [`rebound_names_json`]) serializes it once (perf audit: serializing
+    /// each function body twice was a large share of compile time).
+    fn enter_function_scope_json(
+        &mut self,
+        params: &[(String, CastType)],
+        body_json: &serde_json::Value,
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) -> usize {
+        let pnames: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+        self.boxed = boxed_names(&pnames, body_json);
         let mut level = Level::default();
-        scan_level(&body_json, &mut level);
+        scan_level(body_json, &mut level);
         let locals: HashSet<String> = level.decls.union(&level.assigns).cloned().collect();
         self.scopes = vec![
             pnames
@@ -505,7 +519,11 @@ impl Compiler {
             self.created_fns.clear();
             let mut instrs = Vec::new();
             self.lambda_aliases.push(HashMap::new());
-            self.rebound = rebound_names(&func.params, &func.body);
+            // Serialized once: `rebound_names_json` and the function scope
+            // below both walk it.
+            let body_json = serde_json::to_value(&func.body).unwrap_or_default();
+            self.rebound =
+                rebound_names_json(func.params.iter().map(|(n, _)| n.as_str()), &body_json);
 
             // First pass: Handle nested FunctionDef nodes
             for stmt in &func.body {
@@ -577,12 +595,19 @@ impl Compiler {
                     provably_primitive_vars(&func.params, &func.body, &HashSet::new(), &[]);
                 0
             } else {
-                let start =
-                    self.enter_function_scope(&func.params, &func.body, &mut instrs, &func.meta);
+                let start = self.enter_function_scope_json(
+                    &func.params,
+                    &body_json,
+                    &mut instrs,
+                    &func.meta,
+                );
                 self.provably_primitive =
                     provably_primitive_vars(&func.params, &func.body, &self.boxed, &[]);
                 start
             };
+            // Not needed past here; free it before the body is compiled so a
+            // large function's JSON doesn't raise peak memory.
+            drop(body_json);
 
             // Optionally emit `cap_call "invariant.evaluate"` for every
             // `@invariant` that targets this function name AND carries a
@@ -3893,7 +3918,13 @@ fn extract_type_hints(
 /// (a reassignment in a loop or a branch, a shadowing inner binding), so calls
 /// go through the value with `call_value`. Walks the serialized CAST so a new
 /// kind of node can't slip past unseen.
-fn rebound_names(params: &[(String, CastType)], body: &[Statement]) -> HashSet<String> {
+///
+/// Takes the body already serialized to JSON, so a caller that walks the JSON
+/// for other analyses serializes it once (perf audit).
+fn rebound_names_json<'p>(
+    params: impl IntoIterator<Item = &'p str>,
+    body: &serde_json::Value,
+) -> HashSet<String> {
     use serde_json::Value as J;
     fn bind(name: Option<&str>, counts: &mut HashMap<String, usize>) {
         if let Some(n) = name {
@@ -3933,10 +3964,10 @@ fn rebound_names(params: &[(String, CastType)], body: &[Statement]) -> HashSet<S
         }
     }
     let mut counts = HashMap::new();
-    for (p, _) in params {
+    for p in params {
         bind(Some(p), &mut counts);
     }
-    walk(&serde_json::to_value(body).unwrap_or_default(), &mut counts);
+    walk(body, &mut counts);
     counts
         .into_iter()
         .filter(|(_, n)| *n > 1)
@@ -4392,10 +4423,9 @@ fn boxed_names(params: &[String], body: &serde_json::Value) -> HashSet<String> {
     if captured.is_empty() {
         return captured;
     }
-    let cast_params: Vec<(String, CastType)> =
-        params.iter().map(|p| (p.clone(), CastType::Any)).collect();
-    let body_stmts: Vec<Statement> = serde_json::from_value(body.clone()).unwrap_or_default();
-    let rebound = rebound_names(&cast_params, &body_stmts);
+    // The JSON is already here: walk it directly rather than round-tripping
+    // it through `Vec<Statement>` and back (perf audit).
+    let rebound = rebound_names_json(params.iter().map(String::as_str), body);
     captured
         .into_iter()
         .filter(|n| !all_params.contains(n) || rebound.contains(n))

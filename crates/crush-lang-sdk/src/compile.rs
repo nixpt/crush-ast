@@ -1618,8 +1618,8 @@ pub fn casm_to_vm_named(
     let mut line_src: Vec<usize> = Vec::new();
     let mut perms: HashSet<String> = HashSet::new();
 
-    for _func in program.functions.values() {
-        perms.extend(program.manifest.permissions.clone());
+    if !program.functions.is_empty() {
+        perms.extend(program.manifest.permissions.iter().cloned());
     }
 
     let is_kind = |name: &str| program.kind_table().is_some_and(|m| m.kind(name).is_some());
@@ -1628,6 +1628,10 @@ pub fn casm_to_vm_named(
     // on every run (the AOT build cache is keyed on it). CRUSH-188.
     let mut functions: Vec<_> = program.functions.iter().collect();
     functions.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    // Names of this program's own functions, for telling a `call` to one of
+    // them from a capability call. Built once: rebuilding it per function
+    // cloned every name for every function, O(functions²) (perf audit).
+    let local_funcs: HashSet<&str> = program.functions.keys().map(String::as_str).collect();
     for (fname, func) in functions {
         // A GPU kernel (it uses `ptx_*` device ops, CRUSH-zorro-3) runs on the device via
         // `gpu.launch`, which compiles it from CASM with crush-ptx. It has no CVM1
@@ -1637,7 +1641,6 @@ pub fn casm_to_vm_named(
         }
         let mut slot_map: HashMap<String, u16> = HashMap::new();
         let mut next_slot: u16 = 0;
-        let local_funcs: HashSet<String> = program.functions.keys().cloned().collect();
 
         lines.push(format!(".func {fname}"));
 
