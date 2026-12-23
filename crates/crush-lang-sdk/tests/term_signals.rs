@@ -130,3 +130,30 @@ fn child_holds_raw_until_signalled() {
     // Die by the test harness timeout if the signal never arrives.
     std::thread::sleep(Duration::from_secs(60));
 }
+
+/// #731: `sys.exit(code)` ends the process with `std::process::exit`, which
+/// skips `crush-run`'s term guard, so a program that turned raw mode on and
+/// then called `sys.exit` used to leave the terminal raw.
+#[test]
+fn sys_exit_under_term_restores_the_terminal() {
+    if std::env::var_os("CRUSH_TERM_PTY_CHILD").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("raw_exit.crush");
+    std::fs::write(&src, "fn main() {\n    term.raw(true)\n    sys.exit(3)\n}\n").unwrap();
+    let pty = pty();
+    let dup = |fd: RawFd| unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) };
+    let status = Command::new(env!("CARGO_BIN_EXE_crush-run"))
+        .args(["run", src.to_str().unwrap(), "--term"])
+        .stdin(Stdio::from(dup(pty.slave.as_raw_fd())))
+        .stdout(Stdio::from(dup(pty.slave.as_raw_fd())))
+        .stderr(Stdio::piped())
+        .status()
+        .expect("run crush-run");
+    assert_eq!(status.code(), Some(3), "sys.exit's code is the exit status");
+    assert!(
+        !is_raw(pty.slave.as_raw_fd()),
+        "ECHO and ICANON must be restored after sys.exit"
+    );
+}

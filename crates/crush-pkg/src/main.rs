@@ -679,8 +679,16 @@ fn emit_post_dispatch_lint(
     Ok(findings.len())
 }
 
+/// With `--term` the runner owns the terminal state (#636): the guard puts raw
+/// mode and the cursor back on a normal end, an error, a panic or a signal, as
+/// `crush-run` does (#731). Held for the whole build-and-run.
+fn term_guard(grants: &GrantArgs) -> Option<crush_lang_sdk::term::TermGuard> {
+    grants.term.then(crush_lang_sdk::term::TermGuard::install)
+}
+
 fn dispatch(cli: Cli, json_mode: bool, strict_mode: bool) -> Result<(), CommandFailure> {
     let Some(command) = cli.command else {
+        let _term_guard = term_guard(&cli.grants);
         return handle_default(cli.args, &cli.grants, strict_mode).map_err(|e| e.into_failure());
     };
     match command {
@@ -697,6 +705,7 @@ fn dispatch(cli: Cli, json_mode: bool, strict_mode: bool) -> Result<(), CommandF
         } => handle_build(deny_legacy_visibility)
             .map_err(|e| CommandFailure::Builder(format!("{e:#}"))),
         Commands::Run { args, grants } => {
+            let _term_guard = term_guard(&grants);
             handle_run(args, &grants, strict_mode).map_err(|e| e.into_failure())
         }
         Commands::Check => handle_check(json_mode, strict_mode)
@@ -897,6 +906,8 @@ fn finish_execution(result: ExecutionResult) -> anyhow::Result<()> {
             if code == 0 {
                 Ok(())
             } else {
+                // `exit` skips the term guard's drop (#731).
+                crush_lang_sdk::term::restore_terminal();
                 std::process::exit(code)
             }
         }
