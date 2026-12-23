@@ -18,7 +18,8 @@ fn run_crush_run(args: &[&str]) -> std::process::Output {
 fn crush_run_emits_json_diagnostic_for_vm_runtime_error() {
     // A source with an infinite loop + a tight step quota produces a
     // RuntimeError::Vm(VmError::StepQuota(..)) which surfaces as
-    // {code: "E-RT05", message: "instruction quota exceeded...", hint: null}
+    // {code: "E-RT05", message: "instruction quota exceeded...", hint: "raise
+    // the step limit with --max-steps ..."}
     // with the program's path in `file` (CRUSH-315: the text used to be in
     // `hint` with an empty `message`, unlike every other code).
     let dir = tempfile::tempdir().unwrap();
@@ -64,7 +65,11 @@ fn crush_run_emits_json_diagnostic_for_vm_runtime_error() {
         message.contains("instruction quota"),
         "expected message to carry the VmError display, got: {message}"
     );
-    assert!(parsed["hint"].is_null(), "the Vm arm carries no hint");
+    // #723: the record names the flag that lifts the limit.
+    assert_eq!(
+        parsed["hint"].as_str(),
+        Some("raise the step limit with --max-steps N, or --max-steps unlimited")
+    );
 }
 
 #[test]
@@ -120,6 +125,39 @@ fn crush_run_default_message_format_remains_text() {
     assert!(
         stderr.contains("[runtime]") || stderr.contains("runtime"),
         "default text mode should keep runtime-themed error, got: {stderr}"
+    );
+}
+
+/// #723: a run stopped by a default quota says which flag raises it.
+#[test]
+fn crush_run_quota_errors_name_the_flag_that_raises_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("loop.crush");
+    std::fs::write(&src, "fn main() { while true { let x = 1 } }\n").unwrap();
+
+    let steps = run_crush_run(&["run", src.to_str().unwrap(), "--max-steps", "5"]);
+    assert!(!steps.status.success());
+    let stderr = String::from_utf8_lossy(&steps.stderr);
+    assert!(stderr.contains("instruction quota exceeded (5)"), "{stderr}");
+    assert!(
+        stderr.contains("hint: raise the step limit with --max-steps N, or --max-steps unlimited"),
+        "{stderr}"
+    );
+
+    let wall = run_crush_run(&[
+        "run",
+        src.to_str().unwrap(),
+        "--max-steps",
+        "unlimited",
+        "--max-wall-ms",
+        "1",
+    ]);
+    assert!(!wall.status.success());
+    let stderr = String::from_utf8_lossy(&wall.stderr);
+    assert!(stderr.contains("wall-clock quota exceeded"), "{stderr}");
+    assert!(
+        stderr.contains("hint: raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited"),
+        "{stderr}"
     );
 }
 
