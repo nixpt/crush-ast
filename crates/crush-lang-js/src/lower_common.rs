@@ -190,6 +190,19 @@ pub(crate) fn js_cap(
     }
 }
 
+/// JS `x.length` of a string or array. Not [`length_of`]: a JS string counts
+/// UTF-16 code units (`'😀'.length` is 2), crush's `len` counts characters
+/// (CRUSH-748).
+pub(crate) fn js_length(
+    target: Expression,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    js_cap("js.length", vec![target], meta)
+}
+
+/// The `len` op, for a target the lowering knows is an array (`push`'s value,
+/// Map/Set storage) or walks element by element (array destructuring: a JS
+/// string iterates by character, which is what `len` counts).
 pub(crate) fn length_of(
     target: Expression,
     meta: HashMap<String, serde_json::Value>,

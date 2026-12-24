@@ -392,9 +392,10 @@ struct Ctx {
     seen: Vec<usize>,
 }
 
-/// JS `.length`: UTF-16 code units.
-fn js_len(s: &str) -> usize {
-    s.encode_utf16().count()
+/// JS `.length` of a string: UTF-16 code units, so one per character plus one
+/// more for each character outside the BMP (4 bytes in UTF-8, lead >= 0xF0).
+pub fn js_len(s: &str) -> usize {
+    s.chars().count() + s.bytes().filter(|b| *b >= 0xF0).count()
 }
 
 fn format_value(ctx: &mut Ctx, v: &JsNode, recurse: usize) -> Result<String, String> {

@@ -19,7 +19,7 @@ use super::builtins::{self, Lowering};
 use super::scope::{Param, Sig};
 use super::stmt::{comma_parts, unparen};
 use super::{Lower, MemberCall, Meta};
-use crate::lower_common::{js_cap, js_div, length_of};
+use crate::lower_common::{js_cap, js_div, js_length, length_of};
 
 /// 2^63: the first integer an `i64` can't hold.
 const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
@@ -616,12 +616,13 @@ impl Lower<'_> {
                 }
                 let target = self.expr(s.target())?;
                 match s.field() {
-                    // CRUSH-260: `x.length` is `len(x)`, except on an object literal.
+                    // CRUSH-260: `x.length` is a length read (`js.length`),
+                    // except on an object literal.
                     PropertyAccessField::Const(id)
                         if self.name(id.sym()) == "length"
                             && !matches!(unparen(s.target()), Expression::ObjectLiteral(_)) =>
                     {
-                        Ok(length_of(target, m))
+                        Ok(js_length(target, m))
                     }
                     PropertyAccessField::Const(id) => Ok(CastExpr::GetField {
                         target: Box::new(target),

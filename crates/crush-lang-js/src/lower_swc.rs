@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::lower_common::{
-    contains_loop_continue, for_in_guarded, js_cap, js_div, length_of, rewrite_continue,
+    contains_loop_continue, for_in_guarded, js_cap, js_div, js_length, length_of, rewrite_continue,
 };
 use crush_cast::{CastType, Expression, Function, ImportStatement, Program, Statement};
 use crush_walker_core::LowerCtx;
@@ -1634,7 +1634,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
             let target = lower_expr(obj, ctx)?;
             match prop {
                 MemberProp::Ident(ident_name) if is_length_read(ident_name.sym.as_ref(), obj) => {
-                    Ok(length_of(target, m))
+                    Ok(js_length(target, m))
                 }
                 MemberProp::Ident(ident_name) => Ok(Expression::GetField {
                     target: Box::new(target),
@@ -2029,7 +2029,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                     let target = lower_expr(&member.obj, ctx)?;
                     let access = match &member.prop {
                         MemberProp::Ident(i) if is_length_read(i.sym.as_ref(), &member.obj) => {
-                            length_of(target.clone(), m.clone())
+                            js_length(target.clone(), m.clone())
                         }
                         MemberProp::Ident(i) => Expression::GetField {
                             target: Box::new(target.clone()),
@@ -2332,12 +2332,11 @@ fn prop_name_to_string(key: &PropName) -> anyhow::Result<String> {
 }
 
 /// CRUSH-260: `x.length` reads a string's or array's length, so it lowers to
-/// the `len` op (native on every engine, incl. AOT) instead of a field read,
-/// which yielded `null`. An object *literal* keeps the field read
+/// `js.length` (every engine with the `js.*` runtime, incl. AOT) instead of a
+/// field read, which yielded `null`. An object *literal* keeps the field read
 /// (`({length: 3}).length`); a plain object in a variable with its own
-/// `length` key isn't distinguishable here and gets `len`'s type error.
-/// Strings measure in bytes (crush `len`, CRUSH-114), so `.length` matches JS
-/// for ASCII but not for non-ASCII text (JS counts UTF-16 units).
+/// `length` key isn't distinguishable here and gets a type error.
+/// Strings measure in UTF-16 code units, as in JS (CRUSH-748).
 fn is_length_read(field: &str, obj: &Expr) -> bool {
     field == "length" && !matches!(unparen(obj), Expr::Object(_))
 }

@@ -2566,6 +2566,9 @@ fn emit_c_instr(
                 "js.strict_eq" => {
                     out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(mk_bool(_js_strict_eq(__a, __b))); } // cap_call js.strict_eq\n");
                 }
+                "js.length" => {
+                    out.push_str("                { Value __v = _pop(); _push(_js_length(__v)); } // cap_call js.length\n");
+                }
                 "js.format" => {
                     let n = argc;
                     out.push_str(&format!("                {{ Value __fa[{}]; for (int __i = {n} - 1; __i >= 0; __i--) __fa[__i] = _pop(); _push(_js_format(__fa, {n})); }} // cap_call js.format\n", n.max(1)));

@@ -133,6 +133,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             summary: "JavaScript a === b (strict equality): no coercion, different types are false, objects by identity",
         });
         reg(CapabilitySpec {
+            name: "js.length",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "JavaScript v.length: a string's UTF-16 code units, or an array's element count",
+        });
+        reg(CapabilitySpec {
             name: "js.format",
             argc: None,
             returns: true,
