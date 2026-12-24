@@ -58,9 +58,6 @@ Imported from `workspace-meta/prompts/crush-backlog/CRUSH-41.txt` on 2026-08-24 
 
 From the VM comparison with exosphere's nanovm, read at `main` `53807f6`. The "zero fuel hits" line above is stale: `Quotas` now has `max_steps` (default 1,000,000, `--max-steps`), plus wall clock, stack, output and call depth. What this ticket should add on top:
 
-- **One budget for the whole run.** A run-wide counter kept in `run_from`'s step loop (`scheduler.rs`) and in `portable_vm.rs`, which every green thread, SPAWN and `parallel_map` worker draws from, with a `max_threads` quota beside it in `Quotas`.
-- **Charges by size where one step isn't one unit of work:** string ADD and `STR_*`, array and map builders, `ARR_PUSH`, `parallel_map`. With `Rc` values there is no central allocator, so charge at those sites (bytes or elements); this is also where CRUSH-235's `max_heap_bytes` accounting would sit.
 - **Host-call cost:** let `HostCap` declare a cost (fixed plus per byte of result) in `crates/crush-vm/src/host.rs`, charged in CAP_CALL. Land it with CRUSH-721, which owns that arm.
-- **Budget in the manifest:** `[resources] fuel = …` in crush-pkg's manifest mapped onto `Quotas`; exo-light's `capsule-contract` can carry the same field so a capsule gets the same budget under `crush run` and exo-light.
-- **Reporting:** total fuel and fuel per thread in `--stats` and the transcript (`crush-run.rs` `print_result`, `transcript.rs`).
-- Skip from exosphere: its 64-instruction batching (crush-vm's check is already a compare per step), gauges and refunds. exosphere's own gas was a flat one unit per instruction on the interpreter only, and the manifest's `resources.gas` never reached the VM.
+- **Reporting:** fuel used in `--stats` and the transcript (`crush-run.rs` `print_result`, `transcript.rs`).
+- Skip from exosphere: its 64-instruction batching (crush-vm's check is already a compare per step), gauges and refunds.
