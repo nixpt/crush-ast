@@ -1464,3 +1464,22 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+
+
+## 2026-12-23T20:03:09-06:00 — [ARCHITECTURAL] [ADOPTED] Python packages take their version from Cargo.toml and follow the workspace version (CRUSH-482, #394, #395)
+
+Supersedes the version paragraph of `2026-10-20T16:55:43-05:00 — crush-vm-py builds against the stable ABI (abi3-py311) and surfaces VmResult.return_value`, which left crush-vm-py at 0.3.0.
+
+Reason:
+crush-python's wheel said 0.2.0 and crush-vm-py's 0.3.0 while the workspace was at 0.15.5. Both pyproject.toml files now list version as dynamic, so maturin reads the crate's Cargo.toml: one number per crate. crush-python inherits the workspace version. crush-vm-py is outside the workspace and can't, so it keeps a literal that scripts/check-python-versions.py compares, and updates with --write. A crate behind the workspace is a CI warning, not an error, because the bump is made at merge time, after a pull request's CI has run.
+
+Artifacts: scripts/check-python-versions.py, .github/workflows/ci.yml, crates/crush-python/pyproject.toml, crates/crush-vm-py/pyproject.toml, crates/crush-vm-py/Cargo.toml
+
+Author type: agent
+
+Rejected alternatives:
+- **make crush-vm-py a workspace member**: it is excluded to keep its cdylib out of the main graph (CRUSH-16)
+- **a build backend that reads the workspace version**: `maturin build` doesn't go through it, so the documented command would still produce the old number
+
+Outcome:
+Wheels build as crush_python-0.15.5 and crush_vm-0.15.5

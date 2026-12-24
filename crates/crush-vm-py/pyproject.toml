@@ -4,16 +4,19 @@ build-backend = "maturin"
 
 [project]
 name = "crush-vm"
-version = "0.3.0"
+# maturin reads the version from Cargo.toml (#394); scripts/check-python-versions.py
+# refuses a literal here.
+dynamic = ["version"]
 description = "Canonical CVM1 VM (crush bytecode) as a Python extension"
 requires-python = ">=3.9"
 
 [tool.maturin]
 # Moved here from crates/crush-vm/pyproject.toml (CRUSH-WORKSPACE-TEST-1).
 # The wheel's identity is deliberately UNCHANGED — same distribution name
-# (`crush-vm`), same version, same import name (`crush_vm`), same `run_blob`
-# signature. Only the crate being built moved, so that `crush-vm` itself can
-# go back to `crate-type = ["lib"]`; see src/lib.rs for why that matters.
+# (`crush-vm`), same import name (`crush_vm`), same `run_blob` signature. (Its
+# version follows the workspace's since CRUSH-482; it used to be 0.3.0.) Only
+# the crate being built moved, so that `crush-vm` itself can go back to
+# `crate-type = ["lib"]`; see src/lib.rs for why that matters.
 #
 # Was: `features = ["python"]` against crates/crush-vm.
 #

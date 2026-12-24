@@ -4,7 +4,10 @@ build-backend = "maturin"
 
 [project]
 name = "crush-python"
-version = "0.2.0"
+# maturin reads the version from Cargo.toml, which inherits the workspace's. A
+# literal here stayed at 0.2.0 while the crate moved on (#395);
+# scripts/check-python-versions.py refuses one.
+dynamic = ["version"]
 description = "Python bindings for crush-cast — Crush AST IR"
 license = "MIT OR Apache-2.0"
 
