@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- **Behaviour change:** `process.exec` and `task.start` children now run in an OS sandbox on Linux (feature `os-sandbox`, on by default), with the access the program's grants give: files under `--fs-root` as granted, network only with a `net.*` grant, and an environment of `PATH`, granted variables and `opts.env`. With no usable backend they are refused. `--os-sandbox=auto|zandbox|bwrap|off` picks the backend (zandbox backend, or bwrap via buckets); `--allow-unsandboxed-exec` is the explicit way to run unconfined. Embedders: `HostCapsBuilder::os_sandbox` / `allow_unsandboxed_exec`.
+- crush-vm: `text.sort` and `text.uniq` no longer give a confined block or child read access to the filesystem root.
 - crush-vm: `PolyglotRequest::grants` carries the capabilities the program holds for the run, and `polyglot_access` derives from them what a confined `@lang` block may touch (#696). No built-in executor uses it yet.
 - crush-vm `sandboxed-polyglot` blocks and crush-pkg script capsules whose toolchain buckets resolves are refused when `bwrap` is not on `PATH`, also in builds against crates.io `crush-buckets` 0.1.0, which would run them unsandboxed.
 

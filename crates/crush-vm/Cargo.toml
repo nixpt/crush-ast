@@ -91,6 +91,9 @@ sandboxed-polyglot = ["dep:buckets"]
 # (scheduler VM + PortableVm) into a SHA-256 transcript digest. Off by
 # default; zero code at the hook sites when off. Encoding: `src/transcript.rs`.
 transcript = ["dep:sha2"]
+# CRUSH-737: OS sandbox backends for child processes (`os_sandbox`), zandbox
+# and bwrap via buckets. Backends exist on Linux only.
+os-sandbox = ["dep:zandbox", "dep:buckets"]
 
 # `EXEC_LANG`'s wall-clock timeout must kill a polyglot subprocess's whole
 # process GROUP, not just the single tracked PID: `bash -c "sleep 30"`
@@ -100,5 +103,8 @@ transcript = ["dep:sha2"]
 # no "kill the process group" primitive, only single-PID `Child::kill()`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zandbox = { version = "0.2", optional = true }
 
 [dev-dependencies]

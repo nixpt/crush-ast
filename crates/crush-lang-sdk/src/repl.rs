@@ -26,6 +26,8 @@ pub struct ReplGrants {
     pub tcp_listen: bool,
     pub crypto: bool,
     pub process: bool,
+    /// How `process.exec` children are confined.
+    pub sandbox: crate::SandboxArgs,
     pub term: bool,
     pub polyglot: bool,
 }
@@ -43,6 +45,7 @@ impl Default for ReplGrants {
             tcp_listen: false,
             crypto: false,
             process: false,
+            sandbox: Default::default(),
             term: false,
             polyglot: false,
         }
@@ -109,7 +112,10 @@ fn repl_host_caps(config: &ReplConfig) -> Option<crush_vm::HostCaps> {
         any = true;
     }
     if g.process {
-        builder = builder.process(true);
+        builder = builder
+            .process(true)
+            .os_sandbox(g.sandbox.os_sandbox)
+            .allow_unsandboxed_exec(g.sandbox.allow_unsandboxed_exec);
         any = true;
     }
     if g.polyglot {
@@ -443,13 +449,12 @@ fn parse_single_expr_with_structs(
     // expression` structural checks) become `MetaCommandError::Other`
     // — they don't carry parser coordinates, so they don't belong in
     // the `Parse` variant and JSON mode routes them to blanket `E-IO`.
-    let program =
-        parse_repl_source_with_structs(source, known_structs).map_err(|errors| {
-            MetaCommandError::Parse {
-                source: source.to_string(),
-                errors,
-            }
-        })?;
+    let program = parse_repl_source_with_structs(source, known_structs).map_err(|errors| {
+        MetaCommandError::Parse {
+            source: source.to_string(),
+            errors,
+        }
+    })?;
     let main = program
         .functions
         .get("main")
@@ -682,7 +687,9 @@ fn handle_meta_command(
                 active.push("codebase".into());
             }
             if active.is_empty() {
-                println!("Granted host caps: (none — pass --fs/--time/--net/--tcp/--env/--crypto/--process/--term/--polyglot)");
+                println!(
+                    "Granted host caps: (none — pass --fs/--time/--net/--tcp/--env/--crypto/--process/--term/--polyglot)"
+                );
             } else {
                 println!("Granted host caps: {}", active.join(", "));
             }
@@ -729,7 +736,11 @@ fn handle_meta_command(
             }
         }
         for pkg in ctx.packages {
-            if !config.packages.iter().any(|existing| existing.name == pkg.name) {
+            if !config
+                .packages
+                .iter()
+                .any(|existing| existing.name == pkg.name)
+            {
                 added.push(pkg.name.clone());
                 config.packages.push(pkg);
             }

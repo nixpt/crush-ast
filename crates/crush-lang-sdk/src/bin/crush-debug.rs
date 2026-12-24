@@ -118,6 +118,9 @@ struct Args {
     #[arg(long)]
     process: bool,
 
+    #[command(flatten)]
+    sandbox: crush_lang_sdk::SandboxArgs,
+
     /// Enable cryptography host capabilities.
     #[arg(long)]
     crypto: bool,
@@ -217,6 +220,8 @@ impl Args {
             .task(self.task)
             .akg(self.akg)
             .process(self.process)
+            .os_sandbox(self.sandbox.os_sandbox)
+            .allow_unsandboxed_exec(self.sandbox.allow_unsandboxed_exec)
             .crypto(self.crypto);
         #[cfg(feature = "graphics")]
         {

@@ -3,9 +3,9 @@
 //
 // Usage (from the repo root):
 //
-//   crush-run run --fs --process tools/errand/src/errand.crush -- list
-//   crush-run run --fs --process tools/errand/src/errand.crush -- run <task> [-- <task args>]
-//   crush-run run --fs --process tools/errand/src/errand.crush -- ci
+//   crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- list
+//   crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- run <task> [-- <task args>]
+//   crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- ci
 //
 // Grants are process-wide in crush-run, so one VM cannot give one task less
 // than another. The launcher therefore only reads errands.caison (--fs) and
@@ -87,6 +87,11 @@ pub fn task_argv(task, extra) {
   let argv = ["run"]
   for flag in grant_flags(field(task, "grants", [])) {
     argv.push(flag)
+    // Trusted repo tasks run the developer's own toolchain.
+    if flag == "--process" {
+      argv.push("--os-sandbox=off")
+      argv.push("--allow-unsandboxed-exec")
+    }
   }
   argv.push("--fs-root")
   argv.push(field(task, "fs_root", "."))

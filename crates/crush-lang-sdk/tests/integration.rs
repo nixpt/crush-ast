@@ -131,7 +131,11 @@ fn host_process_capabilities() {
         .build()
         .expect("build");
 
-    let host_caps = HostCapsBuilder::new().process(true).build();
+    let host_caps = HostCapsBuilder::new()
+        .process(true)
+        .os_sandbox(crush_vm::os_sandbox::Mode::Off)
+        .allow_unsandboxed_exec(true)
+        .build();
     let result = Runtime::new()
         .with_host_caps(host_caps)
         .run(&program)
