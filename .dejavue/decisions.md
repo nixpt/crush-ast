@@ -1464,3 +1464,11 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:03:43-06:00 — CRUSH-748: JS `.length` is its own capability (`js.length`), Crush `len` stays character-based
+
+Reason:
+JS counts a string's UTF-16 code units; ruling 3 (#632) made every Crush length count characters, so the two can't share `len`. Both JS lowerings now emit `cap_call js.length` for `x.length`, and the count lives in `js_core::js_len` (the VM and the AOT Rust runtime embed the same file; AOT C keeps its twin `_js_len16`). The receiver's type isn't known at walk time, so arrays go through it too: about 22% on a loop that only reads `a.length` and one element. Rejected: a new CVM1 opcode or a mode operand on ARR_LEN (a bytecode format change for one language's rule), and a type test inlined at every read (`type_of` is itself a capability call). Array destructuring keeps `len`, because a JS string iterates by character. `s[i]` still indexes by character: CRUSH-760.
+
+Artifacts: crates/crush-vm/src/js_core.rs, crates/crush-vm/src/js_ops.rs, crates/crush-lang-js/src/lower_common.rs
+
+Author type: agent

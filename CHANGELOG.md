@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(js): `.length` of a string counts UTF-16 code units, as in JavaScript (CRUSH-748):
+  `'😀'.length` is 2, not 1. Crush's own `len` still counts characters. JS programs that read
+  `.length` now need the `js.*` runtime, which FastVM and the JIT don't have.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

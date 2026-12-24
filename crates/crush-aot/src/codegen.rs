@@ -65,7 +65,12 @@ fn uses_js_core(program: &casm::Program) -> bool {
                 .is_some_and(|n| {
                     matches!(
                         n,
-                        "js.add" | "js.truthy" | "js.loose_eq" | "js.strict_eq" | "js.format"
+                        "js.add"
+                            | "js.truthy"
+                            | "js.loose_eq"
+                            | "js.strict_eq"
+                            | "js.length"
+                            | "js.format"
                     )
                 })
     })
@@ -136,6 +141,14 @@ fn js_strict_eq(a: &RuntimeValue, b: &RuntimeValue) -> RuntimeValue {
     match js_core::strict_eq(&js_node(a, 0), &js_node(b, 0)) {
         Ok(r) => RuntimeValue::Bool(r),
         Err(e) => js_fail(e),
+    }
+}
+
+fn js_length(v: &RuntimeValue) -> RuntimeValue {
+    match v {
+        RuntimeValue::Array(a) => RuntimeValue::Int(a.borrow().len() as i64),
+        RuntimeValue::String(s) => RuntimeValue::Int(js_core::js_len(s) as i64),
+        other => index_receiver_loud("array or string", other),
     }
 }
 
@@ -1556,6 +1569,10 @@ fn emit_body(
                 }
                 "js.strict_eq" => {
                     out.push_str(&format!("{ind}{{ let (__a,__b)=pop2(&mut stack); stack.push(js_strict_eq(&__a,&__b)); }}\n"));
+                    out.push_str(&next_pc_str);
+                }
+                "js.length" => {
+                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(js_length(&__v)); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "js.format" => {
