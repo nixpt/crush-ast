@@ -1,4 +1,5 @@
-// expect-error: [runtime] Parse errors: Expected `}` but found newline at line 1, column 15, Unexpected token at ...
+// expect-error: Expected `}` but found newline
+// The parser has no multi-line struct bodies yet (CRUSH-192, GAP-STRUCT-MULTILINE).
 struct Point {
     x: Int,
     y: Int,

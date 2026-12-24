@@ -1,4 +1,5 @@
 // expect-exit: 0
+// budget: 2500
 fn fib(n: Int) -> Int {
     if n <= 1 {
         return n
