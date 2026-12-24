@@ -290,7 +290,13 @@ fn main() {
                         let diags = match quota_hint(&e) {
                             Some(hint) => diags
                                 .into_iter()
-                                .map(|d| if d.hint.is_none() { d.with_hint(hint) } else { d })
+                                .map(|d| {
+                                    if d.hint.is_none() {
+                                        d.with_hint(hint)
+                                    } else {
+                                        d
+                                    }
+                                })
                                 .collect(),
                             None => diags,
                         };
@@ -310,14 +316,21 @@ fn main() {
 /// flag that raises it (#723): the bare "instruction quota exceeded
 /// (1000000)" left people to find `--max-steps` in `--help`.
 fn quota_hint(e: &anyhow::Error) -> Option<&'static str> {
+    // Match the VM's own quota errors, never message text: a program's own
+    // `throw "instruction quota exceeded"` must not get the hint (#737 review).
     e.chain().find_map(|cause| {
-        let text = cause.to_string();
-        if text.contains("instruction quota exceeded") {
-            Some("raise the step limit with --max-steps N, or --max-steps unlimited")
-        } else if text.contains("wall-clock quota exceeded") {
-            Some("raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited")
-        } else {
-            None
+        let vm = match cause.downcast_ref::<crush_lang_sdk::RuntimeError>() {
+            Some(crush_lang_sdk::RuntimeError::Vm(vm)) => vm,
+            _ => cause.downcast_ref::<crush_vm::VmError>()?,
+        };
+        match vm {
+            crush_vm::VmError::StepQuota(_) => {
+                Some("raise the step limit with --max-steps N, or --max-steps unlimited")
+            }
+            crush_vm::VmError::WallTimeQuota(_) => {
+                Some("raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited")
+            }
+            _ => None,
         }
     })
 }

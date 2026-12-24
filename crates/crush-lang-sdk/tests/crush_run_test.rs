@@ -128,6 +128,59 @@ fn crush_run_default_message_format_remains_text() {
     );
 }
 
+/// #723 review: the hint comes from the VM's quota error, not the message
+/// text, so a program that throws the same words gets none; the JSON record
+/// carries the wall-clock hint too.
+#[test]
+fn crush_run_quota_hint_only_for_real_quota_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let thrown = dir.path().join("thrown.crush");
+    std::fs::write(
+        &thrown,
+        "fn main() {\n    throw \"instruction quota exceeded (5)\"\n}\n",
+    )
+    .unwrap();
+    let out = run_crush_run(&["run", thrown.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("instruction quota exceeded (5)"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("hint:"),
+        "a thrown string is not a quota: {stderr}"
+    );
+
+    let src = dir.path().join("loop.crush");
+    std::fs::write(&src, "fn main() { while true { let x = 1 } }\n").unwrap();
+    let out = run_crush_run(&[
+        "run",
+        "--message-format",
+        "json",
+        src.to_str().unwrap(),
+        "--max-steps",
+        "unlimited",
+        "--max-wall-ms",
+        "1",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let parsed: serde_json::Value =
+        serde_json::from_str(stderr.lines().next().unwrap()).expect("must be valid JSON");
+    assert!(
+        parsed["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("wall-clock quota exceeded"),
+        "{stderr}"
+    );
+    assert_eq!(
+        parsed["hint"].as_str(),
+        Some("raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited")
+    );
+}
+
 /// #723: a run stopped by a default quota says which flag raises it.
 #[test]
 fn crush_run_quota_errors_name_the_flag_that_raises_them() {
@@ -138,7 +191,10 @@ fn crush_run_quota_errors_name_the_flag_that_raises_them() {
     let steps = run_crush_run(&["run", src.to_str().unwrap(), "--max-steps", "5"]);
     assert!(!steps.status.success());
     let stderr = String::from_utf8_lossy(&steps.stderr);
-    assert!(stderr.contains("instruction quota exceeded (5)"), "{stderr}");
+    assert!(
+        stderr.contains("instruction quota exceeded (5)"),
+        "{stderr}"
+    );
     assert!(
         stderr.contains("hint: raise the step limit with --max-steps N, or --max-steps unlimited"),
         "{stderr}"
@@ -156,7 +212,9 @@ fn crush_run_quota_errors_name_the_flag_that_raises_them() {
     let stderr = String::from_utf8_lossy(&wall.stderr);
     assert!(stderr.contains("wall-clock quota exceeded"), "{stderr}");
     assert!(
-        stderr.contains("hint: raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited"),
+        stderr.contains(
+            "hint: raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited"
+        ),
         "{stderr}"
     );
 }
