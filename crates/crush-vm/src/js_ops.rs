@@ -265,6 +265,11 @@ fn string_method(name: &str, s: &str, args: &[Value]) -> Result<Value, VmError> 
 /// `Array.prototype.join`'s text for one element: `null` is `''`, an array
 /// is its own `join(',')` (`''` when it is already being joined: a cycle),
 /// an object is `[object Object]`.
+/// How deep `join` follows nested arrays before it refuses. V8 throws a
+/// RangeError (stack overflow) somewhere past 10,000; a crush host thread can
+/// overflow sooner, so stop well before that (#739 review).
+const MAX_JOIN_DEPTH: usize = 1024;
+
 fn join_text(v: &Value, seen: &mut Vec<usize>) -> Result<String, VmError> {
     Ok(match v {
         Value::Null => String::new(),
@@ -272,6 +277,11 @@ fn join_text(v: &Value, seen: &mut Vec<usize>) -> Result<String, VmError> {
             let id = std::rc::Rc::as_ptr(a) as *const () as usize;
             if seen.contains(&id) {
                 return Ok(String::new());
+            }
+            if seen.len() >= MAX_JOIN_DEPTH {
+                return Err(unsupported(format!(
+                    "`.join()` on arrays nested more than {MAX_JOIN_DEPTH} deep"
+                )));
             }
             seen.push(id);
             let items = a.borrow().clone();
@@ -1062,6 +1072,23 @@ mod tests {
             .unwrap(),
             Value::Int(0)
         );
+    }
+
+    #[test]
+    fn join_refuses_deep_nesting_instead_of_overflowing() {
+        // An array nested 5000 deep used to overflow the stack in `.join()`.
+        let mut v = arr(vec![Value::Int(1)]);
+        for _ in 0..5000 {
+            v = arr(vec![v]);
+        }
+        let err = call("join", v, vec![]).unwrap_err().to_string();
+        assert!(err.contains("nested more than 1024 deep"), "{err}");
+        // 100 deep is fine: [[[...[1]...]]].join() === '1'
+        let mut ok = arr(vec![Value::Int(1)]);
+        for _ in 0..100 {
+            ok = arr(vec![ok]);
+        }
+        assert_eq!(text_of(call("join", ok, vec![]).unwrap()), "1");
     }
 
     #[test]
