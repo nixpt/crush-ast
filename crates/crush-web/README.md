@@ -213,6 +213,15 @@ symbol strip would also remove `target_features`, and wasm-bindgen would then
 fall back from externref to its older glue. With `polyglot-javascript` this gives
 a 5.0 MB `.wasm`, 1.5 MB gzipped.
 
+`wasm-bindgen` is pinned exactly in `Cargo.toml`, because the CLI and the crate
+must be the same version. To move it, change the pin, refresh the lock and
+install the matching CLI together.
+
+This crate's `Cargo.lock` is separate from the workspace's. After changing a
+dependency of any crate it builds, run
+`python3 scripts/check-excluded-locks.py --write` from the repo root and commit
+the result; CI fails while the lock is stale.
+
 ## Testing
 
 ```bash

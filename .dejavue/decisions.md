@@ -1464,3 +1464,21 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+
+
+## 2026-12-23T19:57:56-06:00 — [ARCHITECTURAL] [ADOPTED] CI fails on a stale lock in an excluded crate, but only warns when our own crate versions lag (CRUSH-780)
+
+Reason:
+crush-web and crush-vm-py are their own workspace roots, so no workspace job notices when their Cargo.lock goes stale. scripts/check-excluded-locks.py resolves each excluded crate and compares parsed locks: a changed registry package, a new path crate or a different dependency list is an error, because a --locked build would refuse to start. A path crate's own version being behind is a warning: the merge-time bump refreshes only the root Cargo.lock, after the pull request's CI has run, so an error would turn every open pull request red after every merge. crush-web's wasm-bindgen is pinned with "=" because the CLI that writes the JS glue must match it and a downstream build does not use our lock.
+
+Artifacts: scripts/check-excluded-locks.py, .github/workflows/ci.yml, crates/crush-web/Cargo.toml, crates/crush-web/Cargo.lock
+
+Author type: agent
+
+Rejected alternatives:
+- **plain `cargo metadata --locked` in CI**: red on every pull request after the next merge, until the bump tool refreshes these locks
+- **keep grepping the lock diff for source/checksum lines**: misses a new path crate and changed edges between path crates
+- **share the script with artifacts.yml**: it builds from the tag's source, and older tags don't have the script
+
+Outcome:
+Make the version lag an error once the bump tool refreshes the excluded crates' lockfiles
