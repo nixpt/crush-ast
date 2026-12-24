@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-345 |
 | **Priority** | P3 |
-| **Status** | In review (PR #663 open, makalu 2026-12-04) |
+| **Status** | Done — PR #663 merged 2026-12-04; call arguments followed in CRUSH-771 |
 | **Phase** | M2 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |

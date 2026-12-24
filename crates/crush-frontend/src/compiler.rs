@@ -444,6 +444,9 @@ impl Compiler {
                  and await async work)"
             );
         }
+        // Locals are keyed by name from here on, so names must already say which
+        // binding they mean (#634).
+        crate::scoping::resolve(&mut program);
         let declared_capabilities = program
             .manifest
             .as_ref()
@@ -1402,11 +1405,20 @@ impl Compiler {
                     Some(header) => crate::lang_imports::splice_header(lang, code, &header),
                     None => code.clone(),
                 };
+                // The block names a variable as the source does; the local may
+                // be stored under another name (`crate::scoping`).
+                let storage = |name: &str| -> String {
+                    meta.get(crate::scoping::LANG_BLOCK_STORAGE)
+                        .and_then(|names| names.get(name))
+                        .and_then(|stored| stored.as_str())
+                        .unwrap_or(name)
+                        .to_string()
+                };
                 // Push variables onto stack for injection into the sandbox
                 for var_name in variables {
                     instrs.push(self.create_instr(
                         "load",
-                        serde_json::json!({"name": var_name}),
+                        serde_json::json!({"name": storage(var_name)}),
                         meta,
                     ));
                 }
@@ -1472,7 +1484,7 @@ impl Compiler {
                 for name in &output_names {
                     instrs.push(self.create_instr(
                         "store",
-                        serde_json::json!({"name": name}),
+                        serde_json::json!({"name": storage(name)}),
                         meta,
                     ));
                 }
