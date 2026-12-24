@@ -618,6 +618,42 @@ fn restore_termios() {
     }
 }
 
+/// Is raw mode on because of `term.raw(true)`?
+fn raw_is_on() -> bool {
+    #[cfg(unix)]
+    return !SAVED_TERMIOS.load(Ordering::SeqCst).is_null();
+    #[cfg(not(unix))]
+    return crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
+}
+
+/// Raw mode taken off by [`suspend_raw`]; dropping it puts raw mode back.
+pub struct SuspendedRaw {
+    was_on: bool,
+}
+
+/// Take raw mode off for as long as the returned guard lives, if the program
+/// has it on, so a host that shares the terminal with a stopped program (the
+/// debugger's prompt) can read a line with echo and a working Enter. Does
+/// nothing when raw mode is off.
+pub fn suspend_raw() -> SuspendedRaw {
+    let was_on = raw_is_on();
+    if was_on {
+        #[cfg(unix)]
+        restore_termios();
+        #[cfg(not(unix))]
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    SuspendedRaw { was_on }
+}
+
+impl Drop for SuspendedRaw {
+    fn drop(&mut self) {
+        if self.was_on {
+            let _ = raw_on();
+        }
+    }
+}
+
 /// `term.size()` → `{"cols", "rows"}` (`--term`). When the size cannot be
 /// asked (non-TTY input, or the ioctl fails) the classic 80×24 default is
 /// returned, so layout code still runs in tests.
@@ -700,27 +736,112 @@ extern "C" fn note_resize(_sig: libc::c_int) {
     RESIZED.store(true, Ordering::SeqCst);
 }
 
-/// Handle the signals that end a process from outside — `kill`, `timeout`, a
-/// supervisor, a closing terminal — by restoring the terminal first. SIGKILL
-/// cannot be handled by anyone; a terminal killed that way stays raw until the
-/// shell resets it (`stty sane`).
+/// The signals a guard handles, each with its handler: those that end a process
+/// from outside — `kill`, `timeout`, a supervisor, a closing terminal — restore
+/// the terminal first. SIGKILL cannot be handled by anyone; a terminal killed
+/// that way stays raw until the shell resets it (`stty sane`).
 #[cfg(unix)]
-fn install_signal_handlers() {
+fn handled_signals() -> [(libc::c_int, libc::sighandler_t); 5] {
     let restore: extern "C" fn(libc::c_int) = restore_on_signal;
     let resize: extern "C" fn(libc::c_int) = note_resize;
-    // SAFETY: plain extern "C" fns are valid signal handlers.
+    let restore = restore as libc::sighandler_t;
+    [
+        (libc::SIGINT, restore),
+        (libc::SIGTERM, restore),
+        (libc::SIGHUP, restore),
+        (libc::SIGQUIT, restore),
+        (libc::SIGWINCH, resize as libc::sighandler_t),
+    ]
+}
+
+/// What the live [`TermGuard`]s share: how many there are, and the signal
+/// dispositions the first one replaced.
+#[cfg(unix)]
+struct Installed {
+    guards: usize,
+    previous: Vec<(libc::c_int, libc::sigaction)>,
+}
+
+#[cfg(unix)]
+static INSTALLED: Mutex<Installed> = Mutex::new(Installed {
+    guards: 0,
+    previous: Vec::new(),
+});
+
+/// The disposition `sig` has now.
+#[cfg(unix)]
+fn disposition(sig: libc::c_int) -> libc::sigaction {
+    // SAFETY: a null new action only queries; the out-parameter is valid.
     unsafe {
-        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-            libc::signal(sig, restore as libc::sighandler_t);
-        }
-        libc::signal(libc::SIGWINCH, resize as libc::sighandler_t);
+        let mut now: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut now);
+        now
     }
+}
+
+/// Count a guard in; the first one installs the handlers.
+#[cfg(unix)]
+fn add_signal_handlers() {
+    let mut installed = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    installed.guards += 1;
+    if installed.guards > 1 {
+        return;
+    }
+    for (sig, handler) in handled_signals() {
+        installed.previous.push((sig, disposition(sig)));
+        // SAFETY: plain extern "C" fns are valid signal handlers.
+        unsafe { libc::signal(sig, handler) };
+    }
+}
+
+/// Count a guard out; the last one puts the previous dispositions back, except
+/// where something else has since replaced ours.
+#[cfg(unix)]
+fn remove_signal_handlers() {
+    let mut installed = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    installed.guards -= 1;
+    if installed.guards > 0 {
+        return;
+    }
+    let previous = std::mem::take(&mut installed.previous);
+    for ((sig, previous), (_, ours)) in previous.into_iter().zip(handled_signals()) {
+        if disposition(sig).sa_sigaction == ours {
+            // SAFETY: `previous` is a disposition `sigaction` gave us.
+            unsafe { libc::sigaction(sig, &previous, std::ptr::null_mut()) };
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the panic hook restored the terminal, on the panicking thread.
+    static HOOK_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Chain the restoring panic hook, once per process. It stays installed after
+/// the last guard: a hook can't be taken out while the thread is panicking, or
+/// from under one chained later, and without raw mode it does nothing.
+fn install_panic_hook() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_terminal();
+            #[cfg(test)]
+            HOOK_RUNS.with(|n| n.set(n.get() + 1));
+            previous(info);
+        }));
+    });
 }
 
 /// Runner-side guard for `--term` runs (#636): dropping it restores the
 /// terminal, the panic hook is chained so a panicking program leaves a usable
 /// terminal behind, and SIGINT/SIGTERM/SIGHUP/SIGQUIT are handled so a signal
-/// from outside does too. Install once around the run.
+/// from outside does too.
+///
+/// Install one around each run; nested and repeated guards share one panic hook
+/// and one set of signal handlers, and the last guard to go puts the previous
+/// signal dispositions back (#731).
 pub struct TermGuard {
     _private: (),
 }
@@ -728,12 +849,8 @@ pub struct TermGuard {
 impl TermGuard {
     pub fn install() -> Self {
         #[cfg(unix)]
-        install_signal_handlers();
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            restore_terminal();
-            previous(info);
-        }));
+        add_signal_handlers();
+        install_panic_hook();
         TermGuard { _private: () }
     }
 }
@@ -741,6 +858,8 @@ impl TermGuard {
 impl Drop for TermGuard {
     fn drop(&mut self) {
         restore_terminal();
+        #[cfg(unix)]
+        remove_signal_handlers();
     }
 }
 
@@ -893,6 +1012,18 @@ mod tests {
         }
         restore_terminal(); // safe to call repeatedly with no TTY
         restore_terminal();
+    }
+
+    /// #731: every install used to chain another copy of the hook.
+    #[test]
+    fn installing_twice_chains_the_panic_hook_once() {
+        let first = TermGuard::install();
+        let second = TermGuard::install();
+        let before = HOOK_RUNS.with(|n| n.get());
+        let _ = std::panic::catch_unwind(|| panic!("expected by this test"));
+        assert_eq!(HOOK_RUNS.with(|n| n.get()) - before, 1);
+        drop(second);
+        drop(first);
     }
 
     #[test]
