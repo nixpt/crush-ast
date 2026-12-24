@@ -159,3 +159,49 @@ fn not_found_lists_the_importable_package_names() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// CRUSH-801: files imported under one module path get distinct prefixes, and
+/// the names stay readable to the CVM1 assembler, where `#` and `;` start a
+/// comment (`util#2::one` used to be cut to `util`).
+#[test]
+fn files_sharing_a_module_path_get_distinct_assemblable_names() {
+    let entry = "import util\nfn hi() {\n    return util.one()\n}\n";
+    let util = "fn one() {\n    return 1\n}\nfn two() {\n    return 2\n}\n";
+    let dir = tree(
+        "same-path",
+        &[
+            ("a/lib.crush", entry),
+            ("a/util.crush", util),
+            ("b/lib.crush", entry),
+            ("b/util.crush", util),
+            ("c/lib.crush", entry),
+            ("c/util.crush", util),
+            (
+                "app/main.crush",
+                "import a\nimport b\nimport c\nfn main() {\n    io.print(a.hi() + b.hi() + c.hi())\n}\n",
+            ),
+        ],
+    );
+    let packages = ["a", "b", "c"]
+        .map(|p| pkg(p, &dir.join(p), "lib.crush"))
+        .to_vec();
+    let program = crush_frontend::parse_file(&dir.join("app/main.crush"), &opts(packages)).unwrap();
+    for (prefix, file) in [
+        ("util", "a/util.crush"),
+        ("util::2", "b/util.crush"),
+        ("util::3", "c/util.crush"),
+    ] {
+        for f in ["one", "two"] {
+            let func = &program.functions[&format!("{prefix}::{f}")];
+            let source = func.meta["source_file"].as_str().unwrap();
+            assert!(source.ends_with(file), "{prefix}::{f} is from {source}");
+        }
+    }
+    let bad: Vec<_> = program
+        .functions
+        .keys()
+        .filter(|n| n.contains(['#', ';']))
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

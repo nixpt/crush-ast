@@ -820,3 +820,49 @@ fn pub_dunder_is_w_vis02_on_the_cli_and_denied() {
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert_prints(&run_in(d.path(), &["main.crush"]), &["1"]);
 }
+
+/// CRUSH-801: two `util.crush` files, each imported as `util` by the module
+/// next to it, failed with `duplicate function "util"`. Each caller must reach
+/// its own file, through a plain call, a function value and a closure, and the
+/// emitted assembly must run the same.
+#[test]
+fn two_files_under_one_module_path_keep_their_own_functions() {
+    let entry = "import util\n\
+                 fn hi() {\n\
+                     let f = util.two\n\
+                     return util.one() + f() + util.three(\"c\")\n\
+                 }\n";
+    let util = |tag: &str| {
+        format!(
+            "fn one() {{ return \"{tag}1\" }}\n\
+             fn two() {{ return \"{tag}2\" }}\n\
+             fn three(s) {{\n    let g = |x| x + s + \"{tag}3\"\n    return g(\"-\")\n}}\n"
+        )
+    };
+    let (x_util, y_util) = (util("x"), util("y"));
+    let d = tree(&[
+        ("x/x.crush", entry),
+        ("x/util.crush", &x_util),
+        ("y/y.crush", entry),
+        ("y/util.crush", &y_util),
+        (
+            "main.crush",
+            "import x.x as x\nimport y.y as y\n\
+             fn main() {\n    io.print(x.hi())\n    io.print(y.hi())\n}\n",
+        ),
+    ]);
+    let expected = ["x1x2-cx3", "y1y2-cy3"];
+    assert_prints(&run_in(d.path(), &["main.crush"]), &expected);
+
+    let emit = Command::new(bin("crushc"))
+        .args(["--emit", "cvms", "main.crush"])
+        .current_dir(d.path())
+        .stdin(Stdio::null())
+        .env_remove("CRUSH_PATH")
+        .output()
+        .unwrap();
+    assert!(emit.status.success(), "{}", stderr(&emit));
+    let asm = std::fs::read_to_string(d.path().join("main.cvms")).unwrap();
+    assert!(asm.contains(".func util::2::one"), "{asm}");
+    assert_prints(&run_in(d.path(), &["main.cvms"]), &expected);
+}

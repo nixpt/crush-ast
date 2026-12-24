@@ -11,6 +11,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(frontend): two modules with the same import path no longer stop a compile with
+  `duplicate function "util"` (CRUSH-801). It hit a program using two packages that each have a
+  `util.crush`. **Compiled output changes** for such programs only: the second file's functions are
+  named `util::2::f` in CASM and CVM1 (`util#2::f` in CASM before, cut to `util` in CVM1).
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
