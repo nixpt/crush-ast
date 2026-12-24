@@ -13,9 +13,9 @@
 [package]
 name = "crush-vm-py"
 # Literal values, not `.workspace = true`: an excluded package is not a
-# workspace member and cannot inherit. Keep these in step with the root
-# [workspace.package] by hand.
-version = "0.3.0"
+# workspace member and cannot inherit. The version follows the root
+# [workspace.package]: `scripts/check-python-versions.py --write` copies it here.
+version = "0.15.5"
 edition = "2024"
 rust-version = "1.95.0"
 description = "Python extension module (PyO3) exposing the canonical CVM1 VM — builds the `crush_vm` wheel"
