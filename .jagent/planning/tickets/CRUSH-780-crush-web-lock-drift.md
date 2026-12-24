@@ -50,6 +50,6 @@ cd crates/crush-web && cargo fetch --locked   # error: cannot update the lock fi
 
 ## Follow-up
 
-The bump tool is `merge-bump` / `bump-version` in `nixpt/squadron`. Until it also refreshes
-`crates/*/Cargo.lock` for excluded crates (and `merge-bump` allows those paths in the bump commit), the
-versions lag again after the next merge. Once it does, make the warning in the script an error.
+The merge-time bump is made by tooling outside this repo. Until it also refreshes the lockfiles of the
+excluded crates, their versions lag again after the next merge. Once it does, make the warning in the
+script an error.
