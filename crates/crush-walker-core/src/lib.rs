@@ -1170,7 +1170,12 @@ macro_rules! impl_both_for_walker {
                 $exts
             }
             // See `Walker::language` above: `$ts_lang` may diverge.
-            #[allow(unreachable_code, unused_variables, clippy::diverging_sub_expression)]
+            #[allow(
+                unreachable_code,
+                unused_variables,
+                unused_mut,
+                clippy::diverging_sub_expression
+            )]
             fn parse(
                 &self,
                 source: &str,
