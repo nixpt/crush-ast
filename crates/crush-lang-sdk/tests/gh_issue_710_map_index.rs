@@ -60,9 +60,18 @@ fn assert_all(body: &str, expr: &str, want: i64) {
     }
 }
 
-fn assert_all_fail(body: &str, expr: &str) {
-    for (engine, got) in ENGINES.iter().zip(run_all(body, expr)) {
-        assert!(got.is_err(), "{engine} returned {got:?}: {body} -> {expr}");
+/// Every engine stops at the fault and reports it: `cvm` is the message of the
+/// scheduler and PortableVm, `fast` of FastVM; the JIT reports its type-error
+/// flag. A division by zero follows `expr`, so an engine that ran on past the
+/// fault would report that instead.
+fn assert_all_fail(body: &str, expr: &str, cvm: &str, fast: &str) {
+    let body = format!("{body}\n let v = {expr}\n let zero = 0\n let after = 1 / zero");
+    let want = [cvm, cvm, fast, "JIT execution error (flag=1)"];
+    for ((engine, got), want) in ENGINES.iter().zip(run_all(&body, "0")).zip(want) {
+        assert!(
+            got.as_ref().is_err_and(|e| e.contains(want)),
+            "{engine}: wanted {want:?}, got {got:?}: {body}"
+        );
     }
 }
 
@@ -101,12 +110,37 @@ fn map_literal_iterates_and_compares() {
 
 #[test]
 fn bad_reads_and_writes_fail_everywhere() {
-    assert_all_fail(r#"let m = {"a": 1}"#, r#"m["zz"]"#);
-    assert_all_fail(r#"let m = {"a": 1}"#, "m[0]");
-    assert_all_fail(r#"let m = {"a": 1} m[0] = 2"#, "0");
-    assert_all_fail(r#"let m = {"a": 1}"#, "len(m)");
-    assert_all_fail("let a = [1]", "a[9]");
-    assert_all_fail("let a = [1]", r#"a["0"]"#);
-    assert_all_fail("let n = 3", "n[0]");
-    assert_all_fail("let n = 3 n[0] = 1", "0");
+    let m = r#"let m = {"a": 1}"#;
+    let absent = "expected present map key";
+    assert_all_fail(m, r#"m["zz"]"#, absent, absent);
+    let key = "expected string key, got int";
+    assert_all_fail(m, "m[0]", key, key);
+    assert_all_fail(r#"let m = {"a": 1} m[0] = 2"#, "0", key, key);
+    let len = "expected array or string, got map";
+    assert_all_fail(m, "len(m)", len, "Type mismatch");
+    let range = "array index out of range: 9 (len 1)";
+    assert_all_fail("let a = [1]", "a[9]", range, range);
+    let index = "array index must be int, got str";
+    assert_all_fail("let a = [1]", r#"a["0"]"#, index, index);
+    let read = "expected array, map, or string, got int";
+    assert_all_fail("let n = 3", "n[0]", read, read);
+    assert_all_fail(
+        "let n = 3 n[0] = 1",
+        "0",
+        "expected array or map, got int",
+        "expected array, got int",
+    );
+}
+
+/// An unchecked `len` pushed `null` and ran on, so this loop never ended on
+/// the JIT.
+#[test]
+fn len_of_a_map_stops_a_loop_over_it() {
+    let len = "expected array or string, got map";
+    assert_all_fail(
+        r#"let m = {"a": 1} let i = 0 while i != len(m) { i = i + 1 }"#,
+        "i",
+        len,
+        "Type mismatch",
+    );
 }

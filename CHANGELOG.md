@@ -11,6 +11,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]`, `len(m)` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on, so a loop bounded by `len` of a map never ended.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
