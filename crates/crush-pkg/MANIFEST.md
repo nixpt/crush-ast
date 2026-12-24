@@ -221,7 +221,8 @@ caps = ["fs.read"]
   library directory (`-L`, `CRUSH_PATH`) uses capabilities; `caps` is set in
   concatenation mode, where dependencies can't be told apart.
 - Text output ends with a "capabilities by package" table when any
-  dependency uses something.
+  dependency uses something; `--message-format=json` (and `strict`) prints
+  the same rows as `info` `E-CAPS` records.
 
 ## `category` (optional)
 
