@@ -194,3 +194,48 @@ fn method_forms_current_contract() {
          receiver loudly, got: {err}"
     );
 }
+
+/// CRUSH-802: a file's own `has_key` / `map_get` shadows the builtin. The
+/// names were free before 0.15 and published packages define them, so the
+/// builtin must not silently take their calls.
+#[test]
+fn a_function_of_the_same_name_shadows_the_probe() {
+    let program = compile(
+        r#"
+fn has_key(m, k) {
+    return "mine"
+}
+fn map_get(m, k, d) {
+    return "also mine"
+}
+fn main() {
+    let m = {"a": 1}
+    print(has_key(m, "a"))
+    print(map_get(m, "a", 0))
+}
+"#,
+    );
+    let result = crush_vm::run(&program, &Quotas::default())
+        .unwrap_or_else(|e| panic!("scheduler: {e}"));
+    assert_eq!(result.output, "mine\nalso mine\n");
+}
+
+/// Shadowing one probe leaves the other a builtin.
+#[test]
+fn shadowing_one_probe_keeps_the_other() {
+    let program = compile(
+        r#"
+fn has_key(m, k) {
+    return "mine"
+}
+fn main() {
+    let m = {"a": 1}
+    print(has_key(m, "a"))
+    print(map_get(m, "a", 0))
+}
+"#,
+    );
+    let result = crush_vm::run(&program, &Quotas::default())
+        .unwrap_or_else(|e| panic!("scheduler: {e}"));
+    assert_eq!(result.output, "mine\n1\n");
+}
