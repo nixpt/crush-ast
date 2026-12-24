@@ -37,7 +37,7 @@ Capability names in CAP_CALL are always constants, so all of the name-keyed work
 
 - Draft PR #743 implements this (stacked on PR #740): a `CapGate` built once per run in a new `cap_gate.rs`, with `dispatch_cap` taking the verdict, spec and handler from the caller. On top of PR #740 it measured host-cap overhead 2,255 → 1,278 instructions per call (−43%), a 2M-call `str.len` loop −6.5% instructions (22–27% less wall time), and +1% instructions on code with no capability calls (within timing noise; the extra instructions are in `run_from`'s loop, not in `execute_one`).
 - Next step past the prototype: give each built-in an integer id at load so `dispatch_cap` stops matching strings, and avoid the second dispatch through `effects::Declared` for host caps.
-- If CRUSH-735 (dropping a grant at run time) lands, cached verdicts need invalidating, for example with a generation counter checked on the fast path.
+- If grants can ever be dropped at run time, cached verdicts need invalidating, for example with a generation counter checked on the fast path.
 - If per-dependency limits (CRUSH-733) reach the VM, the package lookup should be an index into this table (function entry → package via a sorted entry list, then a bitset of allowed caps), not another string hash.
 
 ## Files to modify

@@ -358,9 +358,6 @@ The numbers 720–752 are ticket IDs from `ticket-id`'s series, not GitHub numbe
 | CRUSH-731 | Cycle collector for the scheduler and PortableVm | M | — |
 | CRUSH-732 | Compile-time refcount elision (Perceus-style) | L | 731 |
 | CRUSH-733 | Capability limits per dependency in crush-pkg | L | stage 3: 4 decisions |
-| CRUSH-734 | Required vs optional capabilities; site policy | M | — |
-| CRUSH-735 | Init-only grants: drop a capability at run time | S–M | — |
-| CRUSH-736 | Per-package virtual filesystem | L | 733 |
 | CRUSH-737 | zandbox for `process.exec` children | M | CRUSH-696 |
 | CRUSH-738 | `crush run --os-sandbox` | L | 737 |
 | CRUSH-739 | `test` blocks and `crush-pkg test` | L | — |
