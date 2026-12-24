@@ -31,6 +31,7 @@ pub mod fastvm;
 pub mod float_text;
 pub mod float_text_core;
 pub mod host;
+pub mod host_cost;
 pub mod io_print;
 pub mod io_read;
 pub mod js_core;
@@ -67,6 +68,7 @@ pub use debug::{
 pub use host::{
     HostCap, HostCapPoll, HostCapSpec, HostCaps, PendingCapOp, PendingPoll, polyglot_gate,
 };
+pub use host_cost::HostCapCost;
 pub use io_read::InputSource;
 pub use lang_exec::{
     PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor, polyglot_executor_fn,

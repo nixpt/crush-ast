@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::host_cost::HostCapCost;
 use crate::lang_exec::PolyglotExecutor;
 use crate::vm::Value;
 
@@ -152,6 +153,19 @@ pub trait HostCap: Send + Sync {
     /// consults it to allow or refuse a call.
     fn effects(&self) -> Option<&'static [&'static str]> {
         None
+    }
+
+    /// What one call costs, in steps charged against `Quotas::max_steps` on
+    /// top of `CAP_CALL`'s own (CRUSH-800): a fixed part, charged before the
+    /// call runs, plus a rate for the size of its result. See
+    /// [`crate::host_cost`].
+    ///
+    /// The default is [`HostCapCost::FREE`], so a capability that declares
+    /// nothing costs one step, as it always has. The VM may ask more than once
+    /// per call: return the same answer every time. A handler that wraps
+    /// another must forward this, like [`effects`](Self::effects).
+    fn cost(&self) -> HostCapCost {
+        HostCapCost::FREE
     }
 }
 

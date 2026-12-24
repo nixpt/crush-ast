@@ -448,6 +448,10 @@ impl HostCap for Declared {
     fn effects(&self) -> Option<&'static [&'static str]> {
         Some(self.effects)
     }
+
+    fn cost(&self) -> crush_vm::HostCapCost {
+        self.inner.cost()
+    }
 }
 
 /// Move every handler of `from` into `into`, declaring `effects` for each
@@ -499,6 +503,39 @@ fn with_effects(
 #[cfg(test)]
 mod tests {
     use crate::HostCapsBuilder;
+
+    /// CRUSH-800: `declare` wraps a handler to add its effects; the wrapper
+    /// must not hide the handler's cost.
+    #[test]
+    fn declaring_effects_keeps_the_cost() {
+        use crush_vm::vm::Value;
+        use crush_vm::{HostCap, HostCapCost, HostCapSpec, HostCaps};
+
+        struct Fetch;
+        impl HostCap for Fetch {
+            fn spec(&self) -> HostCapSpec {
+                HostCapSpec {
+                    name: "fs.cat".into(),
+                    argc: Some(1),
+                    returns: true,
+                }
+            }
+            fn call(&self, _args: Vec<Value>) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+            fn cost(&self) -> HostCapCost {
+                HostCapCost::fixed(7).with_per_kib(2)
+            }
+        }
+
+        let mut caps = HostCaps::new();
+        caps.register(Box::new(Fetch));
+        let caps = super::declare(caps);
+        let handler = caps.get("fs.cat").unwrap();
+        assert_eq!(handler.effects(), super::effects_of("fs.cat"));
+        assert!(handler.effects().is_some());
+        assert_eq!(handler.cost(), HostCapCost::fixed(7).with_per_kib(2));
+    }
 
     #[test]
     fn renamed_caps_are_refused_with_their_replacement() {

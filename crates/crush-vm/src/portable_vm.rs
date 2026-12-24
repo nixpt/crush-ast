@@ -187,6 +187,9 @@ pub struct PortableVm {
     ip: usize,
     /// Total instruction steps executed.
     steps: usize,
+    /// Steps charged for host capability calls (`HostCap::cost`, CRUSH-800).
+    /// Kept apart from `steps`: the wall-clock check runs every so many instructions.
+    host_steps: usize,
     /// Wall-clock deadline for the run, armed on the first step (CRUSH-186).
     wall_deadline: Option<std::time::Instant>,
     /// Set by `jump_to` when the current instruction chose the next IP.
@@ -317,6 +320,7 @@ impl PortableVm {
             lang_yield: None,
             ip: start_ip,
             steps: 0,
+            host_steps: 0,
             wall_deadline: None,
             jumped: false,
             halted: false,
@@ -427,9 +431,10 @@ impl PortableVm {
         fresh
     }
 
-    /// Total instruction steps executed so far.
+    /// Total steps used so far: instructions executed, plus what the host
+    /// capabilities they called declare as their cost ([`HostCap::cost`](crate::HostCap::cost)).
     pub fn steps(&self) -> usize {
-        self.steps
+        self.steps.saturating_add(self.host_steps)
     }
 
     /// Allow or disallow privileged capabilities.
@@ -1352,7 +1357,12 @@ impl PortableVm {
                         &recorded_args,
                         crate::transcript::CapOutcome::of(&result),
                     );
-                    if let Some(v) = result? {
+                    let value = result?;
+                    if let Some(v) = value {
+                        let cost = self.result_cost(&cap, &v);
+                        // `steps` doesn't count this CAP_CALL yet.
+                        let used = self.steps + 1;
+                        crate::host_cost::charge(&mut self.host_steps, used, cost, &self.quotas)?;
                         self.push(v);
                     }
                 }
@@ -2639,10 +2649,11 @@ impl PortableVm {
             // and runs on targets such as `wasm32-unknown-unknown` without an OS
             // thread-parking scheduler loop. Non-blocking green-thread parking
             // (`start_async` / `WaitState::Cap`) lives in `scheduler.rs`.
-            return match handler.call_with_deadline(
-                args,
-                crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
-            ) {
+            let deadline_ms = crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?;
+            // Before the call: one the budget can't cover never runs.
+            let fixed = u64::from(handler.cost().fixed);
+            crate::host_cost::charge(&mut self.host_steps, self.steps + 1, fixed, &self.quotas)?;
+            return match handler.call_with_deadline(args, deadline_ms) {
                 // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
                 // leaves Null: the compiler only knows the built-ins' arity, so it pops
                 // the result of every host call, and `let x = fs.write(..)` stores one
@@ -2823,10 +2834,22 @@ impl PortableVm {
     }
 
     fn check_step_quota(&self) -> Result<(), VmError> {
-        if self.steps >= self.quotas.max_steps {
+        if self.steps() >= self.quotas.max_steps {
             return Err(VmError::StepQuota(self.quotas.max_steps));
         }
         Ok(())
+    }
+
+    /// What `cap` charges for the size of the `value` it returned
+    /// (CRUSH-800): nothing for a VM built-in, which wins over a host
+    /// capability of the same name.
+    fn result_cost(&self, cap: &str, value: &Value) -> u64 {
+        match self.host_caps.as_ref().and_then(|h| h.get(cap)) {
+            Some(handler) if !crate::caps::capabilities().contains_key(cap) => {
+                handler.cost().for_result(value)
+            }
+            _ => 0,
+        }
     }
 
     fn check_stack_quota(&self) -> Result<(), VmError> {
@@ -3017,7 +3040,7 @@ impl PortableVm {
         VmResult {
             output: self.out_parts.concat(),
             stderr: self.err_parts.concat(),
-            steps: self.steps,
+            steps: self.steps(),
             halted: self.halted,
             stack: self.stack.clone(),
             return_value: None,
