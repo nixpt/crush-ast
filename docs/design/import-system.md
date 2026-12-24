@@ -57,7 +57,7 @@ $ crush-run run examples/crush/imports/main.crush
   the same name; two qualifiers of the same spelling for different files are an error.
 - **Inside a module** a bare call resolves to the module's own functions first
   (`__facet_list(…)` → `facet::__facet_list`), then the module's own selective imports, then globals
-  (builtins, capabilities). A parameter or local of the same name shadows all of them.
+  (builtins, capabilities). A parameter or local of the same name shadows all of them until its block or closure ends (#634).
 - **Module contents.** Definitions only: `fn`, `struct` / `impl` / `trait` (incl. `@kind`), and imports
   of other Crush modules. The module's `main` is ignored. Any other top-level statement — `let`, a call,
   `use @…` — is a compile error naming file and line: a module has no init code, so there is no hidden

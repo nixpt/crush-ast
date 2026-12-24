@@ -121,7 +121,17 @@ const FUNCTIONS: [&str; 79] = [
 /// edits) — closer in letters, but `slice` is the array/`seq` wording for
 /// "take part of a value", and the string function it names is
 /// `str.substring`. A conventional replacement beats a letter-wise one.
-const CONVENTIONAL: [(&str, &str); 1] = [("str.slice", "str.substring")];
+///
+/// The map probes are language builtins, outside every module, so no letter-wise
+/// neighbour can find them: `collections.has_key` used to suggest
+/// `collections.keys` (#626).
+const CONVENTIONAL: [(&str, &str); 5] = [
+    ("str.slice", "str.substring"),
+    ("collections.has", "has_key(map, key)"),
+    ("collections.has_key", "has_key(map, key)"),
+    ("collections.contains_key", "has_key(map, key)"),
+    ("collections.get", "map_get(map, key, default)"),
+];
 
 /// How close a name has to be to count as a typo worth suggesting. Below this
 /// the "closest" name is just the shortest word in the module and the hint
@@ -280,8 +290,24 @@ mod tests {
         );
         assert_eq!(
             unknown_function("collections.has_key").as_deref(),
-            Some("unknown function `collections.has_key`; did you mean `collections.keys`?")
+            Some("unknown function `collections.has_key`; did you mean `has_key(map, key)`?")
         );
+    }
+
+    #[test]
+    fn a_map_probe_names_the_builtin() {
+        for (name, builtin) in [
+            ("collections.has", "has_key(map, key)"),
+            ("collections.contains_key", "has_key(map, key)"),
+            ("collections.get", "map_get(map, key, default)"),
+        ] {
+            assert_eq!(
+                unknown_function(name),
+                Some(format!(
+                    "unknown function `{name}`; did you mean `{builtin}`?"
+                ))
+            );
+        }
     }
 
     #[test]

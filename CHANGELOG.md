@@ -11,6 +11,16 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(frontend): a `let` belongs to its block or closure (#634). An inner `let x` used to overwrite an
+  outer `x`, and a `let helper` in one block hid the function `helper` for the rest of the function
+  (`int is not callable`, or `Undefined function` for an imported one). **If a loop used `let` to update
+  an outer variable** (`while i < n { let i = i + 1 }`), drop the `let`: it now makes a new variable each
+  time round, and the loop never ends.
+- feat(parser): call arguments, parameter lists, grouped expressions and indexes span lines, with
+  trailing commas and comments (#627). List and map literals already did.
+- fix(frontend): `collections.has_key` / `collections.get` and the like point at `has_key(map, key)` and
+  `map_get(map, key, default)`, and `"a" in m` says to call `has_key` (#626).
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

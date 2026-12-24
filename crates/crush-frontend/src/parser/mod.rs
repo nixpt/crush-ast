@@ -32,6 +32,68 @@ fn slice_colon(t: &Token) -> bool {
 /// requires a larger thread stack (e.g. 64 MiB) or a lower [`Parser::with_max_depth`].
 pub const DEFAULT_MAX_PARSE_DEPTH: usize = 2048;
 
+/// Drop the newlines (and the comments that end a line) directly inside `(…)`
+/// and `[…]`: there a line break only separates tokens, so calls, parameter
+/// lists, grouped expressions and indexes can span lines (#627). A `{` inside
+/// them turns newlines back on, because a brace may open a block, where a
+/// newline ends a statement; a map literal skips its own.
+///
+/// A bracket that is never closed, or not before the block around it ends,
+/// keeps its newlines: the error then points at the line it was left open on,
+/// not at the end of the file.
+fn join_bracketed_lines(tokens: &mut Vec<Token>) {
+    // The brackets open so far, by token index, and the line breaks seen
+    // directly inside a `(` or `[`, with that bracket's index.
+    let mut open: Vec<usize> = Vec::new();
+    let mut closed: Vec<bool> = vec![false; tokens.len()];
+    let mut breaks: Vec<(usize, usize)> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LBrace(_) | Token::LParen(_) | Token::LBracket(_) => open.push(index),
+            Token::RParen(_) | Token::RBracket(_) => {
+                if let Some(&opener) = open.last()
+                    && matches!(
+                        (&tokens[opener], token),
+                        (Token::LParen(_), Token::RParen(_))
+                            | (Token::LBracket(_), Token::RBracket(_))
+                    )
+                {
+                    closed[opener] = true;
+                    open.pop();
+                }
+            }
+            Token::RBrace(_) => {
+                let brace = open
+                    .iter()
+                    .rposition(|&opener| matches!(tokens[opener], Token::LBrace(_)));
+                open.truncate(brace.unwrap_or(open.len()));
+            }
+            Token::Newline(_) | Token::Comment(_, _) => {
+                if let Some(&opener) = open.last()
+                    && !matches!(tokens[opener], Token::LBrace(_))
+                {
+                    breaks.push((index, opener));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut joined = breaks
+        .into_iter()
+        .filter(|(_, opener)| closed[*opener])
+        .map(|(index, _)| index)
+        .peekable();
+    if joined.peek().is_none() {
+        return;
+    }
+    let mut index = 0;
+    tokens.retain(|_| {
+        let keep = joined.next_if_eq(&index).is_none();
+        index += 1;
+        keep
+    });
+}
+
 /// Parser for Crush language with error recovery
 pub struct Parser {
     tokens: Vec<Token>,
@@ -57,9 +119,10 @@ impl Parser {
     }
 
     pub fn new_with_structs(
-        tokens: Vec<Token>,
+        mut tokens: Vec<Token>,
         mut known_structs: HashMap<String, Vec<String>>,
     ) -> Self {
+        join_bracketed_lines(&mut tokens);
         known_structs.extend(Self::scan_struct_decls(&tokens));
         Self {
             tokens,
@@ -1985,6 +2048,17 @@ impl Parser {
         self.enter_depth()?;
         let res = self.parse_expression_with_precedence(0);
         self.depth -= 1;
+        if res.is_ok() && matches!(self.peek(), Token::In(_)) {
+            let (line, col) = self.current_location();
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: "`in` is not an operator: use `has_key(map, key)` or \
+                      `collections.includes(array, value)`"
+                    .to_string(),
+            });
+            return Err(());
+        }
         res
     }
 
