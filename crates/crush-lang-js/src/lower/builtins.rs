@@ -14,6 +14,8 @@
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Arity {
     Exactly(usize),
+    /// `min..=max` arguments (a method's optional parameters).
+    Range(usize, usize),
     Any,
 }
 
@@ -21,6 +23,7 @@ impl Arity {
     pub(super) fn accepts(self, n: usize) -> bool {
         match self {
             Arity::Exactly(k) => n == k,
+            Arity::Range(lo, hi) => (lo..=hi).contains(&n),
             Arity::Any => true,
         }
     }
@@ -47,9 +50,15 @@ pub(super) enum Lowering {
     /// - as a value, `xs.push(a)` is `len(xs.push(a))`, JS's new length, and
     ///   `xs.push()` is `len(xs)`. Several values as a value are refused.
     Push,
+    /// An array method that takes a callback: `recv.m(f)` → a call of a
+    /// synthesized helper that loops and calls `f` ([`super::hof`]). The
+    /// receiver may be any expression.
+    Callback(Hof),
     /// Not supported yet: the ticket that adds it.
     Planned(&'static str),
 }
+
+use super::hof::Hof;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Row {
@@ -60,6 +69,15 @@ pub(super) struct Row {
 
 const fn row(name: &'static str, arity: Arity, lower: Lowering) -> Row {
     Row { name, arity, lower }
+}
+
+/// A callback method; `max_args` counts `reduce`'s initial value.
+const fn callback(hof: Hof, name: &'static str, max_args: usize) -> Row {
+    Row {
+        name,
+        arity: Arity::Range(1, max_args),
+        lower: Lowering::Callback(hof),
+    }
 }
 
 const fn planned(name: &'static str, ticket: &'static str) -> Row {
@@ -164,15 +182,17 @@ pub(super) static METHODS: &[Row] = &[
     planned("reverse", "CRUSH-zorro-15 (array methods)"),
     planned("fill", "CRUSH-zorro-15 (array methods)"),
     planned("flat", "CRUSH-zorro-15 (array methods)"),
-    planned("sort", "CRUSH-zorro-15/20 (sort, sort(cmp))"),
-    planned("map", "CRUSH-zorro-20 (callbacks)"),
-    planned("filter", "CRUSH-zorro-20 (callbacks)"),
-    planned("reduce", "CRUSH-zorro-20 (callbacks)"),
-    planned("forEach", "CRUSH-zorro-20 (callbacks)"),
-    planned("find", "CRUSH-zorro-20 (callbacks)"),
-    planned("findIndex", "CRUSH-zorro-20 (callbacks)"),
-    planned("some", "CRUSH-zorro-20 (callbacks)"),
-    planned("every", "CRUSH-zorro-20 (callbacks)"),
+    callback(Hof::Sort, "sort", 1),
+    callback(Hof::Map, "map", 1),
+    callback(Hof::FlatMap, "flatMap", 1),
+    callback(Hof::Filter, "filter", 1),
+    callback(Hof::Reduce, "reduce", 2),
+    callback(Hof::ReduceRight, "reduceRight", 2),
+    callback(Hof::ForEach, "forEach", 1),
+    callback(Hof::Find, "find", 1),
+    callback(Hof::FindIndex, "findIndex", 1),
+    callback(Hof::Some, "some", 1),
+    callback(Hof::Every, "every", 1),
     // ── numbers and values (CRUSH-zorro-17) ──
     planned("toFixed", "CRUSH-zorro-17 (number formatting)"),
     planned("toString", "CRUSH-zorro-17 (conversions)"),

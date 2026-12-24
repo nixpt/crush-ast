@@ -2972,6 +2972,7 @@ fn dispatch_cap(
                 Ok(None)
             }
             "math.truediv" => crate::arithmetic::true_div_values(&args[0], &args[1]).map(Some),
+            "js.arity" => crate::js_ops::arity(&args[0]).map(Some),
             "js.div" => crate::arithmetic::js_div_values(&args[0], &args[1]).map(Some),
             "js.add" => crate::js_ops::add(&args[0], &args[1]).map(Some),
             "js.truthy" => Ok(Some(crate::js_ops::truthy(&args[0]))),
