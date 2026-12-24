@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- **Breaking:** a string literal with an escape the lexer doesn't know (`"\d"`, `"\$"`, `"\0"`,
+  `"\b"`, `"\f"`, a backslash before a line break, …) is now a compile error that names the escape and
+  its line and column (#648). It used to drop the backslash and keep the rest, so `"a\qb"` silently
+  became `"aqb"`. Write `\\` for a literal backslash. `\xHH` is new (ASCII `\x01`–`\x7F`); the
+  supported escapes are `\n \t \r \\ \" \' \xHH \uXXXX \u{X…} \UXXXXXXXX`.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

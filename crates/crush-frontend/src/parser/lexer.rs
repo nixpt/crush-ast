@@ -449,13 +449,21 @@ impl Lexer {
                     // character (`"\q"` was `"q"`), so the string silently became
                     // different text (#648). Refuse it instead.
                     Some(c) => {
+                        // A backslash before a line break, tab or other control
+                        // character names it by code point, so the message stays
+                        // on one line.
+                        let escape = if c.is_control() || c.is_whitespace() {
+                            format!("a backslash before U+{:04X}", c as u32)
+                        } else {
+                            format!("`\\{c}`")
+                        };
                         return Err(ParseError::UnexpectedToken {
                             line: esc_line,
                             col: esc_col,
                             msg: format!(
-                                "unknown string escape `\\{c}`; supported escapes are \
+                                "unknown string escape {escape}; supported escapes are \
                                  \\n \\t \\r \\\\ \\\" \\' \\xHH (ASCII) \\uXXXX \\u{{X...}} \\UXXXXXXXX \
-                                 (write `\\\\{c}` for a literal backslash)"
+                                 (write `\\\\` for a literal backslash)"
                             ),
                         });
                     }
@@ -2301,13 +2309,29 @@ mod tests {
             );
             assert!(err.contains("line 1, column"), "{bad}: {err}");
         }
-        for bad in [r#""\x4""#, r#""\xZZ""#, r#""\x00""#, r#""\x80""#, r#""\xff""#] {
+        for bad in [
+            r#""\x4""#,
+            r#""\xZZ""#,
+            r#""\x00""#,
+            r#""\x80""#,
+            r#""\xff""#,
+        ] {
             assert!(
                 Lexer::new(bad).next_token().is_err(),
                 "expected error for invalid hex escape {bad}"
             );
         }
-        let err = Lexer::new(r#""\xe9""#).next_token().unwrap_err().to_string();
+        // A backslash before a line break is named, not printed raw.
+        let err = Lexer::new("\"a\\\nb\"")
+            .next_token()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("a backslash before U+000A"), "{err}");
+        assert!(!err.contains('\n'), "{err}");
+        let err = Lexer::new(r#""\xe9""#)
+            .next_token()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("\\u{E9}"), "{err}");
     }
 
