@@ -482,12 +482,49 @@ impl PackageBuilder {
     /// capabilities the program uses with `[capabilities]`
     /// ([`crate::capcheck`]). Compile errors are `Err`; capability findings
     /// are in the report, for the caller to print.
+    ///
+    /// Every function of the package's own that is compiled into the
+    /// program counts, not only those `main` reaches: a library's `pub fn`s
+    /// are all entry points, and dead code that requests a capability is a
+    /// finding (fail-closed). A dependency's functions count when the
+    /// package reaches them.
     pub fn check(&self) -> anyhow::Result<crate::capcheck::CheckReport> {
         let output = self.build()?;
-        let used = crush_vm::capabilities_used(&output.program)
-            .map_err(|e| anyhow::anyhow!("capability inference: {e}"))?;
+        let roots = self.check_roots(&output)?;
+        let used = crush_vm::capabilities_used_from_roots(
+            &output.program,
+            roots.iter().map(String::as_str),
+        )
+        .map_err(|e| anyhow::anyhow!("capability inference: {e}"))?;
         let findings = crate::capcheck::diff(&used, &self.manifest);
         Ok(crate::capcheck::CheckReport { used, findings })
+    }
+
+    /// The functions [`check`](Self::check) walks from: the program's entry
+    /// and the package's own functions. In import mode those are the ones
+    /// with no owning package in the program; in concatenation mode the
+    /// program doesn't say, so they are the ones the package's sources
+    /// declare.
+    fn check_roots(&self, output: &BuildOutput) -> anyhow::Result<Vec<String>> {
+        let program = &output.program;
+        let entry = program.manifest.entry.as_deref().unwrap_or("main");
+        let mut roots = vec![entry.to_string()];
+        if uses_imports(&self.root_dir.join(&self.manifest.capsule.entry)) {
+            let owned = program.cosm.as_ref().map(|m| &m.fn_packages);
+            roots.extend(
+                output
+                    .functions
+                    .iter()
+                    .filter(|f| !owned.is_some_and(|o| o.keys().any(|k| k.as_str() == f.as_str())))
+                    .cloned(),
+            );
+        } else {
+            for file in &output.source_files {
+                let source = std::fs::read_to_string(file)?;
+                roots.extend(crush_frontend::parse_source(&source)?.functions.into_keys());
+            }
+        }
+        Ok(roots)
     }
 
     /// Compile the package. Two modes, picked by the entry file:
