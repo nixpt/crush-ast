@@ -142,10 +142,8 @@ pub struct Unmover {
 
 impl Unmover {
     pub fn into_value(&mut self, m: Moved) -> Value {
-        let shared = |u: &mut Self, xs: Vec<Moved>| {
-            std::rc::Rc::new(std::cell::RefCell::new(
-                xs.into_iter().map(|x| u.into_value(x)).collect(),
-            ))
+        let items = |u: &mut Self, xs: Vec<Moved>| -> Vec<Value> {
+            xs.into_iter().map(|x| u.into_value(x)).collect()
         };
         match m {
             Moved::Null => Value::Null,
@@ -153,13 +151,13 @@ impl Unmover {
             Moved::Int(i) => Value::Int(i),
             Moved::Float(f) => Value::Float(f),
             Moved::Str(s) => Value::Str(s),
-            Moved::Array(xs) => Value::Array(shared(self, xs)),
+            Moved::Array(xs) => Value::new_array(items(self, xs)),
             Moved::Tuple(xs) => Value::Tuple(xs.into_iter().map(|x| self.into_value(x)).collect()),
             Moved::List(xs) => {
                 Value::list_from(xs.into_iter().map(|x| self.into_value(x)).collect())
             }
-            Moved::Vector(xs) => Value::Vector(shared(self, xs)),
-            Moved::Set(xs) => Value::Set(shared(self, xs)),
+            Moved::Vector(xs) => Value::new_vector(items(self, xs)),
+            Moved::Set(xs) => Value::new_set(items(self, xs)),
             Moved::Map(entries) => {
                 let entries: Vec<(String, Value)> = entries
                     .into_iter()
@@ -181,17 +179,18 @@ impl Unmover {
             Moved::Cell(id, value) => {
                 // Registered before its value is rebuilt, so a reference back to
                 // it (a closure capturing its own variable) finds it.
-                let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Null));
+                let made = Value::new_cell(Value::Null);
+                let Value::Cell(cell) = &made else {
+                    unreachable!("new_cell makes a cell")
+                };
                 self.cells.insert(id, cell.clone());
                 *cell.borrow_mut() = self.into_value(*value);
-                Value::Cell(cell)
+                made
             }
-            Moved::CellRef(id) => Value::Cell(
-                self.cells
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| std::rc::Rc::new(std::cell::RefCell::new(Value::Null))),
-            ),
+            Moved::CellRef(id) => match self.cells.get(&id) {
+                Some(cell) => Value::Cell(cell.clone()),
+                None => Value::new_cell(Value::Null),
+            },
         }
     }
 }

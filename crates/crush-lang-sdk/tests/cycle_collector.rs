@@ -107,3 +107,34 @@ fn off_switch_gives_the_same_output() {
     assert_eq!(freed, 0);
     assert_eq!(off, on);
 }
+
+#[test]
+fn parallel_map_results_are_registered() {
+    cycles::set_enabled(true);
+    let src = r#"
+fn main() {
+  let xs = []
+  let i = 0
+  while i < 2000 {
+    xs.push(i)
+    i = i + 1
+  }
+  let r = parallel_map(xs, |x| {
+    return [x, [x]]
+  })
+  for a in r {
+    a.push(a)
+  }
+  print(len(r))
+}
+"#;
+    let program = compile(src);
+    cycles::reset_stats();
+    let out = run(&program, &Quotas::default()).expect("scheduler").output;
+    let s = cycles::stats();
+    assert_eq!(out, "2000\n");
+    // Each result array is a cycle once it holds itself; its inner array goes
+    // with it. Both came back from a worker and must be registered.
+    assert!(s.freed >= 2000, "freed {}", s.freed);
+    assert_eq!(s.untracked, 0, "a parallel_map result was not registered");
+}

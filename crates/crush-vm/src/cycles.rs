@@ -87,6 +87,8 @@ pub struct CycleStats {
 }
 
 const YOUNG_THRESHOLD: usize = 10_000;
+/// Smallest young length at which registration prunes dead entries.
+const PRUNE_MIN: usize = 4 * YOUNG_THRESHOLD;
 const MIN_FULL_THRESHOLD: usize = 100_000;
 /// A full collection runs when the old generation has grown this many times
 /// over since the last one, so a growing heap is scanned ~1.3 times in all.
@@ -100,6 +102,9 @@ struct Hot {
     enabled: StdCell<u8>,
     young: RefCell<Vec<Weakly>>,
     registered: StdCell<u64>,
+    /// Young length at which [`track`] drops dead entries itself, for a
+    /// thread that makes values but never runs a VM (so never collects).
+    prune_at: StdCell<usize>,
 }
 
 thread_local! {
@@ -107,6 +112,7 @@ thread_local! {
         enabled: StdCell::new(0),
         young: RefCell::new(Vec::new()),
         registered: StdCell::new(0),
+        prune_at: StdCell::new(PRUNE_MIN),
     } };
     static OLD: RefCell<Vec<Weakly>> = const { RefCell::new(Vec::new()) };
     static NEXT_FULL: StdCell<usize> = const { StdCell::new(MIN_FULL_THRESHOLD) };
@@ -114,6 +120,9 @@ thread_local! {
         registered: 0, young_collections: 0, full_collections: 0, scanned: 0, freed: 0, untracked: 0,
     }) };
     static COLLECTING: StdCell<bool> = const { StdCell::new(false) };
+    /// Runs in progress on this thread (a print hook or a sequential
+    /// `parallel_map` item runs nested inside its caller's run).
+    static RUN_DEPTH: StdCell<usize> = const { StdCell::new(0) };
 }
 
 /// Whether registration and collection are on for this thread. On unless
@@ -214,8 +223,16 @@ pub fn track(v: &Value) {
     };
     HOT.with(|h| {
         if enabled_in(h) {
-            h.young.borrow_mut().push(w);
+            let mut young = h.young.borrow_mut();
+            young.push(w);
             h.registered.set(h.registered.get() + 1);
+            if young.len() >= h.prune_at.get() {
+                // Nobody has collected for a while (no VM is running on this
+                // thread): forget containers that are already gone, so the
+                // registry stays proportional to what is alive.
+                young.retain(Weakly::alive);
+                h.prune_at.set((young.len() * 2).max(PRUNE_MIN));
+            }
         }
     });
 }
@@ -269,6 +286,7 @@ pub fn collect_young() -> usize {
     let entries = HOT.with(|h| std::mem::take(&mut *h.young.borrow_mut()));
     let (freed, survivors) = scan(entries, false);
     OLD.with(|r| r.borrow_mut().extend(survivors));
+    HOT.with(|h| h.prune_at.set(PRUNE_MIN));
     bump(|s| s.young_collections += 1);
     COLLECTING.with(|c| c.set(false));
     freed
@@ -432,6 +450,19 @@ impl Strong {
     }
 }
 
+impl Weakly {
+    fn alive(&self) -> bool {
+        match self {
+            Weakly::Vec(w) => w.strong_count() > 0,
+            Weakly::List(w) => w.strong_count() > 0,
+            Weakly::Map(w) => w.strong_count() > 0,
+            Weakly::Cell(w) => w.strong_count() > 0,
+            Weakly::Func(w) => w.strong_count() > 0,
+            Weakly::Record(w) => w.strong_count() > 0,
+        }
+    }
+}
+
 fn upgrade(w: &Weakly) -> Option<Strong> {
     Some(match w {
         Weakly::Vec(w) => Strong::Vec(w.upgrade()?),
@@ -511,22 +542,32 @@ fn scan(entries: Vec<Weakly>, full: bool) -> (usize, Vec<Weakly>) {
     (freed, survivors)
 }
 
-/// Declared first in a VM's run function, so it drops last: after the run's
-/// stacks and frames are gone, collect once more (an embedder running many
-/// programs gets their cycles back).
+/// Declared first in a VM's run function, so it drops last. When the
+/// outermost run on this thread ends (its stacks and frames are gone), it
+/// collects once more, so an embedder running many programs gets their
+/// cycles back. A nested run (a print hook, a sequential `parallel_map` item)
+/// doesn't: that would rescan the caller's whole heap each time.
 pub struct RunEnd;
 
 impl RunEnd {
     /// Start of a run: reads `CRUSH_CYCLE_STRESS` once per process.
     pub fn start() -> Self {
         read_env();
+        RUN_DEPTH.with(|d| d.set(d.get() + 1));
         RunEnd
     }
 }
 
 impl Drop for RunEnd {
     fn drop(&mut self) {
-        collect_full();
+        let outermost = RUN_DEPTH.with(|d| {
+            let n = d.get().saturating_sub(1);
+            d.set(n);
+            n == 0
+        });
+        if outermost {
+            collect_full();
+        }
     }
 }
 
@@ -691,6 +732,31 @@ mod tests {
         collect_full();
         assert_eq!(stats().untracked, 1);
         drop(a);
+    }
+
+    #[test]
+    fn only_the_outermost_run_collects_at_its_end() {
+        fresh();
+        let outer = RunEnd::start();
+        let inner = RunEnd::start();
+        drop(inner);
+        assert_eq!(stats().full_collections, 0, "a nested run ended");
+        drop(outer);
+        assert_eq!(stats().full_collections, 1);
+    }
+
+    #[test]
+    fn registry_stays_bounded_without_collections() {
+        fresh();
+        for i in 0..200_000 {
+            drop(arr(vec![Value::Int(i)]));
+        }
+        let young = HOT.with(|h| h.young.borrow().len());
+        assert!(young < 2 * PRUNE_MIN, "young registry grew to {young}");
+        let kept: Vec<Value> = (0..60_000).map(|i| arr(vec![Value::Int(i)])).collect();
+        let young = HOT.with(|h| h.young.borrow().len());
+        assert!(young >= 60_000, "live containers stay registered");
+        drop(kept);
     }
 
     #[test]
