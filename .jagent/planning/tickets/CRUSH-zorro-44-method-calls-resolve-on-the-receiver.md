@@ -126,3 +126,7 @@ unsupported names what isn't supported.
   (`crates/crush-lang-js/tests/node_corpus_test.rs`, `crates/crush-aot/tests/js_parity.rs`, `python_parity.rs`).
 - Gates: the crates you touch, plus `-p crush-vm -p crush-lang-sdk -p crush-frontend -p crush-aot`, the walker set
   (the `Test (walkers)` CI job's package list), clippy on touched crates, and `git diff --check`.
+
+## 2026-12-23 review notes (claude)
+
+A method call on a class value is the first blocker for 121 of 569 failing three.js r180 files on boa (`53807f6`, CRUSH-276 harness), second only to cross-file classes (CRUSH-686, 233 files).

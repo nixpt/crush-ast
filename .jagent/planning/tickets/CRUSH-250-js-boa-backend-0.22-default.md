@@ -157,3 +157,10 @@ drop `boa_engine` (≈153k LOC, 67 crates of which 43 nothing else in surfer use
 - bozo `BOZO-M7-1` (its frontend: superseded by this ticket), `BOZO-M7-2` (its runtime library → the `js.*`
   tickets here), `BOZO-M7-5` (its conformance gate, layered on CRUSH-zorro-4).
 - The JS/TS parity spike: CRUSH-zorro-4..23.
+
+## 2026-12-23 review notes (claude)
+
+- **The step-6 gate passes.** Node corpus (`crates/crush-lang-js/tests/node_corpus`, 125 programs) at `53807f6`: boa 94 match / 31 loud / 0 silent, swc 67 / 58 / 0. With PR #739 (callback-free String and Array methods via `js.method`): boa 100 / 25 / 0, and 102 of 127 with the two new corpus programs.
+- **Decision (nix, 2026-12-23): drop swc for now and focus JS work on boa.** So step 6 is unblocked: flip the `.js` default and retire the swc lowering for JS.
+- crush-cosm is already wired into boa (`src/lower/class.rs` builds `KindDecl`s into `Program::cosm`), which is why all 7 class programs pass on boa and none on swc.
+- Boa's 25 remaining failures: `undefined`/`NaN` values 5 (CRUSH-zorro-12); objects and spread 4; array callbacks 3 (CRUSH-zorro-20); JSON / `parseInt` / `Math.max(3)` 3; for-in over an array, labeled continue, `new Error` 3; `??` and bitwise in the compiler 2 (CRUSH-378, #425); JS number model 2; async/generators 2; `console.error` 1.

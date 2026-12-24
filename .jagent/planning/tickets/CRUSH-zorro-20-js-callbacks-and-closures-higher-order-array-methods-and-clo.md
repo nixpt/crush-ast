@@ -46,3 +46,7 @@ Closures land through CRUSH-251 in the new lowering; step 2 (function values) is
 - Reference implementation: `node` on PATH (v26; TypeScript runs with built-in type stripping). Never hand-write a `.out`.
 - `crates/crush-lang-js/src/lower_swc.rs` is shared by most tickets. Until CRUSH-zorro-11 lands, keep edits local to the area you own and merge `origin/main` often; after it lands, add entries to the builtin/method table instead of new match arms.
 - Gates before the PR: `cargo test -p crush-lang-js -p crush-lang-sdk -p crush-aot`, the walker set, and clippy. A new loud error must say what isn't supported, never "load from uninitialised slot".
+
+## 2026-12-23 review notes (claude)
+
+Callback array methods (map, filter, reduce, forEach, find, some, every, `sort(cmp)`) are the first blocker for 3 node-corpus programs on boa after PR #739, which covers the callback-free methods. Needs closures callable from a capability, or a lowering to loops.
