@@ -141,7 +141,11 @@ fn sys_exit_under_term_restores_the_terminal() {
     }
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("raw_exit.crush");
-    std::fs::write(&src, "fn main() {\n    term.raw(true)\n    sys.exit(3)\n}\n").unwrap();
+    std::fs::write(
+        &src,
+        "fn main() {\n    term.raw(true)\n    sys.exit(3)\n}\n",
+    )
+    .unwrap();
     let pty = pty();
     let dup = |fd: RawFd| unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) };
     let status = Command::new(env!("CARGO_BIN_EXE_crush-run"))
@@ -155,5 +159,171 @@ fn sys_exit_under_term_restores_the_terminal() {
     assert!(
         !is_raw(pty.slave.as_raw_fd()),
         "ECHO and ICANON must be restored after sys.exit"
+    );
+}
+
+/// Run `bin args` on a pty (stdin, stdout and stderr). Each `(wait_for,
+/// bytes)` step waits until the output has shown `wait_for` that many times in
+/// all (empty: no wait), then types `bytes`. Output is drained throughout so
+/// the child never blocks; returns its exit status.
+fn run_on_pty(
+    pty: &Pty,
+    bin: &str,
+    args: &[&str],
+    envs: &[(&str, &std::path::Path)],
+    steps: &[(&str, &[u8])],
+) -> std::process::ExitStatus {
+    use std::io::{Read as _, Write as _};
+    use std::sync::{Arc, Mutex};
+    let dup = |fd: RawFd| unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) };
+    let mut child = Command::new(bin)
+        .args(args)
+        .envs(envs.iter().map(|(k, v)| (*k, *v)))
+        .stdin(Stdio::from(dup(pty.slave.as_raw_fd())))
+        .stdout(Stdio::from(dup(pty.slave.as_raw_fd())))
+        .stderr(Stdio::from(dup(pty.slave.as_raw_fd())))
+        .spawn()
+        .expect("spawn");
+    let mut master = std::fs::File::from(dup(pty._master.as_raw_fd()));
+    let mut reader = master.try_clone().expect("clone pty master");
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sink = seen.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let start = std::time::Instant::now();
+    let mut waited: std::collections::HashMap<&str, usize> = Default::default();
+    for (wait_for, bytes) in steps {
+        if !wait_for.is_empty() {
+            let want = {
+                let n = waited.entry(wait_for).or_default();
+                *n += 1;
+                *n
+            };
+            while seen.lock().unwrap().matches(wait_for).count() < want {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "{bin} never showed {wait_for:?} {want} time(s): {:?}",
+                    seen.lock().unwrap()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        master.write_all(bytes).expect("write to pty");
+    }
+    loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            return status;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{bin} did not exit: {:?}",
+            seen.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// #738 review: a second `term.raw(true)` used to save the already-raw
+/// state as "the original", so the restore at exit left the terminal raw.
+#[test]
+fn raw_twice_under_term_restores_the_terminal() {
+    if std::env::var_os("CRUSH_TERM_PTY_CHILD").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("raw_twice.crush");
+    std::fs::write(
+        &src,
+        "fn main() {\n    term.raw(true)\n    term.raw(true)\n    print(1)\n}\n",
+    )
+    .unwrap();
+    let pty = pty();
+    let status = run_on_pty(
+        &pty,
+        env!("CARGO_BIN_EXE_crush-run"),
+        &["run", src.to_str().unwrap(), "--term"],
+        &[],
+        &[],
+    );
+    assert!(status.success());
+    assert!(
+        !is_raw(pty.slave.as_raw_fd()),
+        "ECHO and ICANON must be restored"
+    );
+}
+
+/// #731/#738: `crush-repl --term` holds a TermGuard for the session, and the
+/// REPL re-running `term.raw(true)` on later lines keeps the original state.
+#[test]
+fn repl_under_term_restores_the_terminal() {
+    if std::env::var_os("CRUSH_TERM_PTY_CHILD").is_some() {
+        return;
+    }
+    let pty = pty();
+    // The line editor turns bracketed paste on (`ESC[?2004h`) each time it
+    // starts reading a line; at each: a line that turns raw mode on, another
+    // line, then Ctrl-D (end of input). History goes to a scratch cache dir.
+    let cache = tempfile::tempdir().unwrap();
+    let status = run_on_pty(
+        &pty,
+        env!("CARGO_BIN_EXE_crush-repl"),
+        &["--term"],
+        &[("XDG_CACHE_HOME", cache.path())],
+        &[
+            ("\x1b[?2004h", b"term.raw(true)\r"),
+            ("\x1b[?2004h", b"let x = 1\r"),
+            ("\x1b[?2004h", b"\x04"),
+        ],
+    );
+    assert!(status.success(), "crush-repl exit: {status:?}");
+    assert!(
+        !is_raw(pty.slave.as_raw_fd()),
+        "ECHO and ICANON must be restored"
+    );
+}
+
+/// #738 review: a signalled `--term` run that never used raw mode writes no
+/// reset bytes to stdout (a piped stdout used to get `ESC[0m ESC[?25h`).
+#[test]
+fn signal_without_raw_writes_nothing_to_stdout() {
+    if std::env::var_os("CRUSH_TERM_PTY_CHILD").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("spin.crush");
+    std::fs::write(&src, "fn main() {\n    while true { let x = 1 }\n}\n").unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_crush-run"))
+        .args([
+            "run",
+            src.to_str().unwrap(),
+            "--term",
+            "--max-steps",
+            "unlimited",
+            "--max-wall-ms",
+            "unlimited",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn crush-run");
+    std::thread::sleep(Duration::from_millis(800));
+    // SAFETY: the pid is live; the signal is what this test is about.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(out.status.signal(), Some(libc::SIGTERM));
+    assert!(
+        out.stdout.is_empty(),
+        "stray stdout bytes: {:?}",
+        out.stdout
     );
 }

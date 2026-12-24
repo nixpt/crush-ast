@@ -44,6 +44,8 @@ buckets = { path = "../../../buckets", package = "crush-buckets", version = "0.1
 
 [dev-dependencies]
 tempfile = "3"
+# pty and termios calls for the --term restore test (tests/term_guard.rs).
+libc = "0.2"
 
 # `cargo binstall` fetches the prebuilt Linux tarball attached to the version's
 # GitHub Release (.github/workflows/artifacts.yml, CRUSH-342) instead of compiling.
