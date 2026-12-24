@@ -1968,11 +1968,12 @@ impl Parser {
             | Token::Or(..)
             | Token::Pipe(..)
             // Every other token `parse_primary` starts an expression with
-            // (#253): without them `return match v { … }` and
-            // `return new P()` parsed as a bare `return` followed by an
+            // (#253): without them `return match v { … }`, `return new P()` and
+            // `return ~x` parsed as a bare `return` followed by an
             // unreachable statement — the function silently returned null.
             | Token::Match(..)
-            | Token::New(..) => true,
+            | Token::New(..)
+            | Token::BitNot(..) => true,
             // `async.*` — the contextual-keyword namespace (`return
             // async.sleep(1)` likewise became a bare `return`).
             Token::Async(..) => matches!(self.peek_ahead(1), Token::Dot(_)),
