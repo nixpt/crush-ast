@@ -98,6 +98,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             summary: "parallel_map(items, f): f(item) for each item in its own VM (share-nothing), results in order (#175)",
         });
         reg(CapabilitySpec {
+            name: "js.arity",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "js.arity(f): how many parameters the function value f declares; a type error when f isn't one",
+        });
+        reg(CapabilitySpec {
             name: "js.div",
             argc: Some(2),
             returns: true,

@@ -134,6 +134,18 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-18: rest parameters (fixed on boa)",
     ),
     (
+        "hof_basic",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
+        "hof_callbacks",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
+        "hof_sort",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
         "misc_console_error",
         "CRUSH-zorro-23: `console.error` / `console.warn` (stderr output) is not supported by the JS walker yet",
     ),
@@ -265,6 +277,18 @@ const BOA_FIXED: &[(&str, &str)] = &[
     (
         "fn_script_vars",
         "a top-level function using script variables is a closure over them",
+    ),
+    (
+        "hof_basic",
+        "callback array methods call the callback from a helper (CRUSH-zorro-20)",
+    ),
+    (
+        "hof_callbacks",
+        "callback array methods call the callback from a helper (CRUSH-zorro-20)",
+    ),
+    (
+        "hof_sort",
+        "`sort(cmp)` is a stable sort helper (CRUSH-zorro-20)",
     ),
     (
         "ops_logical_assign",

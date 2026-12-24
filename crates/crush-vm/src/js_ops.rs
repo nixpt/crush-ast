@@ -76,6 +76,16 @@ fn value(n: JsNode) -> Value {
     }
 }
 
+/// `js.arity(f)`: how many parameters a function value declares. JS ignores the
+/// arguments a callback doesn't declare; a crush function value takes exactly
+/// its parameters, so an array method asks before it calls one.
+pub fn arity(f: &Value) -> Result<Value, VmError> {
+    match f {
+        Value::Func(f) => Ok(Value::Int(i64::from(f.arity))),
+        other => Err(VmError::NotCallable(other.type_name())),
+    }
+}
+
 /// `js.add(a, b)`: JS `+`.
 pub fn add(a: &Value, b: &Value) -> Result<Value, VmError> {
     if let (Value::Str(x), Value::Str(y)) = (a, b) {
@@ -428,6 +438,20 @@ mod tests {
         assert_eq!(strict_eq(&f, &arr(vec![])).unwrap(), Value::Bool(false));
         assert_eq!(strict_eq(&f, &Value::Null).unwrap(), Value::Bool(false));
         assert_eq!(strict_eq(&f, &Value::Int(1)).unwrap(), Value::Bool(false));
+    }
+
+    #[test]
+    fn arity_counts_parameters_without_captures() {
+        let f = Value::Func(Rc::new(crate::vm::FuncValue {
+            name: "f".into(),
+            arity: 2,
+            captured: vec![Value::Int(1)],
+        }));
+        assert_eq!(arity(&f).unwrap(), Value::Int(2));
+        assert!(matches!(
+            arity(&Value::Int(2)),
+            Err(VmError::NotCallable(_))
+        ));
     }
 
     #[test]

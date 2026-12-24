@@ -4,9 +4,9 @@
 |-------|-------|
 | **ID** | CRUSH-zorro-20 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | JS/TS parity spike |
-| **Assignee** | unassigned |
+| **Assignee** | rocinante |
 | **Dependencies** | CRUSH-250, CRUSH-251 step 3 (captures), CRUSH-zorro-15 |
 | **Estimated effort** | M |
 | **Filed by** | vega — 2026-10-15 JS/TS parity spike (baseline measured on main `5f223a9`) |
@@ -17,7 +17,7 @@ Baseline, loud: a closure capturing a variable ("lambdas can't capture variables
 
 ## Success criteria
 
-- [ ] Once CRUSH-251 step 4 lands JS closures, these match node: closure counter, adder factory, per-iteration `let` capture in `for` loops, functions passed and returned, `map`/`filter`/`reduce`/`reduceRight`/`forEach`/`find`/`findIndex`/`some`/`every`/`flatMap`, `sort(cmp)` (stable), and `Array.from({length:n}, fn)`.
+- [ ] (all but `Array.from`, see Progress) Once CRUSH-251 step 4 lands JS closures, these match node: closure counter, adder factory, per-iteration `let` capture in `for` loops, functions passed and returned, `map`/`filter`/`reduce`/`reduceRight`/`forEach`/`find`/`findIndex`/`some`/`every`/`flatMap`, `sort(cmp)` (stable), and `Array.from({length:n}, fn)`.
 
 ## Technical approach
 
@@ -46,3 +46,15 @@ Closures land through CRUSH-251 in the new lowering; step 2 (function values) is
 - Reference implementation: `node` on PATH (v26; TypeScript runs with built-in type stripping). Never hand-write a `.out`.
 - `crates/crush-lang-js/src/lower_swc.rs` is shared by most tickets. Until CRUSH-zorro-11 lands, keep edits local to the area you own and merge `origin/main` often; after it lands, add entries to the builtin/method table instead of new match arms.
 - Gates before the PR: `cargo test -p crush-lang-js -p crush-lang-sdk -p crush-aot`, the walker set, and clippy. A new loud error must say what isn't supported, never "load from uninitialised slot".
+
+## Progress (2026-12-24, rocinante, branch `agent/rocinante/CRUSH-zorro-20-js-callback-array-methods`)
+
+The closure half of this ticket already ran on boa (CRUSH-251 step 4b). This adds the callback methods on the boa lowering: `map`, `flatMap`, `filter`, `forEach`, `find`, `findIndex`, `some`, `every`, `reduce`, `reduceRight` and `sort(cmp)`.
+
+- **How:** each method is a call of a synthesized module function (`crates/crush-lang-js/src/lower/hof.rs`), emitted only when used, like the Map/Set helpers of CRUSH-288. It loops and calls the callback as an ordinary function value, so `throw` and closures behave as anywhere else.
+- **Arguments:** JS passes `(element, index, array)` and ignores what the callback doesn't declare; a crush function takes exactly its parameters. The helper reads the count once per call with a new capability, `js.arity(f)`.
+- **`sort(cmp)`** is stable and in place. Below 64 elements it asks the comparator about the same pairs in the same order as node, which a corpus program pins.
+- **Loud, not wrong:** `find` without a match and a callback with more parameters than JS passes would need `undefined` (CRUSH-zorro-12). `forEach` on a value that could be a Map or Set, in a file that builds one, is refused, because those are arrays at run time.
+- **Corpus:** `hof_basic`, `hof_callbacks` and `hof_sort`, exact on the scheduler and `PortableVm`. AOT has no function values, so all three are loud there. `arr_hof` and `arr_sort` stay loud: they also call `join` and `sort()`, which are in PR #739.
+
+**Left:** `Array.from({length: n}, fn)`: its callback's first argument is `undefined`. An arrow's own `this` (`xs.map(x => this.f(x))`) is refused by the lowering as before; that is a separate gap. A callback that returns nothing gives `null` where node shows `undefined`, as any such call already does.

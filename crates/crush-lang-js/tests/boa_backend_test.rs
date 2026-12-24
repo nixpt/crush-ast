@@ -1128,8 +1128,8 @@ console.log(new P().get());
     assert_eq!(run_js(source), "42\n");
     // A planned builtin on a call-result receiver refuses at walk time.
     assert!(
-        loud("function f() { return [1]; } console.log(f().map((x) => x));").contains("zorro-20"),
-        "HOF on call result stays a walk-time refusal"
+        loud("function f() { return 1; } console.log(f().toFixed(2));").contains("zorro-17"),
+        "a planned method on a call result stays a walk-time refusal"
     );
     // And a receiver-shaped builtin on a member receiver refuses at
     // walk time too (not as a run-time member error after output).
@@ -2544,4 +2544,114 @@ fn bitwise_operators_are_refused() {
     }
     let msg = loud("let x = ~5;");
     assert!(msg.contains("`~`"), "`~5`: {msg}");
+}
+
+// ── Callback array methods (CRUSH-zorro-20) ─────────────────────────────
+
+/// Compile as the corpus harness and `crush-walk-run` do, and run on the
+/// scheduler or the portable VM.
+fn run_harness(source: &str, portable: bool) -> Result<String, String> {
+    let casm = crush_frontend::compiler::Compiler::new()
+        .compile(test_lower(source))
+        .map_err(|e| e.to_string())?;
+    let program = crush_lang_sdk::compile::casm_to_vm(&casm).map_err(|e| e.to_string())?;
+    let quotas = crush_vm::Quotas {
+        max_steps: 10_000_000,
+        ..Default::default()
+    };
+    if portable {
+        let mut vm = crush_vm::PortableVm::new(program);
+        vm.set_quotas(quotas);
+        vm.run()
+    } else {
+        crush_vm::run_with_caps(&program, &quotas, None)
+    }
+    .map(|r| r.output)
+    .map_err(|e| e.to_string())
+}
+
+#[test]
+fn test_boa_callback_methods_agree_on_the_portable_vm() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_corpus");
+    for name in ["hof_basic", "hof_callbacks", "hof_sort"] {
+        let source = std::fs::read_to_string(dir.join(format!("{name}.js"))).unwrap();
+        let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).unwrap();
+        assert_eq!(run_harness(&source, true).unwrap(), expected, "{name}");
+    }
+}
+
+#[test]
+fn test_boa_callback_methods_emit_only_the_helpers_used() {
+    let program = test_lower("console.log([1].map(x => x));");
+    let mut helpers: Vec<&String> = program
+        .functions
+        .keys()
+        .filter(|n| n.starts_with("__js_"))
+        .collect();
+    helpers.sort();
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
+    assert!(helpers[0].starts_with("__js_map"), "{helpers:?}");
+}
+
+/// Everything JS would show as `undefined`, and every receiver or callback
+/// JS throws a TypeError for, stops the program.
+#[test]
+fn test_boa_callback_methods_are_loud_not_wrong() {
+    for (source, needle) in [
+        ("console.log([1, 2].find(x => x > 5));", "without a match"),
+        ("[1].map((x, i, all, more) => x);", "past the 3"),
+        ("[1].reduce((s, x, i, all, more) => s, 0);", "past the 4"),
+        ("[2, 1].sort((a, b, c) => 0);", "past the 2"),
+        ("[].reduce((s, x) => s);", "Reduce of empty array"),
+        ("const s = 'abc'; s.map(x => x);", "not an array"),
+        ("const o = { a: 1 }; o.forEach(x => x);", "not an array"),
+        ("const f = 3; [1].map(f);", "not callable"),
+    ] {
+        let err = run_harness(source, false).unwrap_err();
+        assert!(err.contains(needle), "`{source}`: {err}");
+    }
+}
+
+#[test]
+fn test_boa_callback_method_refusals_at_walk_time() {
+    for (source, needle) in [
+        // `forEach` gives `undefined`.
+        (
+            "const r = [1].forEach(x => x);",
+            "using the result of `.forEach()`",
+        ),
+        ("[1].map();", "0 argument(s)"),
+        ("[1].map(x => x, 1);", "2 argument(s)"),
+        ("[2, 1].sort();", "CRUSH-zorro-15"),
+        // A Map or Set is an array at run time, so a `forEach` that could
+        // reach one is refused.
+        (
+            "const m = new Map(); function f(c) { c.forEach(x => x); } f(m);",
+            "may be a Map or Set",
+        ),
+    ] {
+        let err = loud(source);
+        assert!(err.contains(needle), "`{source}`: {err}");
+    }
+    // A `const` array and a literal are arrays whatever else the file builds.
+    assert_eq!(
+        run_js(
+            "const m = new Map(); m.set('k', 1); const xs = [1, 2]; const ys = xs.map(x => x + 1); let t = 0; xs.forEach(x => { t += x; }); ys.forEach(x => { t += x; }); [5].forEach(x => { t += x; }); console.log(t, m.get('k'));"
+        ),
+        "13 1\n"
+    );
+}
+
+/// A class's own `map` is a member call, never the array helper.
+#[test]
+fn test_boa_class_method_named_like_a_callback_method() {
+    let source = r#"
+class Box {
+  constructor(v) { this.v = v; }
+  map(f) { return f(this.v); }
+}
+const b = new Box(4);
+console.log(b.map(x => x + 1), new Box(6).map(x => x * 2));
+"#;
+    assert_eq!(run_js(source), "5 12\n");
 }

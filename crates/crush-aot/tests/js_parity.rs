@@ -126,6 +126,12 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-20: function values (CRUSH-251)",
     ),
     ("fn_closure_let_loop", "closures are VM-only (CRUSH-251)"),
+    ("hof_basic", "callbacks are function values: VM-only (CRUSH-251)"),
+    (
+        "hof_callbacks",
+        "callbacks are function values: VM-only (CRUSH-251)",
+    ),
+    ("hof_sort", "callbacks are function values: VM-only (CRUSH-251)"),
     (
         "fn_default_param",
         "CRUSH-zorro-18: a default parameter value (`x = …`) is not supported by the swc walker",
