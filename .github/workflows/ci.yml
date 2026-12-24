@@ -762,25 +762,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/crush-web
-      # crush-web has its own Cargo.lock, so a new registry dependency in a path
-      # crate (flate2 for gzip, 2026-12) leaves it stale and the release's
-      # web package then refuses to build. Same check as artifacts.yml: refresh
-      # the lock and fail if any registry package would change. Path-crate
-      # versions moving with the workspace version are fine.
-      - name: crush-web's Cargo.lock covers its registry packages
-        working-directory: crates/crush-web
-        run: |
-          cargo fetch
-          if git diff -- Cargo.lock | grep -E '^[-+](source|checksum) '; then
-            echo "::error::crates/crush-web/Cargo.lock is stale: run 'cargo fetch' in crates/crush-web and commit the lock"
-            exit 1
-          fi
+      # crush-web and crush-vm-py have their own Cargo.lock, so a dependency
+      # change in a path crate leaves those stale and a --locked build (the
+      # release's web package) refuses to start. The script fails on that. Our
+      # own crates' versions lagging the merge-time bump only warns; --write
+      # refreshes them here, so everything below can run --locked (CRUSH-780).
+      - name: Excluded crates' Cargo.lock files are current
+        run: python3 scripts/check-excluded-locks.py --write
       - name: Native tests
         working-directory: crates/crush-web
         run: |
-          cargo test
-          cargo test --features polyglot-javascript
-          cargo test --features polyglot-python
+          cargo test --locked
+          cargo test --locked --features polyglot-javascript
+          cargo test --locked --features polyglot-python
       # The CLI must match the wasm-bindgen version in crush-web's Cargo.lock.
       - name: Install the matching wasm-bindgen CLI
         run: |

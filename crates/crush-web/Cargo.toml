@@ -32,7 +32,11 @@ crush-lang-sdk = { path = "../crush-lang-sdk", version = "0.15.5", default-featu
 # see crush-vm/Cargo.toml's `native-plugins` feature.
 crush-vm = { path = "../crush-vm", version = "0.15.5", default-features = false }
 
-wasm-bindgen = "0.2"
+# Exact on purpose: the wasm-bindgen CLI that generates the JS glue must be the
+# same version as this crate, or the page fails at `init()`. A downstream build
+# does not use our Cargo.lock, so `"0.2"` let it pick a newer runtime than the
+# CLI. Bump this, the lock and the CLI together.
+wasm-bindgen = "=0.2.126"
 js-sys = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
