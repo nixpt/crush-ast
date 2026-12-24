@@ -89,7 +89,7 @@ pub fn add_values(a: &Value, b: &Value) -> Result<Value, VmError> {
     if let (Value::Array(x), Value::Array(y)) = (a, b) {
         let mut out = x.borrow().clone();
         out.extend(y.borrow().iter().cloned());
-        return Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(out))));
+        return Ok(Value::new_array(out));
     }
     require_numeric(a, b)?;
     if is_float(a) || is_float(b) {

@@ -11,9 +11,6 @@
 //! a record becomes a map), and a loud error for a value JSON can't carry
 //! (a function, a handle, a non-finite float), naming the variable.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use crate::vm::{Value, VmError};
 
 /// Copy `value` across a polyglot block boundary as JSON would; `name` is the
@@ -29,7 +26,7 @@ pub fn marshal_value(value: &Value, name: &str) -> Result<Value, VmError> {
         let copied = items
             .map(|v| marshal_value(v, name))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Value::Array(Rc::new(RefCell::new(copied))))
+        Ok(Value::new_array(copied))
     };
     match value {
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_) => Ok(value.clone()),
@@ -46,14 +43,14 @@ pub fn marshal_value(value: &Value, name: &str) -> Result<Value, VmError> {
             for (k, v) in m.borrow().iter() {
                 out.insert(k.clone(), marshal_value(v, name)?);
             }
-            Ok(Value::Map(Rc::new(RefCell::new(out))))
+            Ok(Value::map_from(out))
         }
         Value::Record(r) => {
             let mut out = crate::vm::MapStore::new();
             for (k, v) in r.fields() {
                 out.insert(k, marshal_value(&v, name)?);
             }
-            Ok(Value::Map(Rc::new(RefCell::new(out))))
+            Ok(Value::map_from(out))
         }
         Value::Func(_) => refuse("a function"),
         Value::Error(_) => refuse("an error value"),
@@ -78,7 +75,7 @@ mod tests {
     use super::*;
 
     fn arr(xs: Vec<Value>) -> Value {
-        Value::Array(Rc::new(RefCell::new(xs)))
+        Value::new_array(xs)
     }
 
     #[test]

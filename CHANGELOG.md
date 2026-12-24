@@ -11,6 +11,16 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(crush-vm): reference cycles are freed (#744). Values are still reference counted; a cycle
+  collector (`crush_vm::cycles`, trial deletion) now frees containers that only reach each other,
+  such as `a.push(a)`, `m.me = m`, a closure that calls itself through its own captured variable, or
+  records and JS objects with parent links. It runs between instructions on the scheduler VM and
+  PortableVm, and once when the outermost run on a thread ends. New: `Value::new_func`, `new_cell`,
+  `new_record`, `map_from` and `list_from` (build containers through `Value::new_*` so the collector
+  sees them), `vm::drop_values`, `cycles::stats()`/`set_enabled`/`set_stress`. `CRUSH_CYCLE_GC=0`
+  turns the collector off; `CRUSH_CYCLE_STRESS=1` collects at every instruction (for tests).
+  `crush-run --stats` adds `cycles_freed=N` to its `[steps=…]` line when anything was freed.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

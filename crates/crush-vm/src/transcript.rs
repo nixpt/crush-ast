@@ -634,7 +634,7 @@ mod tests {
             for (k, v) in pairs {
                 m.insert(k.to_string(), Value::Int(*v));
             }
-            Value::Map(Rc::new(RefCell::new(m)))
+            Value::map_from(m)
         };
         let ab = mk(&[("a", 1), ("b", 2)]);
         let ba = mk(&[("b", 2), ("a", 1)]);
@@ -644,7 +644,7 @@ mod tests {
         let arr = |v: Value| Value::new_array(vec![v]);
         assert_eq!(hash_value(&arr(ab.clone())), hash_value(&arr(ba)));
         // Sets: order-independent as well.
-        let set = |vs: Vec<Value>| Value::Set(Rc::new(RefCell::new(vs)));
+        let set = |vs: Vec<Value>| Value::new_set(vs);
         assert_eq!(
             hash_value(&set(vec![Value::Int(1), Value::Str("x".into())])),
             hash_value(&set(vec![Value::Str("x".into()), Value::Int(1)]))

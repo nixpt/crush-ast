@@ -833,6 +833,10 @@ impl PortableVm {
             self.ip = next_ip;
         }
         self.steps += 1;
+        // Cycle collector: a safepoint between instructions (no borrows held).
+        if crate::cycles::due(self.steps) {
+            crate::cycles::collect();
+        }
         if !self.tasks.is_empty() && !self.halted {
             self.slice_remaining = self.slice_remaining.saturating_sub(1);
             if self.switch_requested || self.slice_remaining == 0 {
@@ -864,6 +868,9 @@ impl PortableVm {
 
     /// Run the VM until it halts or yields.
     pub fn run(&mut self) -> Result<VmResult, VmError> {
+        // Reads the cycle collector's settings; it collects (fully) once
+        // `run` returns. Values the VM still holds stay held.
+        let _cycles = crate::cycles::RunEnd::start();
         loop {
             if let Some(_yield) = self.step()? {
                 // Handle yield if needed
@@ -1396,15 +1403,15 @@ impl PortableVm {
                     captured.push(self.pop()?);
                 }
                 captured.reverse();
-                self.push(Value::Func(std::rc::Rc::new(crate::vm::FuncValue {
+                self.push(Value::new_func(crate::vm::FuncValue {
                     name: fname,
                     arity,
                     captured,
-                })));
+                }));
             }
             CELL_NEW => {
                 let v = self.pop()?;
-                self.push(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))));
+                self.push(Value::new_cell(v));
             }
             CELL_GET => {
                 let c = crate::vm::cell(&self.pop()?)?;

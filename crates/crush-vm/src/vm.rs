@@ -1115,7 +1115,7 @@ impl GreenThread {
 
 impl Value {
     pub fn new_array(v: Vec<Value>) -> Self {
-        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(v)))
+        crate::cycles::tracked(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(v))))
     }
 
     pub fn new_tuple(v: Vec<Value>) -> Self {
@@ -1123,24 +1123,45 @@ impl Value {
     }
 
     pub fn new_list(v: Vec<Value>) -> Self {
-        Value::List(std::rc::Rc::new(std::cell::RefCell::new(
-            v.into_iter().collect(),
-        )))
+        Value::list_from(v.into_iter().collect())
     }
 
     pub fn new_vector(v: Vec<Value>) -> Self {
-        Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(v)))
+        crate::cycles::tracked(Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(v))))
     }
 
     pub fn new_set(v: Vec<Value>) -> Self {
-        Value::Set(std::rc::Rc::new(std::cell::RefCell::new(v)))
+        crate::cycles::tracked(Value::Set(std::rc::Rc::new(std::cell::RefCell::new(v))))
+    }
+
+    /// A list from an existing list.
+    pub fn list_from(l: std::collections::LinkedList<Value>) -> Self {
+        crate::cycles::tracked(Value::List(std::rc::Rc::new(std::cell::RefCell::new(l))))
+    }
+
+    /// A map from an existing map store, without rebuilding it.
+    pub fn map_from(m: MapStore) -> Self {
+        crate::cycles::tracked(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m))))
+    }
+
+    /// A function value.
+    pub fn new_func(f: FuncValue) -> Self {
+        crate::cycles::tracked(Value::Func(std::rc::Rc::new(f)))
+    }
+
+    /// A box for a captured variable.
+    pub fn new_cell(v: Value) -> Self {
+        crate::cycles::tracked(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))))
+    }
+
+    /// An instance of a Kind.
+    pub fn new_record(r: crate::cosm_rt::RecordValue) -> Self {
+        crate::cycles::tracked(Value::Record(std::rc::Rc::new(r)))
     }
 
     /// A map from any key/value pairs (kept in the order given).
     pub fn new_map(m: impl IntoIterator<Item = (String, Value)>) -> Self {
-        Value::Map(std::rc::Rc::new(std::cell::RefCell::new(
-            m.into_iter().collect(),
-        )))
+        Value::map_from(m.into_iter().collect())
     }
 }
 
@@ -1637,5 +1658,49 @@ mod cap_prefix_tests {
         assert_eq!(slots.get(&3), Some(&Value::Int(30)));
         assert_eq!(slots.get(&60_000), Some(&Value::Int(99)));
         assert_eq!(slots.keys_sorted(), vec![0, 3, 60_000]);
+    }
+}
+
+/// Drop `values`, the cycle collector's garbage. A container that is about
+/// to be freed (nothing else holds it) has its contents moved onto a work
+/// list first; a shared container just loses one reference.
+pub fn drop_values(values: Vec<Value>) {
+    use std::rc::Rc;
+    let mut work = values;
+    while let Some(v) = work.pop() {
+        match v {
+            Value::Array(a) | Value::Vector(a) | Value::Set(a) => {
+                if let Ok(cell) = Rc::try_unwrap(a) {
+                    work.extend(cell.into_inner());
+                }
+            }
+            Value::List(l) => {
+                if let Ok(cell) = Rc::try_unwrap(l) {
+                    work.extend(cell.into_inner());
+                }
+            }
+            Value::Map(m) => {
+                if let Ok(cell) = Rc::try_unwrap(m) {
+                    work.extend(cell.into_inner().into_values());
+                }
+            }
+            Value::Cell(c) => {
+                if let Ok(cell) = Rc::try_unwrap(c) {
+                    work.push(cell.into_inner());
+                }
+            }
+            Value::Func(f) => {
+                if let Ok(f) = Rc::try_unwrap(f) {
+                    work.extend(f.captured);
+                }
+            }
+            Value::Record(r) => {
+                if let Ok(r) = Rc::try_unwrap(r) {
+                    r.gc_clear(&mut work);
+                }
+            }
+            Value::Tuple(t) => work.extend(t),
+            other => drop(other),
+        }
     }
 }

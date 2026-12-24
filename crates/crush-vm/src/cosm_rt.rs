@@ -389,6 +389,31 @@ impl RecordValue {
         }
     }
 
+    /// Cycle collector (prototype): visit the values this record holds;
+    /// `false` if its state is borrowed right now.
+    pub(crate) fn gc_children(&self, f: &mut dyn FnMut(&Value)) -> bool {
+        match self.state.try_borrow() {
+            Ok(s) => {
+                s.slots.iter().flatten().for_each(&mut *f);
+                s.extra.values().for_each(f);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Cycle collector (prototype): move this record's values into `trash`.
+    pub(crate) fn gc_clear(&self, trash: &mut Vec<Value>) {
+        if let Ok(mut s) = self.state.try_borrow_mut() {
+            for slot in s.slots.iter_mut() {
+                if let Some(v) = slot.take() {
+                    trash.push(v);
+                }
+            }
+            trash.extend(std::mem::take(&mut s.extra).into_values());
+        }
+    }
+
     /// The set fields in print order: declared fields in the order they were
     /// first written, then the overflow attributes in insertion order.
     pub fn fields(&self) -> Vec<(String, Value)> {
@@ -565,7 +590,7 @@ pub fn copy_value(v: &Value) -> Value {
             for v in state.extra.values_mut() {
                 *v = copy_value(v);
             }
-            Value::Record(Rc::new(RecordValue::with_state(&r.kind, state)))
+            Value::new_record(RecordValue::with_state(&r.kind, state))
         }
         other => other.clone(),
     }
@@ -582,7 +607,7 @@ pub fn deep_clone(v: &Value) -> Value {
             for v in state.extra.values_mut() {
                 *v = deep_clone(v);
             }
-            Value::Record(Rc::new(RecordValue::with_state(&r.kind, state)))
+            Value::new_record(RecordValue::with_state(&r.kind, state))
         }
         Value::Array(a) => Value::new_array(a.borrow().iter().map(deep_clone).collect()),
         Value::Vector(a) => Value::new_vector(a.borrow().iter().map(deep_clone).collect()),
@@ -705,11 +730,11 @@ fn find_on_kind<'k>(kind: &'k Kind, name: &str) -> Result<Option<Found<'k>>, VmE
 }
 
 fn func_value(name: &FnRef, arity: u8, captured: Vec<Value>) -> Value {
-    Value::Func(Rc::new(FuncValue {
+    Value::new_func(FuncValue {
         name: name.as_str().to_string(),
         arity,
         captured,
-    }))
+    })
 }
 
 /// A method used as a value: bound per its receiver.
@@ -1177,7 +1202,7 @@ pub enum Construction {
 /// `NEW_RECORD`: a fresh instance (field defaults applied), no constructor —
 /// what a struct literal builds before it writes its fields.
 pub fn new_record(kind: &Rc<Kind>) -> Value {
-    Value::Record(Rc::new(RecordValue::new(kind)))
+    Value::new_record(RecordValue::new(kind))
 }
 
 /// Whether `CONSTRUCT` of the Kind `kind` of `module` calls an initialiser
@@ -1229,7 +1254,7 @@ pub fn construct(kind: &Rc<Kind>, args: &[Value]) -> Result<Construction, VmErro
                     callee,
                 });
             }
-            let instance = Value::Record(Rc::new(record));
+            let instance = Value::new_record(record);
             Ok(Construction::Call {
                 instance: Some(instance.clone()),
                 callee: Callee {
@@ -1259,7 +1284,7 @@ pub fn construct(kind: &Rc<Kind>, args: &[Value]) -> Result<Construction, VmErro
             for (i, v) in args.iter().enumerate() {
                 record.set_slot(i, v.clone())?;
             }
-            Ok(Construction::Done(Value::Record(Rc::new(record))))
+            Ok(Construction::Done(Value::new_record(record)))
         }
     }
 }

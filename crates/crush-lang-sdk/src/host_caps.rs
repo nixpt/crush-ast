@@ -2266,7 +2266,7 @@ mod tests {
         );
 
         let cells = [0xCA, 0xFE, 0, 0].map(Value::Int).to_vec();
-        let buf = Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(cells)));
+        let buf = Value::new_vector(cells);
         write.call(vec![path("v.bin"), buf]).unwrap();
         assert_eq!(
             std::fs::read(dir.path().join("v.bin")).unwrap(),
@@ -2292,9 +2292,7 @@ mod tests {
         let write = FsWriteCap::new(dir.path().to_str().unwrap());
         let path = |s: &str| Value::Str(s.to_string());
 
-        let bad = Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(vec![Value::Int(
-            300,
-        )])));
+        let bad = Value::new_vector(vec![Value::Int(300)]);
         let err = write.call(vec![path("bad.bin"), bad]).unwrap_err();
         assert!(
             err.contains("fs.write") && err.contains("not a byte"),

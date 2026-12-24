@@ -644,6 +644,7 @@ fn run_from(
     mut err_sink: Option<&mut dyn FnMut(&str)>,
     start: Option<(&str, Vec<Value>)>,
 ) -> Result<VmResult, VmError> {
+    let _cycles = crate::cycles::RunEnd::start();
     // COSM K1.4: the program's Kinds, built (or refused, see `cosm_gate`)
     // before anything runs.
     let kinds = crate::cosm_rt::KindTable::load(program)?;
@@ -889,6 +890,10 @@ fn run_from(
             && wall_ticks.is_multiple_of(crate::wall::CHECK_EVERY)
         {
             crate::wall::check(deadline, limit_ms)?;
+        }
+        // Prototype cycle collector: a safepoint between instructions.
+        if crate::cycles::due(wall_ticks) {
+            crate::cycles::collect();
         }
         // CRUSH-165 hook: the scheduler's one instruction-dispatch point.
         #[cfg(feature = "transcript")]
@@ -2126,15 +2131,15 @@ fn execute_one(
                 captured.push(pop!());
             }
             captured.reverse();
-            push!(Value::Func(std::rc::Rc::new(crate::vm::FuncValue {
+            push!(Value::new_func(crate::vm::FuncValue {
                 name: fname.clone(),
                 arity,
                 captured,
-            })));
+            }));
         }
         CELL_NEW => {
             let v = pop!();
-            push!(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))));
+            push!(Value::new_cell(v));
         }
         CELL_GET => {
             let c = crate::vm::cell(&pop!())?;
@@ -3403,8 +3408,6 @@ mod wall_clock_limit_tests {
     #[test]
     fn unrepresentable_exec_lang_output_is_a_polyglot_error_not_unknown_cap() {
         use crate::vm::{LangFailurePhase, MapStore, Value, VmError};
-        use std::cell::RefCell;
-        use std::rc::Rc;
 
         let spec: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
             "lang": "javascript",
@@ -3418,16 +3421,9 @@ mod wall_clock_limit_tests {
         let mut issues = MapStore::new();
         issues.insert("out".to_string(), Value::Str("undefined".to_string()));
         let mut result = MapStore::new();
-        result.insert(
-            CRUSH_OUTPUT_ISSUE_KEY.to_string(),
-            Value::Map(Rc::new(RefCell::new(issues))),
-        );
-        let err = exec_lang_outputs(
-            &spec,
-            &Value::Map(Rc::new(RefCell::new(result))),
-            "javascript",
-        )
-        .expect_err("an unrepresentable output must be refused");
+        result.insert(CRUSH_OUTPUT_ISSUE_KEY.to_string(), Value::map_from(issues));
+        let err = exec_lang_outputs(&spec, &Value::map_from(result), "javascript")
+            .expect_err("an unrepresentable output must be refused");
         match &err {
             VmError::LangRuntimeError {
                 phase,
@@ -3453,12 +3449,8 @@ mod wall_clock_limit_tests {
 
         // Without an issue description (a protocol mismatch) the message
         // still names the output — never a silent null.
-        let err = exec_lang_outputs(
-            &spec,
-            &Value::Map(Rc::new(RefCell::new(MapStore::new()))),
-            "javascript",
-        )
-        .expect_err("a missing output must be refused");
+        let err = exec_lang_outputs(&spec, &Value::map_from(MapStore::new()), "javascript")
+            .expect_err("a missing output must be refused");
         assert!(
             err.to_string()
                 .contains("did not produce its declared output `out`"),

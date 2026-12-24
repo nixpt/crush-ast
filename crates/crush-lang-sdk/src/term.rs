@@ -37,8 +37,6 @@
 //! off in raw mode), so the program decides what it means and the guard
 //! still restores on the way out.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -641,7 +639,7 @@ impl HostCap for TermSizeCap {
         let mut m = MapStore::new();
         m.insert("cols".to_string(), Value::Int(cols as i64));
         m.insert("rows".to_string(), Value::Int(rows as i64));
-        Ok(Some(Value::Map(Rc::new(RefCell::new(m)))))
+        Ok(Some(Value::map_from(m)))
     }
 }
 
