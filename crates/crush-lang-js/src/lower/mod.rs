@@ -22,6 +22,7 @@ mod builtins;
 mod class;
 mod expr;
 mod host;
+mod link;
 mod scope;
 mod stmt;
 
@@ -35,6 +36,8 @@ use crush_walker_core::LowerCtx;
 
 use crate::backend::boa::BoaAst;
 use scope::Scopes;
+
+pub use link::link_file;
 
 /// A JS construct the lowering can't express (yet), and where it is.
 #[derive(Debug, Clone)]
@@ -184,6 +187,8 @@ pub(crate) struct Lower<'a> {
     toplevel_fns: std::collections::HashSet<Sym>,
     /// Their parameters, for adapting calls from anywhere (CRUSH-zorro-18).
     toplevel_sigs: HashMap<Sym, scope::Sig>,
+    /// The module being lowered, in a linked program ([`link`]).
+    module: Option<link::ModuleEnv>,
 }
 
 /// A syntactic break/continue destination, used to determine which active
@@ -261,6 +266,7 @@ impl<'a> Lower<'a> {
             class_parents: HashMap::new(),
             toplevel_fns: Default::default(),
             toplevel_sigs: HashMap::new(),
+            module: None,
             next_id: 0,
         }
     }
@@ -333,6 +339,12 @@ pub fn lower_boa(ast: BoaAst, ctx: &LowerCtx) -> anyhow::Result<Program> {
     };
     let mut lower = Lower::new(interner, ctx);
     let main_body = lower.top_level(&items)?;
+    finish(lower, main_body)
+}
+
+/// The program, once every module is lowered: the end-of-module checks, the
+/// helpers, `main` and the kinds.
+fn finish(mut lower: Lower<'_>, main_body: Vec<CastStmt>) -> anyhow::Result<Program> {
     lower.check_member_calls()?;
     lower.check_field_host()?;
     let mut functions = std::mem::take(&mut lower.functions);

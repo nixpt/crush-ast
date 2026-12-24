@@ -33,6 +33,11 @@ struct Cli {
     /// the caller says so.
     #[arg(long)]
     allow_fs: bool,
+    /// Which JavaScript frontend reads a `.js` / `.mjs` file. `boa` also loads
+    /// the `.js` files it imports and links them into one program
+    /// (CRUSH-686); `swc`, the default, takes one file.
+    #[arg(long, value_name = "FRONTEND", default_value = "swc", value_parser = ["swc", "boa"])]
+    js_lowering: String,
 }
 
 /// Global adapter registry for all 11 language walkers.
@@ -57,8 +62,12 @@ fn main() -> anyhow::Result<()> {
     let filename = cli.file.to_string_lossy();
 
     let t0 = Instant::now();
+    let ext = cli.file.extension().and_then(|e| e.to_str());
+    if cli.js_lowering == "boa" && !matches!(ext, Some("js" | "mjs")) {
+        anyhow::bail!("--js-lowering boa reads `.js` and `.mjs` files, not {filename}");
+    }
     // Wasm is a binary format: read the bytes, not a UTF-8 string (CRUSH-203).
-    let (_, cast_program) = if cli.file.extension().and_then(|e| e.to_str()) == Some("wasm") {
+    let (_, cast_program) = if ext == Some("wasm") {
         let bytes = std::fs::read(&cli.file)?;
         let program = crush_lang_wasm::walk_wasm(&bytes, &filename)
             .map_err(|e| anyhow::anyhow!("wasm@walk: {e:?}"))?;
@@ -68,6 +77,15 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             },
             program,
+        )
+    } else if cli.js_lowering == "boa" {
+        (
+            crush_walker_core::FeatureReport {
+                lang: "javascript".to_string(),
+                ..Default::default()
+            },
+            crush_lang_js::lower::link_file(&cli.file)
+                .map_err(|e| anyhow::anyhow!("javascript@CAST: {e:#}"))?,
         )
     } else {
         let source = std::fs::read_to_string(&cli.file)?;

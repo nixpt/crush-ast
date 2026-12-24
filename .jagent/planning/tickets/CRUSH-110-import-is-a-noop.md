@@ -116,3 +116,7 @@ Captain's model: **qualified + selective**, resolved at compile time.
   verified by hand. Docs: `docs/design/import-system.md`.
 
 Follow-up: crush-pkg passes its dependency directories as `ImportOptions::search_paths`.
+
+## JavaScript (2026-12-24)
+
+This resolver loads `.crush` files only. A `.js` file that imports `.js` files is linked by the JS walker, before CAST (CRUSH-686, boa lowering): see "JavaScript modules" in `docs/design/import-system.md`. A `.crush` file still cannot import a `.js` file.

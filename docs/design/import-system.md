@@ -71,6 +71,27 @@ $ crush-run run examples/crush/imports/main.crush
   `ImportOptions::max_depth` (64).
 - **Placement.** Imports go at the top level of a file. One inside a function (`fn main` included) or block is refused.
 
+## JavaScript modules (CRUSH-686)
+
+A `.js` file that imports `.js` files is linked by the JS walker, before there is a CAST program:
+`crush_lang_js::lower::link_file(path)`, on the boa lowering. The rules above are for `.crush` files and
+do not apply to it; JS has its own.
+
+- **Paths.** Only a relative path that names a `.js` or `.mjs` file (`./a.js`, `../b/c.js`). A bare name
+  (`three`) is refused by name: there are no host modules yet. There is no search path and no
+  `node_modules` lookup.
+- **Code runs.** Unlike a Crush module, a JS module has top-level code. Each file's runs once, imports
+  before importers, in one `main`.
+- **Names.** Top-level names of every file but the entry are made unique, classes included, so two files
+  may declare the same class name.
+- **Bindings are live.** An importer sees a later change by the exporting file, and cannot assign to the
+  import itself.
+- **Graph.** Each file is loaded once, by canonical path. A cycle is refused and shown, as for Crush
+  modules, although JS allows one.
+- **Errors** name the file, line and column they are in.
+
+`crush-walk-run --js-lowering boa main.js` runs a linked program. The default JS frontend does not link.
+
 ## Visibility (stage 1: implemented, #519)
 
 The design is `docs/design/visibility-and-packages.md` §1 (ruling 1: per package, Go style, `pub`

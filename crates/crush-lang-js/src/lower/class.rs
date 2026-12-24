@@ -241,6 +241,14 @@ impl Lower<'_> {
                     self.preregister_class_expr(v.binding(), v.init());
                 }
             }
+            ExportDeclaration::DefaultClassDeclaration(c) if self.module.is_some() => {
+                self.preregister_class(
+                    Some(c.name().sym()),
+                    c.super_ref(),
+                    c.constructor(),
+                    c.elements(),
+                );
+            }
             _ => {}
         }
     }
