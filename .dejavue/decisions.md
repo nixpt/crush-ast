@@ -1464,3 +1464,12 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+
+## 2026-12-23T20:35:17-06:00 — CRUSH-686: JS files are linked in the walker, before CAST
+
+Reason:
+Lowering `new A()` or `class B extends A` needs the kind and the signatures of `A`, so a file that imports a class cannot be lowered alone and merged later. `link_file` parses the whole graph first and lowers it with one lowering, in JS evaluation order, into one `main`. Names of every file but the entry are made unique, and an import resolves to the exporting binding itself, which keeps JS live bindings live and lets two files declare the same class name. Rejected: loading `.js` files through the Crush import resolver (CRUSH-110), which allows definitions only and works after lowering, too late for the walker; and guessing at bare specifiers such as `three`, which are refused by name until host modules are decided (CRUSH-687). Cycles are refused. It is opt-in: the default JS frontend does not change.
+
+Artifacts: crates/crush-lang-js/src/lower/link.rs, crates/crush-lang-js/src/lower/stmt.rs, crates/crush-aot/src/bin/walk_run.rs, docs/design/import-system.md
+
+Author type: agent

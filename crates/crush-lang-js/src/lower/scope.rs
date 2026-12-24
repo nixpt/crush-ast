@@ -274,7 +274,7 @@ pub(super) fn param_syms(params: &FormalParameterList, out: &mut Vec<Sym>) {
     }
 }
 
-fn var_decl_syms(v: &VarDeclaration, out: &mut Vec<Sym>) {
+pub(super) fn var_decl_syms(v: &VarDeclaration, out: &mut Vec<Sym>) {
     for d in v.0.as_ref() {
         binding_syms(d.binding(), out);
     }

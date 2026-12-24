@@ -164,7 +164,7 @@ impl Lower<'_> {
                     UpdateOp::DecrementPost => "__crush_post_dec__",
                 };
                 let target = CastExpr::Var {
-                    name: self.resolve(id.sym()),
+                    name: self.assigned(id.sym(), span)?,
                     meta: m.clone(),
                 };
                 Ok(CastExpr::Call {
@@ -673,7 +673,7 @@ impl Lower<'_> {
             Slot(CastExpr, CastExpr),
         }
         let target = match a.lhs() {
-            AssignTarget::Identifier(id) => Target::Var(self.resolve(id.sym())),
+            AssignTarget::Identifier(id) => Target::Var(self.assigned(id.sym(), span)?),
             AssignTarget::Access(PropertyAccess::Simple(s)) => {
                 // Writing a member of a proven host collection
                 // (`m[k] = v`, `m.x = v`) would write its array

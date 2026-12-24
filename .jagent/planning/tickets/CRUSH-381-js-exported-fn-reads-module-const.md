@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-381 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | Maya audit |
 | **Assignee** | unassigned |
 | **Dependencies** | CRUSH-276 |
@@ -24,3 +24,7 @@ Through default `js_walker` then `crush-run run`: `Undefined variable: K`. Re-ru
 ## Success criteria
 
 - [ ] The exported form compiles and matches node on both lowerings
+
+## Progress (2026-12-24)
+
+Done on the boa lowering, with CRUSH-686: an exported `let`, `const` or `var` hoists like a bare one, so an exported function that reads it captures it. Left: the swc lowering.
