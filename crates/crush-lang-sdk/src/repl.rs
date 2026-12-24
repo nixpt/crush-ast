@@ -1115,6 +1115,13 @@ impl<'a> LineReader<'a> {
 
 pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
     check_stdlib_available(&config)?;
+    // With --term a snippet can put the terminal in raw mode; restore it when
+    // the session ends, errors, panics or is signalled, as `crush-run` does (#731).
+    #[cfg(feature = "term")]
+    let _term_guard = config
+        .grants
+        .term
+        .then(crate::term::TermGuard::install);
     crate::theme::init_styling();
     let stdin = io::stdin();
     let mut state = ReplState::new();

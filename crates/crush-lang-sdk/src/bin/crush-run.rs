@@ -955,6 +955,11 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
     let result = match result {
         // `sys.exit(code)`: a requested stop, not an error.
         Err(crush_lang_sdk::RuntimeError::Vm(crush_vm::VmError::Exit(code))) => {
+            // `exit` skips `_term_guard`'s drop, so restore by hand (#731).
+            #[cfg(feature = "term")]
+            if args.term {
+                crush_lang_sdk::term::restore_terminal();
+            }
             std::process::exit(code)
         }
         other => other?,
