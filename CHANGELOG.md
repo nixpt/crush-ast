@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+### Added
+- The Java walker parses real Java (tree-sitter-java) and lowers a stated subset
+  to CAST: one class of static methods, `int`/`long`/`double`/`boolean`/`String`
+  and one-dimensional arrays, control flow, static calls, concatenation and
+  `System.out.print(ln)`. `int` arithmetic wraps at 32 bits. Anything outside
+  the subset is a compile error naming the construct and the line (CRUSH-37).
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
