@@ -132,6 +132,357 @@ pub fn format(args: &[Value]) -> Result<Value, VmError> {
     js_core::format(&nodes).map(Value::Str).map_err(unsupported)
 }
 
+/// `js.method(name, receiver, args...)`: a `String.prototype` or
+/// `Array.prototype` method that needs no callback, with node's semantics.
+/// The JS walker emits it for `recv.name(args)` when `name` is a table row
+/// (CRUSH-zorro-14/15). The receiver's run-time type picks the method, as in
+/// JS; a method JS doesn't have on that type, and a result JS would give as
+/// `undefined` (which crush can't hold yet), are loud errors.
+pub fn method(args: &[Value]) -> Result<Value, VmError> {
+    let (Some(Value::Str(name)), Some(recv)) = (args.first(), args.get(1)) else {
+        return Err(unsupported(
+            "js.method expects a method name and a receiver".to_string(),
+        ));
+    };
+    let rest = &args[2..];
+    match recv {
+        Value::Str(s) => string_method(name, s, rest),
+        Value::Array(a) => array_method(name, a, rest),
+        other => Err(unsupported(format!(
+            "`.{name}()` on a {} is not supported by the JS runtime yet",
+            other.type_name()
+        ))),
+    }
+}
+
+fn arg_text(args: &[Value], i: usize, what: &str) -> Result<String, VmError> {
+    let v = args.get(i).unwrap_or(&Value::Null);
+    js_core::to_text(&node(v, 0), what)
+        .map(|t| t.into_owned())
+        .map_err(unsupported)
+}
+
+fn opt_text(args: &[Value], i: usize, what: &str) -> Result<Option<String>, VmError> {
+    args.get(i).map(|_| arg_text(args, i, what)).transpose()
+}
+
+fn arg_num(args: &[Value], i: usize, what: &str) -> Result<Option<f64>, VmError> {
+    args.get(i)
+        .map(|v| js_core::to_number(&node(v, 0)).map_err(|e| unsupported(format!("{what}: {e}"))))
+        .transpose()
+}
+
+fn no_undefined(name: &str) -> VmError {
+    unsupported(format!(
+        "`.{name}()` would return `undefined` here, which has no crush value yet (CRUSH-zorro-12)"
+    ))
+}
+
+fn strs(items: Vec<String>) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+        items.into_iter().map(Value::Str).collect(),
+    )))
+}
+
+fn string_method(name: &str, s: &str, args: &[Value]) -> Result<Value, VmError> {
+    let what = format!("`.{name}()`");
+    let what = what.as_str();
+    let text = |i| arg_text(args, i, what);
+    let num = |i| arg_num(args, i, what);
+    let err = unsupported;
+    Ok(match name {
+        "toUpperCase" => Value::Str(s.to_uppercase()),
+        "toLowerCase" => Value::Str(s.to_lowercase()),
+        "trim" => Value::Str(js_core::str_trim(s, true, true).to_string()),
+        "trimStart" => Value::Str(js_core::str_trim(s, true, false).to_string()),
+        "trimEnd" => Value::Str(js_core::str_trim(s, false, true).to_string()),
+        "indexOf" => Value::Int(js_core::str_index_of(s, &text(0)?, num(1)?.unwrap_or(0.0))),
+        "lastIndexOf" => Value::Int(js_core::str_last_index_of(
+            s,
+            &text(0)?,
+            num(1)?.unwrap_or(f64::NAN),
+        )),
+        "includes" => Value::Bool(js_core::str_index_of(s, &text(0)?, num(1)?.unwrap_or(0.0)) >= 0),
+        "startsWith" => Value::Bool(js_core::str_starts_with(
+            s,
+            &text(0)?,
+            num(1)?.unwrap_or(0.0),
+        )),
+        "endsWith" => Value::Bool(js_core::str_ends_with(s, &text(0)?, num(1)?)),
+        "slice" => Value::Str(js_core::str_slice(s, num(0)?.unwrap_or(0.0), num(1)?).map_err(err)?),
+        "substring" => {
+            Value::Str(js_core::str_substring(s, num(0)?.unwrap_or(0.0), num(1)?).map_err(err)?)
+        }
+        "charAt" => Value::Str(js_core::str_char_at(s, num(0)?.unwrap_or(0.0)).map_err(err)?),
+        "charCodeAt" => match js_core::str_char_code_at(s, num(0)?.unwrap_or(0.0)) {
+            Some(u) => Value::Int(u),
+            None => Value::Float(f64::NAN),
+        },
+        "at" => {
+            let len = s.encode_utf16().count();
+            let i = js_core::to_integer(num(0)?.unwrap_or(0.0));
+            let k = if i < 0.0 { len as f64 + i } else { i };
+            if k < 0.0 || k >= len as f64 {
+                return Err(no_undefined(name));
+            }
+            Value::Str(js_core::str_char_at(s, k).map_err(err)?)
+        }
+        "repeat" => Value::Str(js_core::str_repeat(s, num(0)?.unwrap_or(0.0)).map_err(err)?),
+        "padStart" | "padEnd" => {
+            let fill = opt_text(args, 1, what)?;
+            Value::Str(
+                js_core::str_pad(
+                    s,
+                    num(0)?.unwrap_or(0.0),
+                    fill.as_deref(),
+                    name == "padStart",
+                )
+                .map_err(err)?,
+            )
+        }
+        "split" => match args.first() {
+            None => strs(vec![s.to_string()]),
+            Some(_) => strs(js_core::str_split(s, &text(0)?, num(1)?).map_err(err)?),
+        },
+        "replace" | "replaceAll" => Value::Str(
+            js_core::str_replace(s, &text(0)?, &text(1)?, name == "replaceAll").map_err(err)?,
+        ),
+        "concat" => {
+            let mut out = s.to_string();
+            for i in 0..args.len() {
+                out.push_str(&text(i)?);
+            }
+            Value::Str(out)
+        }
+        _ => {
+            return Err(unsupported(format!(
+                "`.{name}()` on a string is not supported by the JS runtime yet"
+            )));
+        }
+    })
+}
+
+/// `Array.prototype.join`'s text for one element: `null` is `''`, an array
+/// is its own `join(',')` (`''` when it is already being joined: a cycle),
+/// an object is `[object Object]`.
+/// How deep `join` follows nested arrays before it refuses. V8 throws a
+/// RangeError (stack overflow) somewhere past 10,000; a crush host thread can
+/// overflow sooner, so stop well before that (#739 review).
+const MAX_JOIN_DEPTH: usize = 1024;
+
+fn join_text(v: &Value, seen: &mut Vec<usize>) -> Result<String, VmError> {
+    Ok(match v {
+        Value::Null => String::new(),
+        Value::Array(a) => {
+            let id = std::rc::Rc::as_ptr(a) as *const () as usize;
+            if seen.contains(&id) {
+                return Ok(String::new());
+            }
+            if seen.len() >= MAX_JOIN_DEPTH {
+                return Err(unsupported(format!(
+                    "`.join()` on arrays nested more than {MAX_JOIN_DEPTH} deep"
+                )));
+            }
+            seen.push(id);
+            let items = a.borrow().clone();
+            let mut parts = Vec::with_capacity(items.len());
+            for x in &items {
+                parts.push(join_text(x, seen)?);
+            }
+            seen.pop();
+            parts.join(",")
+        }
+        Value::Map(_) => "[object Object]".to_string(),
+        other => js_core::to_text(&node(other, 0), "`.join()`")
+            .map_err(unsupported)?
+            .into_owned(),
+    })
+}
+
+fn same_value_zero(a: &Value, b: &Value) -> Result<bool, VmError> {
+    if let (Value::Float(x), Value::Float(y)) = (a, b)
+        && x.is_nan()
+        && y.is_nan()
+    {
+        return Ok(true);
+    }
+    match strict_eq(a, b)? {
+        Value::Bool(b) => Ok(b),
+        _ => Ok(false),
+    }
+}
+
+fn array_method(
+    name: &str,
+    a: &std::rc::Rc<std::cell::RefCell<Vec<Value>>>,
+    args: &[Value],
+) -> Result<Value, VmError> {
+    let what = format!("`.{name}()`");
+    let what = what.as_str();
+    let num = |i| arg_num(args, i, what);
+    let new_array =
+        |items: Vec<Value>| Value::Array(std::rc::Rc::new(std::cell::RefCell::new(items)));
+    let len = a.borrow().len();
+    Ok(match name {
+        "join" => {
+            let sep = match args.first() {
+                None => ",".to_string(),
+                Some(_) => arg_text(args, 0, what)?,
+            };
+            let id = std::rc::Rc::as_ptr(a) as *const () as usize;
+            let mut seen = vec![id];
+            let items = a.borrow().clone();
+            let mut parts = Vec::with_capacity(items.len());
+            for x in &items {
+                parts.push(join_text(x, &mut seen)?);
+            }
+            Value::Str(parts.join(&sep))
+        }
+        "indexOf" | "includes" => {
+            let target = args.first().cloned().unwrap_or(Value::Null);
+            let start = js_core::relative_index(num(1)?.unwrap_or(0.0), len);
+            let items = a.borrow().clone();
+            let mut found = None;
+            for (i, x) in items.iter().enumerate().skip(start) {
+                let hit = if name == "includes" {
+                    same_value_zero(x, &target)?
+                } else {
+                    matches!(strict_eq(x, &target)?, Value::Bool(true))
+                };
+                if hit {
+                    found = Some(i);
+                    break;
+                }
+            }
+            if name == "includes" {
+                Value::Bool(found.is_some())
+            } else {
+                Value::Int(found.map_or(-1, |i| i as i64))
+            }
+        }
+        "lastIndexOf" => {
+            let target = args.first().cloned().unwrap_or(Value::Null);
+            if len == 0 {
+                return Ok(Value::Int(-1));
+            }
+            let from = match num(1)? {
+                None => len as f64 - 1.0,
+                Some(f) => {
+                    let i = js_core::to_integer(f);
+                    if i < 0.0 {
+                        len as f64 + i
+                    } else {
+                        i.min(len as f64 - 1.0)
+                    }
+                }
+            };
+            if from < 0.0 {
+                return Ok(Value::Int(-1));
+            }
+            let items = a.borrow().clone();
+            let mut found = -1;
+            for i in (0..=from as usize).rev() {
+                if matches!(strict_eq(&items[i], &target)?, Value::Bool(true)) {
+                    found = i as i64;
+                    break;
+                }
+            }
+            Value::Int(found)
+        }
+        "at" => {
+            let i = js_core::to_integer(num(0)?.unwrap_or(0.0));
+            let k = if i < 0.0 { len as f64 + i } else { i };
+            if k < 0.0 || k >= len as f64 {
+                return Err(no_undefined(name));
+            }
+            a.borrow()[k as usize].clone()
+        }
+        "slice" => {
+            let from = js_core::relative_index(num(0)?.unwrap_or(0.0), len);
+            let to = num(1)?.map_or(len, |e| js_core::relative_index(e, len));
+            let items = a.borrow();
+            new_array(if from < to {
+                items[from..to].to_vec()
+            } else {
+                Vec::new()
+            })
+        }
+        "concat" => {
+            let mut out = a.borrow().clone();
+            for v in args {
+                match v {
+                    Value::Array(b) => out.extend(b.borrow().iter().cloned()),
+                    other => out.push(other.clone()),
+                }
+            }
+            new_array(out)
+        }
+        "reverse" => {
+            a.borrow_mut().reverse();
+            Value::Array(a.clone())
+        }
+        "pop" => a.borrow_mut().pop().ok_or_else(|| no_undefined(name))?,
+        "shift" => {
+            if len == 0 {
+                return Err(no_undefined(name));
+            }
+            a.borrow_mut().remove(0)
+        }
+        "unshift" => {
+            let mut items = a.borrow_mut();
+            for (i, v) in args.iter().enumerate() {
+                items.insert(i, v.clone());
+            }
+            Value::Int(items.len() as i64)
+        }
+        "fill" => {
+            let value = args.first().cloned().unwrap_or(Value::Null);
+            let from = js_core::relative_index(num(1)?.unwrap_or(0.0), len);
+            let to = num(2)?.map_or(len, |e| js_core::relative_index(e, len));
+            let mut items = a.borrow_mut();
+            for x in items.iter_mut().take(to).skip(from) {
+                *x = value.clone();
+            }
+            Value::Array(a.clone())
+        }
+        "splice" => {
+            let start = js_core::relative_index(num(0)?.unwrap_or(0.0), len);
+            let delete = match args.len() {
+                0 => 0,
+                1 => len - start,
+                _ => js_core::clamp_index(num(1)?.unwrap_or(0.0), len - start),
+            };
+            let insert: Vec<Value> = args.iter().skip(2).cloned().collect();
+            let removed: Vec<Value> = a
+                .borrow_mut()
+                .splice(start..start + delete, insert)
+                .collect();
+            new_array(removed)
+        }
+        "sort" => {
+            // The default order only: by ToString, UTF-16 code units, stable.
+            // `null` sorts like the string "null" (JS keeps `undefined` last,
+            // and crush has none).
+            let items = a.borrow().clone();
+            let mut keyed = Vec::with_capacity(items.len());
+            for x in items {
+                let key = js_core::to_text(&node(&x, 0), what)
+                    .map_err(unsupported)?
+                    .into_owned();
+                keyed.push((key, x));
+            }
+            keyed.sort_by(|(x, _), (y, _)| js_core::compare_units(x, y));
+            *a.borrow_mut() = keyed.into_iter().map(|(_, v)| v).collect();
+            Value::Array(a.clone())
+        }
+        _ => {
+            return Err(unsupported(format!(
+                "`.{name}()` on an array is not supported by the JS runtime yet"
+            )));
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     //! Expected strings come from node v26 (`node -e …`), never by hand.
@@ -597,5 +948,166 @@ mod tests {
             inner.borrow_mut().push(a.clone());
         }
         assert!(format(&[a]).unwrap_err().to_string().contains("circular"));
+    }
+
+    // ── js.method (expected values from node v26) ──
+
+    fn call(name: &str, recv: Value, args: Vec<Value>) -> Result<Value, VmError> {
+        let mut all = vec![s(name), recv];
+        all.extend(args);
+        method(&all)
+    }
+
+    fn text_of(v: Value) -> String {
+        match v {
+            Value::Str(t) => t,
+            other => panic!("expected a string, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn string_methods_count_utf16_units() {
+        // '😀x'.indexOf('x') === 2, 'a😀'.slice(1) === '😀', 'a😀'.charCodeAt(1) === 55357
+        assert_eq!(
+            call("indexOf", s("😀x"), vec![s("x")]).unwrap(),
+            Value::Int(2)
+        );
+        assert_eq!(
+            text_of(call("slice", s("a😀"), vec![Value::Int(1)]).unwrap()),
+            "😀"
+        );
+        assert_eq!(
+            call("charCodeAt", s("a😀"), vec![Value::Int(1)]).unwrap(),
+            Value::Int(55357)
+        );
+        // Half a surrogate pair has no crush value: loud, never U+FFFD.
+        assert!(call("charAt", s("😀"), vec![Value::Int(0)]).is_err());
+        assert!(call("slice", s("😀"), vec![Value::Int(1)]).is_err());
+    }
+
+    #[test]
+    fn string_methods_edge_cases() {
+        // '\u{feff} a \u{85}'.trim() === 'a \u{85}' (U+0085 is not JS whitespace)
+        assert_eq!(
+            text_of(call("trim", s("\u{feff} a \u{85}"), vec![]).unwrap()),
+            "a \u{85}"
+        );
+        // 'abc'.charCodeAt(5) is NaN
+        assert!(
+            matches!(call("charCodeAt", s("abc"), vec![Value::Int(5)]).unwrap(), Value::Float(f) if f.is_nan())
+        );
+        // 'ab'.repeat(-1) and 'ab'.repeat(Infinity) throw RangeError
+        assert!(call("repeat", s("ab"), vec![Value::Int(-1)]).is_err());
+        assert!(call("repeat", s("ab"), vec![Value::Float(f64::INFINITY)]).is_err());
+        // 'a.b'.split('.', -1) splits fully: ToUint32(-1) is 2^32 - 1
+        assert_eq!(
+            call("split", s("a.b"), vec![s("."), Value::Int(-1)])
+                .unwrap()
+                .to_string(),
+            call("split", s("a.b"), vec![s(".")]).unwrap().to_string()
+        );
+        // 'abc'.substring(2, 0) === 'ab'; 'abc'.slice(2, 0) === ''
+        assert_eq!(
+            text_of(call("substring", s("abc"), vec![Value::Int(2), Value::Int(0)]).unwrap()),
+            "ab"
+        );
+        assert_eq!(
+            text_of(call("slice", s("abc"), vec![Value::Int(2), Value::Int(0)]).unwrap()),
+            ""
+        );
+        // 'aXbX'.replace('X', '$1$<n>') === 'a$1$<n>bX' (no capture groups)
+        assert_eq!(
+            text_of(call("replace", s("aXbX"), vec![s("X"), s("$1$<n>")]).unwrap()),
+            "a$1$<n>bX"
+        );
+        // 'abc'.at(3) is undefined: loud until crush has one
+        assert!(call("at", s("abc"), vec![Value::Int(3)]).is_err());
+        // 1.5 as an argument is ToString'd: 'x'.concat(1.5, 1e21) === 'x1.51e+21'
+        assert_eq!(
+            text_of(
+                call(
+                    "concat",
+                    s("x"),
+                    vec![Value::Float(1.5), Value::Float(1e21)]
+                )
+                .unwrap()
+            ),
+            "x1.51e+21"
+        );
+    }
+
+    #[test]
+    fn array_methods_follow_js_equality() {
+        let nan = Value::Float(f64::NAN);
+        // [NaN].indexOf(NaN) === -1, [NaN].includes(NaN) === true
+        assert_eq!(
+            call("indexOf", arr(vec![nan.clone()]), vec![nan.clone()]).unwrap(),
+            Value::Int(-1)
+        );
+        assert_eq!(
+            call("includes", arr(vec![nan.clone()]), vec![nan]).unwrap(),
+            Value::Bool(true)
+        );
+        // [1, 2.0].indexOf(2) === 1; [1].indexOf('1') === -1
+        assert_eq!(
+            call(
+                "indexOf",
+                arr(vec![Value::Int(1), Value::Float(2.0)]),
+                vec![Value::Int(2)]
+            )
+            .unwrap(),
+            Value::Int(1)
+        );
+        assert_eq!(
+            call("indexOf", arr(vec![Value::Int(1)]), vec![s("1")]).unwrap(),
+            Value::Int(-1)
+        );
+        // [1, 2, 1].lastIndexOf(1, -2) === 0
+        assert_eq!(
+            call(
+                "lastIndexOf",
+                arr(vec![Value::Int(1), Value::Int(2), Value::Int(1)]),
+                vec![Value::Int(1), Value::Int(-2)]
+            )
+            .unwrap(),
+            Value::Int(0)
+        );
+    }
+
+    #[test]
+    fn join_refuses_deep_nesting_instead_of_overflowing() {
+        // An array nested 5000 deep used to overflow the stack in `.join()`.
+        let mut v = arr(vec![Value::Int(1)]);
+        for _ in 0..5000 {
+            v = arr(vec![v]);
+        }
+        let err = call("join", v, vec![]).unwrap_err().to_string();
+        assert!(err.contains("nested more than 1024 deep"), "{err}");
+        // 100 deep is fine: [[[...[1]...]]].join() === '1'
+        let mut ok = arr(vec![Value::Int(1)]);
+        for _ in 0..100 {
+            ok = arr(vec![ok]);
+        }
+        assert_eq!(text_of(call("join", ok, vec![]).unwrap()), "1");
+    }
+
+    #[test]
+    fn array_methods_mutate_and_refuse_undefined() {
+        let a = arr(vec![Value::Int(10), Value::Int(9), Value::Int(1)]);
+        // [10, 9, 1].sort() is [1, 10, 9]: by text, in place
+        let sorted = call("sort", a.clone(), vec![]).unwrap();
+        assert_eq!(sorted.to_string(), a.to_string());
+        assert_eq!(text_of(call("join", a.clone(), vec![]).unwrap()), "1,10,9");
+        // A cyclic array joins as '' where it repeats: a.push(a); a.join() === '1,10,9,'
+        if let Value::Array(rc) = &a {
+            rc.borrow_mut().push(a.clone());
+        }
+        assert_eq!(text_of(call("join", a, vec![]).unwrap()), "1,10,9,");
+        // [].pop() and [].shift() are undefined: loud
+        assert!(call("pop", arr(vec![]), vec![]).is_err());
+        assert!(call("shift", arr(vec![]), vec![]).is_err());
+        // Not a string or an array: loud
+        assert!(call("join", Value::Int(1), vec![]).is_err());
+        assert!(call("map", arr(vec![]), vec![]).is_err());
     }
 }

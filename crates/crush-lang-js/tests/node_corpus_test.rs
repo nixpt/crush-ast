@@ -38,6 +38,10 @@ use std::path::{Path, PathBuf};
 /// Programs that must fail loudly (an error, never wrong output) on the VM.
 /// `(program, why it's loud today / which ticket fixes it)`.
 const KNOWN_LOUD: &[(&str, &str)] = &[
+    (
+        "arr_methods",
+        "CRUSH-zorro-15: array methods on swc (fixed on boa)",
+    ),
     ("arr_basic", "CRUSH-zorro-15: indexOf/includes"),
     ("arr_hof", "CRUSH-zorro-20: map/filter/reduce callbacks"),
     (
@@ -200,12 +204,45 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
     ),
     ("str_methods", "CRUSH-zorro-14: string methods"),
     ("str_methods2", "CRUSH-zorro-14: string methods"),
+    (
+        "str_methods3",
+        "CRUSH-zorro-14: string methods on swc (fixed on boa)",
+    ),
     ("str_replace", "CRUSH-zorro-14: string methods"),
 ];
 
 /// Programs the boa lowering (CRUSH-250) runs exactly that the swc lowering
 /// can't: on boa they are expected to match, not to be loud.
 const BOA_FIXED: &[(&str, &str)] = &[
+    (
+        "arr_basic",
+        "indexOf/includes as js.method (CRUSH-zorro-15)",
+    ),
+    (
+        "arr_methods",
+        "every callback-free array method as js.method (CRUSH-zorro-15)",
+    ),
+    (
+        "str_methods3",
+        "every String method as js.method, UTF-16 indices (CRUSH-zorro-14)",
+    ),
+    (
+        "arr_slice_splice",
+        "slice/splice/join as js.method (CRUSH-zorro-15)",
+    ),
+    ("ctrl_for_in", "join as js.method (CRUSH-zorro-15)"),
+    (
+        "str_methods",
+        "toUpperCase/indexOf/slice/includes as js.method (CRUSH-zorro-14)",
+    ),
+    (
+        "str_methods2",
+        "split/join/trim/repeat/padStart/charAt as js.method (CRUSH-zorro-14/15)",
+    ),
+    (
+        "str_replace",
+        "replace/replaceAll/substring/charCodeAt as js.method (CRUSH-zorro-14)",
+    ),
     ("class_accessor", "get/set accessors on COSM (CRUSH-277)"),
     (
         "class_basic",

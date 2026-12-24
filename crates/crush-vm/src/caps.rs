@@ -140,6 +140,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             summary: "the line console.log(args...) prints: strings as-is, other values like node's util.inspect",
         });
         reg(CapabilitySpec {
+            name: "js.method",
+            argc: None,
+            returns: true,
+            privileged: false,
+            summary: "js.method(name, receiver, args...): a String/Array prototype method without a callback, as node runs it",
+        });
+        reg(CapabilitySpec {
             name: "conv.text",
             argc: Some(2),
             returns: true,

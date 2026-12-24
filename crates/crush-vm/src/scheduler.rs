@@ -2978,6 +2978,7 @@ fn dispatch_cap(
             "js.loose_eq" => crate::js_ops::loose_eq(&args[0], &args[1]).map(Some),
             "js.strict_eq" => crate::js_ops::strict_eq(&args[0], &args[1]).map(Some),
             "js.format" => crate::js_ops::format(&args).map(Some),
+            "js.method" => crate::js_ops::method(&args).map(Some),
             "conv.text" => crate::num_text::text_as(&args[0], &args[1]).map(Some),
             "lang.marshal" => crate::marshal::marshal_cap(&args),
             "lang.capture_begin" => crate::block_capture::begin(captures, &args, call_depth),

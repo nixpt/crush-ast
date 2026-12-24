@@ -14,6 +14,8 @@
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Arity {
     Exactly(usize),
+    /// `min..=max` arguments (a method's optional parameters).
+    Range(usize, usize),
     Any,
 }
 
@@ -21,6 +23,7 @@ impl Arity {
     pub(super) fn accepts(self, n: usize) -> bool {
         match self {
             Arity::Exactly(k) => n == k,
+            Arity::Range(lo, hi) => (lo..=hi).contains(&n),
             Arity::Any => true,
         }
     }
@@ -47,6 +50,12 @@ pub(super) enum Lowering {
     /// - as a value, `xs.push(a)` is `len(xs.push(a))`, JS's new length, and
     ///   `xs.push()` is `len(xs)`. Several values as a value are refused.
     Push,
+    /// A `String.prototype` / `Array.prototype` method that takes no
+    /// callback: `recv.m(a, b)` → `js.method("m", recv, a, b)`, run with
+    /// node's semantics (`crush_vm::js_ops::method`). The receiver may be any
+    /// expression and is evaluated once, first; its run-time type picks the
+    /// string or the array method, as in JS.
+    JsMethod,
     /// Not supported yet: the ticket that adds it.
     Planned(&'static str),
 }
@@ -70,8 +79,8 @@ const fn planned(name: &'static str, ticket: &'static str) -> Row {
     }
 }
 
-use Arity::{Any, Exactly};
-use Lowering::{Cap, ConsoleLine};
+use Arity::{Any, Exactly, Range};
+use Lowering::{Cap, ConsoleLine, JsMethod};
 
 /// Global and namespace functions, by their JS name.
 pub(super) static GLOBALS: &[Row] = &[
@@ -129,42 +138,39 @@ pub(super) static GLOBALS: &[Row] = &[
 pub(super) static METHODS: &[Row] = &[
     row("push", Any, Lowering::Push),
     // ── strings (CRUSH-zorro-14) ──
-    planned("toUpperCase", "CRUSH-zorro-14 (string methods)"),
-    planned("toLowerCase", "CRUSH-zorro-14 (string methods)"),
-    planned("trim", "CRUSH-zorro-14 (string methods)"),
-    planned("trimStart", "CRUSH-zorro-14 (string methods)"),
-    planned("trimEnd", "CRUSH-zorro-14 (string methods)"),
-    planned("split", "CRUSH-zorro-14 (string methods)"),
-    planned("startsWith", "CRUSH-zorro-14 (string methods)"),
-    planned("endsWith", "CRUSH-zorro-14 (string methods)"),
-    planned("replace", "CRUSH-zorro-14 (string methods)"),
-    planned("replaceAll", "CRUSH-zorro-14 (string methods)"),
-    planned("repeat", "CRUSH-zorro-14 (string methods)"),
-    planned("padStart", "CRUSH-zorro-14 (string methods)"),
-    planned("padEnd", "CRUSH-zorro-14 (string methods)"),
-    planned("charAt", "CRUSH-zorro-14 (string methods)"),
-    planned("charCodeAt", "CRUSH-zorro-14 (string methods)"),
-    planned("substring", "CRUSH-zorro-14 (string methods)"),
+    row("toUpperCase", Exactly(0), JsMethod),
+    row("toLowerCase", Exactly(0), JsMethod),
+    row("trim", Exactly(0), JsMethod),
+    row("trimStart", Exactly(0), JsMethod),
+    row("trimEnd", Exactly(0), JsMethod),
+    row("split", Range(0, 2), JsMethod),
+    row("startsWith", Range(1, 2), JsMethod),
+    row("endsWith", Range(1, 2), JsMethod),
+    row("replace", Exactly(2), JsMethod),
+    row("replaceAll", Exactly(2), JsMethod),
+    row("repeat", Exactly(1), JsMethod),
+    row("padStart", Range(1, 2), JsMethod),
+    row("padEnd", Range(1, 2), JsMethod),
+    row("charAt", Range(0, 1), JsMethod),
+    row("charCodeAt", Range(0, 1), JsMethod),
+    row("substring", Range(1, 2), JsMethod),
     // ── arrays and strings (CRUSH-zorro-14/15) ──
-    planned("indexOf", "CRUSH-zorro-14/15 (string and array methods)"),
-    planned(
-        "lastIndexOf",
-        "CRUSH-zorro-14/15 (string and array methods)",
-    ),
-    planned("includes", "CRUSH-zorro-14/15 (string and array methods)"),
-    planned("slice", "CRUSH-zorro-14/15 (string and array methods)"),
-    planned("concat", "CRUSH-zorro-14/15 (string and array methods)"),
-    planned("at", "CRUSH-zorro-14/15 (string and array methods)"),
+    row("indexOf", Range(1, 2), JsMethod),
+    row("lastIndexOf", Range(1, 2), JsMethod),
+    row("includes", Range(1, 2), JsMethod),
+    row("slice", Range(0, 2), JsMethod),
+    row("concat", Any, JsMethod),
+    row("at", Exactly(1), JsMethod),
     // ── arrays (CRUSH-zorro-15; callbacks CRUSH-zorro-20) ──
-    planned("pop", "CRUSH-zorro-15 (array methods)"),
-    planned("shift", "CRUSH-zorro-15 (array methods)"),
-    planned("unshift", "CRUSH-zorro-15 (array methods)"),
-    planned("splice", "CRUSH-zorro-15 (array methods)"),
-    planned("join", "CRUSH-zorro-15 (array methods)"),
-    planned("reverse", "CRUSH-zorro-15 (array methods)"),
-    planned("fill", "CRUSH-zorro-15 (array methods)"),
+    row("pop", Exactly(0), JsMethod),
+    row("shift", Exactly(0), JsMethod),
+    row("unshift", Any, JsMethod),
+    row("splice", Any, JsMethod),
+    row("join", Range(0, 1), JsMethod),
+    row("reverse", Exactly(0), JsMethod),
+    row("fill", Range(1, 3), JsMethod),
     planned("flat", "CRUSH-zorro-15 (array methods)"),
-    planned("sort", "CRUSH-zorro-15/20 (sort, sort(cmp))"),
+    row("sort", Exactly(0), JsMethod),
     planned("map", "CRUSH-zorro-20 (callbacks)"),
     planned("filter", "CRUSH-zorro-20 (callbacks)"),
     planned("reduce", "CRUSH-zorro-20 (callbacks)"),

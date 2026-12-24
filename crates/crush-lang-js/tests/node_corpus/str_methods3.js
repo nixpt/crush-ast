@@ -1,0 +1,10 @@
+const s = '  Héllo, wörld 😀 ';
+const t = s.trim();
+console.log('Héllo'.length, t.toUpperCase(), t.toLowerCase(), '[' + s.trimStart() + ']', '[' + s.trimEnd() + ']');
+console.log(t.indexOf('o'), t.indexOf('o', 5), t.lastIndexOf('o'), t.lastIndexOf('o', 5), t.indexOf('zz'), t.indexOf(''));
+console.log(t.slice(-3), t.slice(2, -2), t.slice(5, 2), t.substring(5, 2), t.substring(-3, 4));
+console.log(t.charAt(1), t.charAt(99), t.charCodeAt(1), t.startsWith('llo', 2), t.endsWith('Hé', 2));
+console.log('ab'.padEnd(7, 'xyz'), '7'.padStart(3), 'abc'.padStart(2, '*'), 'x'.repeat(0) === '', '-'.repeat(4));
+console.log('a,b,,c'.split(','), 'a,b,c'.split(',', 2), 'abc'.split(''), ''.split(','), 'abc'.split());
+console.log('a-b-a'.replace('a', '[$&]'), 'a-b-a'.replaceAll('a', '$$'), 'xy'.replace('', '_'), 'xy'.replaceAll('', '_'), 'abc'.replace('b', "$'|$`"));
+console.log('ab'.concat('c', 1, true, null), 'abc'.includes('bc'), 'abc'.includes('a', 1));
