@@ -11,8 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
-- fix(pkg): `crush-pkg check` counts every function of the package's own source, not only what
-  one entry function reaches, so a library's `pub fn`s and code `main` never calls can no longer
+- fix(pkg): `crush-pkg check` counts every function of the package's own in the compiled program,
+  not only what one entry function reaches, so a library's `pub fn`s and code `main` never calls can no longer
   use an undeclared capability and pass (#618, #617). A dependency's functions count when the
   package reaches them. New: `crush_vm::capabilities_used_from_roots`.
 

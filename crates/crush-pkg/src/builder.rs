@@ -483,10 +483,11 @@ impl PackageBuilder {
     /// ([`crate::capcheck`]). Compile errors are `Err`; capability findings
     /// are in the report, for the caller to print.
     ///
-    /// Every function of the package's own source counts, not only those
-    /// `main` reaches: a library's `pub fn`s are all entry points, and dead
-    /// code that requests a capability is a finding (fail-closed). A
-    /// dependency's functions count when the package reaches them.
+    /// Every function of the package's own that is compiled into the
+    /// program counts, not only those `main` reaches: a library's `pub fn`s
+    /// are all entry points, and dead code that requests a capability is a
+    /// finding (fail-closed). A dependency's functions count when the
+    /// package reaches them.
     pub fn check(&self) -> anyhow::Result<crate::capcheck::CheckReport> {
         let output = self.build()?;
         let roots = self.check_roots(&output)?;
