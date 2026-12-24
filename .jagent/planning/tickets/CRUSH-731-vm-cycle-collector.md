@@ -28,7 +28,7 @@ The default engines free values by reference counting (`Rc`), which never frees 
 - CPython-style trial deletion over containers registered as `Weak` when they are made: count references between registered containers, keep everything whose `strong_count` is higher (held from outside) and what it reaches, and clear the rest so refcounting frees them.
 - Collect between instructions when the registry has doubled since the last collection (at least 10,000 entries), via one safepoint check in `run_from`'s step loop.
 - Switches for tests and diagnosis: off, stats, stress (environment variables or `Quotas` fields).
-- A prototype exists (not pushed): `crates/crush-vm/src/cycles.rs`, about 330 lines, with one-line registrations in `Value::new_*`, `MAKE_CLOSURE`, `CELL_NEW` and record construction. Expect a small conflict with PR #740's `run_from` loop.
+- Draft PR #744 implements this: `crates/crush-vm/src/cycles.rs`, about 330 lines, with one-line registrations in `Value::new_*`, `MAKE_CLOSURE`, `CELL_NEW` and record construction. Expect a small conflict with PR #740's `run_from` loop.
 - Why not a tracing GC (CRUSH-121's direction): it must find every root, including values held on the Rust stack by host capabilities, other green threads and embedders; trial deletion needs no roots.
 
 ## Files to modify

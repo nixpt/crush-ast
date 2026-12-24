@@ -48,7 +48,7 @@ caps = ["fs.read:/etc/ssl/certs"]
 | 4 | Missing `caps` on a Git dependency is an error; path dependencies get a dated grace period | Breaking for Git dependencies |
 | 5 | Scopes enforced per package (`fs.read:/etc/ssl`), with `--fs-root` folded in | Narrower |
 
-Stages 1 and 2 are prototyped on a local branch (not pushed): `crush_vm::capabilities_used_by_function` / `capabilities_used_by_package`, `Dependency.caps`, `Manifest.grants`, and per-package warnings in `crush-pkg check` with the exact line to add. Nothing is enforced and nothing that passed before fails; 8 end-to-end tests.
+Stages 1 and 2 are in draft PR #742: `crush_vm::capabilities_used_by_function` / `capabilities_used_by_package`, `Dependency.caps`, `Manifest.grants`, and per-package warnings in `crush-pkg check` with the exact line to add. Nothing is enforced and nothing that passed before fails; 8 end-to-end tests.
 
 ## Decisions needed before stage 3
 

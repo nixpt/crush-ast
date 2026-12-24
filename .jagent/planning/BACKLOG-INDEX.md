@@ -340,6 +340,8 @@ zorro-44 Backlog (design PR #290 open).
 
 Filed from one day of review work (perf pass, VM comparison with exosphere's nanovm, study of anomalyco/blood, zandbox review, memory-model study, backlog pass), measured or read at `main` `53807f6`. Existing tickets that already covered an item got a dated "2026-12-23 review notes" section instead of a new ticket: CRUSH-41, 106, 121, 250, 343, 378, 686, zorro-12, zorro-20, zorro-44. Work already in open PRs #735–#740 has no ticket here.
 
+The numbers 720–752 are ticket IDs from `ticket-id`'s series, not GitHub numbers: GitHub issue or PR #723 (for example) is unrelated to CRUSH-723. In these tickets a `#N` is always a GitHub issue or PR and a `CRUSH-N` is always a ticket. PRs that implement tickets from this batch: #742 (CRUSH-733 stages 1–2), #743 (CRUSH-721), #744 (CRUSH-731).
+
 | ID | Title | Effort | Gate |
 |----|-------|--------|------|
 | CRUSH-720 | Decode CVM1 once at load (scheduler, PortableVm) | L | PR #740 |
