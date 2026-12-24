@@ -1464,3 +1464,15 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:00:31-06:00 — CRUSH-751: guards share one panic hook and one set of signal handlers; the hook stays, the handlers go
+
+Reason:
+`TermGuard::install` chained another panic hook and replaced the signal handlers on every call, and nothing was undone on drop (#731). The guards now share both. The last guard puts the previous signal dispositions back, because a host that embeds the SDK owns them again once its `--term` run is over. The panic hook is installed once and stays: `std::panic::take_hook` panics on a panicking thread, which is when a guard is often dropped, and taking it out could remove a hook chained later by someone else. With raw mode off it does nothing.
+
+The debugger shares its terminal with the program it stopped, so `crush-debug --term` suspends raw mode for each of its own reads and writes instead of asking programs to avoid raw mode under the debugger.
+
+Artifacts: crates/crush-lang-sdk/src/term.rs, crates/crush-lang-sdk/src/bin/crush-debug.rs
+
+Author type: agent
+
+

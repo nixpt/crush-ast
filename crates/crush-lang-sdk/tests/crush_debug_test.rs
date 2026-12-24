@@ -302,3 +302,117 @@ fn a_breakpoint_on_a_blank_line_says_where_the_code_is() {
         r.stdout
     );
 }
+
+/// A program in its own directory, for the `crush run` flags below (#731).
+fn program(source: &str) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prog.crush");
+    std::fs::write(&path, source).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    (dir, path)
+}
+
+/// Every long flag in a `--help` text (`--cap <CAP>`, `-L, --lib-path <DIR>`).
+fn flags(help: &str) -> std::collections::BTreeSet<String> {
+    help.lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with('-'))
+        .filter_map(|line| line.split_once("--"))
+        .map(|(_, flag)| flag.split([' ', '=', '[']).next().unwrap().to_string())
+        .collect()
+}
+
+/// #731: crush-debug grants a program's capabilities with the flags `crush run`
+/// takes, so a flag added there must be added here or listed as an exception.
+#[test]
+fn takes_the_flags_crush_run_takes() {
+    const NOT_HERE: [&str; 3] = [
+        "gpu",    // still open in #731
+        "stats",  // a run summary; the debugger has `status`
+        "stdlib", // a no-op kept for old command lines
+    ];
+    let run_help = run(env!("CARGO_BIN_EXE_crush-run"), &["run", "--help"], "");
+    let debug_help = debug(&["--help"], "");
+    let (run_flags, debug_flags) = (flags(&run_help.stdout), flags(&debug_help.stdout));
+    for known in ["cap", "lib-path", "max-wall-ms"] {
+        assert!(run_flags.contains(known), "{run_flags:?}");
+    }
+    let missing: Vec<_> = run_flags
+        .difference(&debug_flags)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(missing, NOT_HERE, "crush-run flags crush-debug lacks");
+}
+
+#[test]
+fn codebase_grants_the_index_capabilities() {
+    let (dir, path) = program("fn main() {\n    print(codebase.callers(\"double\"))\n}\n");
+    let lib = dir.path().join("lib.crush");
+    std::fs::write(
+        &lib,
+        "fn double(x) { return x * 2 }\nfn twice(n) { return double(n) }\n",
+    )
+    .unwrap();
+
+    let refused = debug(&[&path, "--step"], "continue\n");
+    assert!(!refused.ok);
+    assert!(refused.stderr.contains("--codebase"), "{}", refused.stderr);
+
+    let lib = lib.to_str().unwrap();
+    let r = debug(&[&path, "--step", "--codebase", lib], "continue\n");
+    assert!(r.ok, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("twice"), "{}", r.stdout);
+}
+
+#[test]
+fn max_wall_ms_bounds_the_run() {
+    let (_dir, path) = program("fn main() {\n    while true { }\n}\n");
+    let r = debug(
+        &[
+            &path,
+            "--step",
+            "--max-steps",
+            "unlimited",
+            "--max-wall-ms",
+            "100",
+        ],
+        "continue\n",
+    );
+    assert!(
+        r.stdout.contains("wall-clock quota exceeded (100ms)"),
+        "stdout: {}\nstderr: {}",
+        r.stdout,
+        r.stderr
+    );
+}
+
+/// `--tcp` connects out and `--tcp-listen` does not, as in `crush run`.
+#[cfg(feature = "tcp")]
+#[test]
+fn tcp_connects_and_tcp_listen_alone_does_not() {
+    use std::io::Read;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (_dir, path) = program(&format!(
+        "fn main() {{\n    let c = tcp.connect(\"tcp://127.0.0.1:{port}\")\n    \
+         tcp.send(c, \"hi\")\n    tcp.close(c)\n    print(\"sent\")\n}}\n"
+    ));
+
+    let refused = debug(&[&path, "--step", "--tcp-listen"], "continue\n");
+    assert!(!refused.ok);
+    assert!(refused.stderr.contains("--tcp"), "{}", refused.stderr);
+
+    let peer = std::thread::spawn(move || {
+        let mut got = String::new();
+        server.accept().unwrap().0.read_to_string(&mut got).unwrap();
+        got
+    });
+    let r = debug(&[&path, "--step", "--tcp"], "continue\n");
+    assert!(
+        r.stdout.contains("sent"),
+        "stdout: {}\nstderr: {}",
+        r.stdout,
+        r.stderr
+    );
+    assert_eq!(peer.join().unwrap(), "hi");
+}

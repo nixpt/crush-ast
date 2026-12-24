@@ -19,7 +19,7 @@
 //! Commands are read from stdin, so the program's own `io.read` shares it.
 //! Never leave stdin open and unread.
 
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufReader, Cursor, Read, Write};
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -114,6 +114,11 @@ struct Args {
     #[arg(long)]
     akg: bool,
 
+    /// Index these `.crush` files (a directory expands to every `*.crush` below it;
+    /// repeatable) and enable the read-only `codebase.*` capabilities over them.
+    #[arg(long = "codebase", value_name = "FILE_OR_DIR")]
+    codebase: Vec<PathBuf>,
+
     /// Enable process host capability (process.exec).
     #[arg(long)]
     process: bool,
@@ -134,6 +139,23 @@ struct Args {
     #[arg(long, value_name = "N", default_value = "1048576")]
     net_max_response_bytes: usize,
 
+    /// Enable terminal capabilities (term.read_key, term.raw, term.size). The
+    /// debugger takes raw mode off while it waits for a command and puts it back
+    /// when the program goes on; the terminal is restored when the session ends.
+    #[arg(long)]
+    term: bool,
+
+    /// Enable raw TCP client sockets (tcp.connect/send/recv/close/ping/tls_wrap). Separate
+    /// from --net (HTTP only); does not allow tcp.listen/accept.
+    #[arg(long)]
+    tcp: bool,
+
+    /// Enable raw TCP SERVER sockets (tcp.listen/accept, plus send/recv/close/ping on the
+    /// connections they return): the program becomes reachable from other hosts. Does not
+    /// allow outbound tcp.connect; add --tcp for that.
+    #[arg(long = "tcp-listen")]
+    tcp_listen: bool,
+
     /// Enable database host capabilities on this path.
     #[arg(long, value_name = "PATH")]
     db: Option<PathBuf>,
@@ -142,9 +164,15 @@ struct Args {
     #[arg(long)]
     no_stdlib: bool,
 
-    /// Maximum instruction steps.
-    #[arg(long, value_name = "N")]
+    /// Maximum instruction steps, or `unlimited` (default 1000000).
+    #[arg(long, value_name = "N", value_parser = crush_vm::parse_quota_usize)]
     max_steps: Option<usize>,
+
+    /// Wall-clock budget for the whole run in milliseconds, or `unlimited` (default
+    /// 30000). It starts at the program's first step and time spent at the prompt
+    /// counts, so raise it for a long session.
+    #[arg(long, value_name = "MS", value_parser = crush_vm::parse_quota_u64)]
+    max_wall_ms: Option<u64>,
 
     /// Maximum stack slots.
     #[arg(long, value_name = "N")]
@@ -187,6 +215,9 @@ impl Args {
         if let Some(n) = self.max_steps {
             quotas.max_steps = n;
         }
+        if let Some(ms) = self.max_wall_ms {
+            quotas.max_wall_time_ms = ms;
+        }
         if let Some(n) = self.max_stack {
             quotas.max_stack = n;
         }
@@ -201,7 +232,6 @@ impl Args {
 
     /// The program's host capabilities, granted like `crush run` grants them.
     fn host_caps(&self) -> anyhow::Result<crush_vm::HostCaps> {
-        #[allow(unused_mut)]
         let mut builder = HostCapsBuilder::new()
             .polyglot(if self.polyglot {
                 &["python", "javascript", "bash"]
@@ -218,6 +248,12 @@ impl Args {
             .akg(self.akg)
             .process(self.process)
             .crypto(self.crypto);
+        if !self.codebase.is_empty() {
+            builder = builder.codebase(
+                crush_lang_sdk::runtime::index_files(&self.codebase)
+                    .map_err(|e| anyhow::anyhow!("--codebase: {e}"))?,
+            );
+        }
         #[cfg(feature = "graphics")]
         {
             builder = builder.graphics(self.graphics);
@@ -237,6 +273,24 @@ impl Args {
         #[cfg(not(feature = "net"))]
         if self.net {
             eprintln!("warning: --net requires the 'net' feature (not enabled in this build)");
+        }
+        #[cfg(feature = "tcp")]
+        {
+            builder = builder.tcp(self.tcp).tcp_listen(self.tcp_listen);
+        }
+        #[cfg(not(feature = "tcp"))]
+        if self.tcp || self.tcp_listen {
+            eprintln!(
+                "warning: --tcp/--tcp-listen require the 'tcp' feature (not enabled in this build)"
+            );
+        }
+        #[cfg(feature = "term")]
+        {
+            builder = builder.term(self.term);
+        }
+        #[cfg(not(feature = "term"))]
+        if self.term {
+            eprintln!("warning: --term requires the 'term' feature (not enabled in this build)");
         }
         #[cfg(feature = "db")]
         if let Some(path) = &self.db {
@@ -296,6 +350,33 @@ impl std::error::Error for CompileFailed {
     }
 }
 
+/// The debugger's own end of the terminal. A program stopped with
+/// `term.raw(true)` on would leave a prompt with no echo and an Enter that never
+/// ends the line, so raw mode is off for every read and write done here.
+struct Cooked<T>(T);
+
+impl<R: Read> Read for Cooked<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(feature = "term")]
+        let _cooked = crush_lang_sdk::term::suspend_raw();
+        self.0.read(buf)
+    }
+}
+
+impl<W: Write> Write for Cooked<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        #[cfg(feature = "term")]
+        let _cooked = crush_lang_sdk::term::suspend_raw();
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        #[cfg(feature = "term")]
+        let _cooked = crush_lang_sdk::term::suspend_raw();
+        self.0.flush()
+    }
+}
+
 fn run(args: &Args) -> anyhow::Result<()> {
     let visibility = args.visibility()?;
     if !args.breakpoints.is_empty() && !args.step {
@@ -316,7 +397,8 @@ fn run(args: &Args) -> anyhow::Result<()> {
 
     // Refuse before anything runs when the program can request a capability
     // this run doesn't grant, as `crush run` does (CRUSH-243).
-    let preflight = Runtime::with_quotas(args.quotas()).with_host_caps(args.host_caps()?);
+    let mut caps = args.host_caps()?;
+    let preflight = Runtime::with_quotas(args.quotas()).with_host_caps(caps.clone());
     let missing = preflight.missing_grants(&program)?;
     if !missing.is_empty() {
         anyhow::bail!(
@@ -326,7 +408,6 @@ fn run(args: &Args) -> anyhow::Result<()> {
         );
     }
 
-    let mut caps = args.host_caps()?;
     caps.grant_debug(visibility);
     let mut vm = crush_vm::PortableVm::new(program);
     vm.set_host_caps(caps);
@@ -343,11 +424,14 @@ fn run(args: &Args) -> anyhow::Result<()> {
     session.set_line_stepping(is_crush);
     session.set_grant_hint(grant_flag);
 
-    let stdin = std::io::stdin();
-    let input = BufReader::new(Cursor::new(commands).chain(stdin.lock()));
+    // With --term the debugger owns the terminal state, as `crush run` does (#636).
+    #[cfg(feature = "term")]
+    let _term_guard = args.term.then(crush_lang_sdk::term::TermGuard::install);
+
+    let input = BufReader::new(Cursor::new(commands).chain(Cooked(std::io::stdin().lock())));
     match args.message_format {
-        MessageFormat::Text => session.run_repl_io(input, std::io::stdout()),
-        MessageFormat::Json => session.run_ndjson(input, std::io::stdout()),
+        MessageFormat::Text => session.run_repl_io(input, Cooked(std::io::stdout())),
+        MessageFormat::Json => session.run_ndjson(input, Cooked(std::io::stdout())),
     }
 }
 
