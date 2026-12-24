@@ -2236,9 +2236,14 @@ impl Compiler {
                         serde_json::json!({"name": "arr_get", "argc": 2}),
                         meta,
                     ));
-                } else if function == "has_key" || function == "map_get" {
+                } else if (function == "has_key" || function == "map_get")
+                    && !self.local_functions.contains(function)
+                    && !self.declared_vars.contains(function)
+                {
                     // CRUSH-347: has_key(m, k) / map_get(m, k, default),
-                    // lowered to cap_call. Out of line + #[inline(never)]:
+                    // lowered to cap_call. A function or variable of that
+                    // name in the file shadows the builtin (CRUSH-802): the
+                    // names were free before 0.15 and packages define them. Out of line + #[inline(never)]:
                     // this chain is recursive and its debug-build frame is
                     // close to the deep-nesting test's 16 MiB limit — growing
                     // it overflowed deep-nesting-compile on CI. Keep new
