@@ -1147,6 +1147,8 @@ impl Value {
 /// Execution resource limits.
 #[derive(Debug, Clone)]
 pub struct Quotas {
+    /// Step budget. An instruction is one step; a host capability call also
+    /// counts what it declares through [`HostCap::cost`](crate::HostCap::cost).
     pub max_steps: usize,
     pub max_stack: usize,
     pub max_output: usize,
@@ -1277,6 +1279,8 @@ pub struct VmResult {
     /// Kept separate from `output` so a host can redirect the two streams
     /// independently (CRUSH-241).
     pub stderr: String,
+    /// Steps used: instructions executed, plus the declared cost of the host
+    /// capability calls among them ([`HostCap::cost`](crate::HostCap::cost)).
     pub steps: usize,
     pub halted: bool,
     pub stack: Vec<Value>,

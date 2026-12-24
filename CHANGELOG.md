@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(crush-vm): a host capability can declare what a call costs (`HostCap::cost`, CRUSH-800): a
+  fixed number of steps, charged before the call runs, plus a rate per KiB of result. The scheduler
+  and `PortableVm` charge it against `Quotas::max_steps` and include it in `VmResult::steps`. The
+  default is free, so nothing changes for capabilities that declare nothing. A `HostCap` that wraps
+  another handler should forward `cost`, as it does `effects`.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

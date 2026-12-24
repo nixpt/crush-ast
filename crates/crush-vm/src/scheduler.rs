@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use crate::bytecode::{self, *};
 use crate::host::HostCaps;
+use crate::host_cost::charge;
 use crate::vm::{
     Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult, WaitState,
 };
@@ -786,6 +787,14 @@ fn run_from(
                                 Err(e) => crate::transcript::CapOutcome::Error(e),
                             },
                         );
+                        // Its fixed cost was charged when the call started.
+                        let mapped = mapped.and_then(|val| {
+                            if let Some(handler) = host_caps.and_then(|h| h.get(&cap_name)) {
+                                let cost = handler.cost().for_result(&val);
+                                charge(&mut threads[current].steps, 0, cost, quotas)?;
+                            }
+                            Ok(val)
+                        });
                         match mapped {
                             Ok(val) => threads[current].stack.push(val),
                             Err(err) => {
@@ -2040,6 +2049,18 @@ fn execute_one(
                         return Err(e);
                     }
                 };
+                // Before the call: one the budget can't cover never runs.
+                let cost = handler.cost();
+                #[allow(clippy::question_mark)]
+                if let Err(e) = charge(&mut thread.steps, 0, u64::from(cost.fixed), quotas) {
+                    #[cfg(feature = "transcript")]
+                    crate::transcript::active::cap(
+                        cap,
+                        &recorded_args,
+                        crate::transcript::CapOutcome::Error(&e),
+                    );
+                    return Err(e);
+                }
                 match handler.start_async(args, deadline_ms) {
                     crate::host::HostCapPoll::Ready(res) => {
                         let mapped = map_host_cap_result(cap, quotas.max_wall_time_ms, res);
@@ -2052,7 +2073,9 @@ fn execute_one(
                                 Err(e) => crate::transcript::CapOutcome::Error(e),
                             },
                         );
-                        push!(mapped?);
+                        let value = mapped?;
+                        charge(&mut thread.steps, 0, cost.for_result(&value), quotas)?;
+                        push!(value);
                     }
                     crate::host::HostCapPoll::Pending { op, wake_at } => {
                         return Ok(StepAction::ParkCap {
