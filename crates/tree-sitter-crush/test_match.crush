@@ -1,4 +1,5 @@
-// expect-error: [runtime] Undefined variable: Point
+// expect: exact match
+// expect: ten
 struct Point { x, y }
 
 let p = Point { x: 10, y: 20 };
