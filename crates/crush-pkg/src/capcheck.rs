@@ -77,9 +77,30 @@ pub struct PackageUse {
 #[derive(Debug, Clone, Default)]
 pub struct DepInfo {
     pub name: String,
-    /// Every route to it from the root, as dependency names from a direct
-    /// dependency of the root to it (`DepResolution::chains`).
+    /// Whether the root lists it itself (`DepResolution::direct`).
+    pub direct: bool,
+    /// The dependencies that list it (`DepResolution::parents`).
+    pub parents: Vec<String>,
+    /// A few routes to it from the root, shortest first, for messages
+    /// (`DepResolution::chains`; not every route).
     pub chains: Vec<Vec<String>>,
+}
+
+/// Whether `via` is a real route from the root: its first name is a direct
+/// dependency of the root, and each name lists the next one. Answered from
+/// each package's parents, so it costs `via.len()` lookups however many
+/// routes the graph has.
+fn is_chain(via: &[String], deps: &BTreeMap<&str, &DepInfo>) -> bool {
+    let Some(first) = via.first() else {
+        return false;
+    };
+    if !deps.get(first.as_str()).is_some_and(|d| d.direct) {
+        return false;
+    }
+    via.windows(2).all(|w| {
+        deps.get(w[1].as_str())
+            .is_some_and(|d| d.parents.iter().any(|p| p == &w[0]))
+    })
 }
 
 /// The program id the compiler gives a crush-pkg dependency's code
@@ -115,6 +136,7 @@ pub fn diff_packages(
     };
     let mut findings = Vec::new();
     let mut rows = Vec::new();
+    let by_name: BTreeMap<&str, &DepInfo> = deps.iter().map(|d| (d.name.as_str(), d)).collect();
 
     let quote = |v: &[String]| {
         v.iter()
@@ -149,10 +171,7 @@ pub fn diff_packages(
             });
             continue;
         }
-        let real = deps
-            .iter()
-            .any(|d| &d.name == last && d.chains.contains(&g.via));
-        if !real {
+        if !is_chain(&g.via, &by_name) {
             findings.push(CapFinding {
                 level: Level::Warning,
                 capability: last.clone(),
@@ -176,7 +195,7 @@ pub fn diff_packages(
                 }
             }
         };
-        if dep.chains.iter().any(|c| c.len() == 1)
+        if dep.direct
             && let Some(caps) = manifest
                 .dependencies
                 .iter()
@@ -186,7 +205,7 @@ pub fn diff_packages(
             add(caps);
         }
         for g in &manifest.grants {
-            if g.via.len() > 1 && g.via.last() == Some(&dep.name) && dep.chains.contains(&g.via) {
+            if g.via.len() > 1 && g.via.last() == Some(&dep.name) && is_chain(&g.via, &by_name) {
                 add(&g.caps);
             }
         }
@@ -240,8 +259,7 @@ pub fn diff_packages(
         let limit = limit_of(dep);
         let shortest = dep
             .chains
-            .iter()
-            .min_by_key(|c| c.len())
+            .first()
             .cloned()
             .unwrap_or_else(|| vec![dep.name.clone()]);
         let fix = |caps: &[String]| {

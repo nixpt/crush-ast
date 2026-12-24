@@ -221,3 +221,177 @@ fn a_method_of_a_dependency_kind_counts_for_the_dependency() {
     assert!(out.status.success(), "{all}");
     assert!(all.contains("lib: uses fs.cat; limit: none given"), "{all}");
 }
+
+/// Review of #742: walking every route through a layered diamond was
+/// exponential. 30 layers (60 packages, 2^30 routes to the last pair) must
+/// resolve in bounded time.
+#[test]
+fn a_deep_layered_diamond_resolves_in_bounded_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    const LAYERS: usize = 30;
+    for i in (1..=LAYERS).rev() {
+        let deps = if i == LAYERS {
+            String::new()
+        } else {
+            format!(
+                "[[dependencies]]\nname = \"a{n}\"\npath = \"../a{n}\"\n\n[[dependencies]]\nname = \"b{n}\"\npath = \"../b{n}\"\n",
+                n = i + 1
+            )
+        };
+        for side in ["a", "b"] {
+            package(
+                tmp.path(),
+                &format!("{side}{i}"),
+                &deps,
+                &format!("pub fn f{side}{i}() {{\n    return {i}\n}}\n"),
+            );
+        }
+    }
+    let app = package(
+        tmp.path(),
+        "app",
+        "[[dependencies]]\nname = \"a1\"\npath = \"../a1\"\n\n[[dependencies]]\nname = \"b1\"\npath = \"../b1\"\n",
+        "import a1\n\nfn main() {\n    io.print(a1.fa1())\n}\n",
+    );
+    let start = std::time::Instant::now();
+    let out = crush_pkg(&app, &["check"]);
+    let took = start.elapsed();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        took < std::time::Duration::from_secs(20),
+        "check took {took:?} on {LAYERS} layers"
+    );
+}
+
+/// Two routes to one package, each granting something different: it gets
+/// both.
+#[test]
+fn a_diamond_gets_the_union_of_its_grants() {
+    let tmp = tempfile::tempdir().unwrap();
+    package(
+        tmp.path(),
+        "leaf",
+        "",
+        "pub fn both(p) {\n    return fs.cat(p) + env.get(\"HOME\")\n}\n",
+    );
+    for side in ["left", "right"] {
+        package(
+            tmp.path(),
+            side,
+            "[[dependencies]]\nname = \"leaf\"\npath = \"../leaf\"\n",
+            &format!("import leaf\n\npub fn go_{side}(p) {{\n    return leaf.both(p)\n}}\n"),
+        );
+    }
+    let app = package(
+        tmp.path(),
+        "app",
+        "[capabilities]\nrequired = [\"fs.cat\", \"env.get\"]\n\n\
+         [[dependencies]]\nname = \"left\"\npath = \"../left\"\n\n\
+         [[dependencies]]\nname = \"right\"\npath = \"../right\"\n\n\
+         [[grants]]\nvia = [\"left\", \"leaf\"]\ncaps = [\"fs.cat\"]\n\n\
+         [[grants]]\nvia = [\"right\", \"leaf\"]\ncaps = [\"env.get\"]\n",
+        "import left\nimport right\n\nfn main() {\n    io.print(left.go_left(\"x\"))\n    io.print(right.go_right(\"x\"))\n}\n",
+    );
+    let out = crush_pkg(&app, &["check"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(!all.contains("warning:"), "{all}");
+    assert!(
+        all.contains("leaf: uses env.get, fs.cat; limit: fs.cat, env.get"),
+        "{all}"
+    );
+}
+
+#[test]
+fn empty_caps_reads_as_none_and_json_lists_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(tmp.path(), "caps = []\n");
+    let out = crush_pkg(&app, &["check"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(
+        all.contains("reader: uses fs.cat; limit: none (caps = [])"),
+        "{all}"
+    );
+
+    let out = crush_pkg(&app, &["--message-format", "json", "check"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let infos: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["code"] == "E-CAPS" && v["level"] == "info")
+        .map(|v| v["message"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        infos
+            .iter()
+            .any(|m| m.contains("reader: uses fs.cat; limit: none (caps = [])")),
+        "{infos:?}"
+    );
+}
+
+#[test]
+fn strict_mode_keeps_the_new_findings_as_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(tmp.path(), "");
+    let out = crush_pkg(&app, &["--message-format", "strict", "check"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        warnings(&out)
+            .iter()
+            .any(|m| m.contains("dependency `reader` uses \"fs.cat\"")),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn caps_in_concatenation_mode_are_warned() {
+    let tmp = tempfile::tempdir().unwrap();
+    package(
+        tmp.path(),
+        "util",
+        "",
+        "fn load(path) {\n    return fs.cat(path)\n}\n",
+    );
+    let app = package(
+        tmp.path(),
+        "app",
+        "[capabilities]\nrequired = [\"fs.cat\"]\n\n[[dependencies]]\nname = \"util\"\npath = \"../util\"\ncaps = [\"fs.cat\"]\n",
+        "fn main() {\n    io.print(load(\"notes.txt\"))\n}\n",
+    );
+    let out = crush_pkg(&app, &["check"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(all.contains("per-dependency caps have no effect"), "{all}");
+}
+
+#[test]
+fn code_from_a_library_directory_is_warned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("libdir");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("shelf.crush"),
+        "pub fn read(p) {\n    return fs.cat(p)\n}\n",
+    )
+    .unwrap();
+    let app = package(
+        tmp.path(),
+        "app",
+        "[capabilities]\nrequired = [\"fs.cat\"]\n",
+        "import shelf\n\nfn main() {\n    io.print(shelf.read(\"x\"))\n}\n",
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_crush-pkg"))
+        .args(["check"])
+        .current_dir(&app)
+        .env("CRUSH_PATH", &lib)
+        .output()
+        .expect("spawn crush-pkg");
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(
+        all.contains("a library directory, not a dependency"),
+        "{all}"
+    );
+}

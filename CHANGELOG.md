@@ -11,11 +11,6 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
-- feat(crush-pkg): `crush-pkg check` reports what each dependency's own code uses, next to a
-  limit set with `caps = [...]` on a `[[dependencies]]` entry or a root `[[grants]]` row for a
-  dependency of a dependency. Warnings only; nothing is enforced. `crush_vm` gains
-  `capabilities_used_by_function` and `capabilities_used_by_package`.
-
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
