@@ -17,7 +17,7 @@ ROADMAP.md, and CRUSH-317. The status board is `planning/BACKLOG-INDEX.md`; 1.0 
 
 - [ ] #258 `@capabilities` ignored by crushc · #261 ungranted AI op → null (CRUSH-234)
 - [ ] CRUSH-110 `import` · CRUSH-219 catchable runtime errors on every engine · CRUSH-211 conformance in CI
-- [ ] CRUSH-343 lexer: unknown operator characters become identifiers
+- [x] CRUSH-343 lexer: unknown operator characters become identifiers
 - [ ] Runtime errors carry no source position (pc → source map; CRUSH-190)
 - [ ] CRUSH-34 spawn/await/yield: commits 2–3
 

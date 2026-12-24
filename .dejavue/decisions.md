@@ -1464,3 +1464,14 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:25:00-06:00 — [TACTICAL] [ADOPTED] An unknown character is refused by the lexer and named by code point when it can't be read (CRUSH-343)
+
+Reason:
+The lexer has no catch-all token: a character outside the language is an error at its own position, never an identifier for semantics to trip over later (`Undefined variable: &`, and #450's silent assignment to a variable called `&`). CRUSH-378 removed the last fallback; the rule is now pinned over all of Unicode. The message quotes the character, adds `U+XXXX` outside ASCII because the usual culprits are look-alikes from a paste (en dash, curly quotes), and prints only the code point for control, format and combining characters, which show as nothing.
+
+Artifacts: crates/crush-frontend/src/parser/lexer.rs, crates/crush-frontend/tests/unknown_characters.rs
+
+Author type: agent
+
+Rejected alternatives:
+- **Suggest the ASCII look-alike (`did you mean -?`)**: needs a confusables table for a message the code point already explains.
