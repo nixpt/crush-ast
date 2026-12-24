@@ -302,6 +302,27 @@ impl std::fmt::Display for Token {
     }
 }
 
+/// Name a character the language has no token for, so the reader can tell
+/// which one it is (CRUSH-343). ASCII is quoted (`` `$` ``); anything else
+/// also gets its code point, because the usual culprits look like something
+/// legal (`\u{2013}` for `-`, `\u{201C}` for `"`). A character with
+/// nothing to show (a control, format or combining character) is named by its
+/// code point alone.
+fn describe_char(ch: char) -> String {
+    let code = format!("U+{:04X}", ch as u32);
+    // `escape_debug` rewrites control, format and combining characters. It
+    // also escapes a backslash, which prints fine.
+    if ch != '\\' && ch.escape_debug().ne([ch]) {
+        code
+    } else if ch == '`' {
+        "'`'".to_string()
+    } else if ch.is_ascii() {
+        format!("`{ch}`")
+    } else {
+        format!("`{ch}` ({code})")
+    }
+}
+
 /// Lexer for Crush language
 pub struct Lexer {
     input: Vec<char>,
@@ -1564,7 +1585,7 @@ impl Lexer {
                 Err(ParseError::UnexpectedToken {
                     line,
                     col,
-                    msg: format!("Unexpected character: {}", ch),
+                    msg: format!("Unexpected character: {}", describe_char(ch)),
                 })
             }
         }

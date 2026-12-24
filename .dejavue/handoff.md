@@ -16,6 +16,5 @@ Updated: 2026-10-31 (vega). Earlier handoffs are in git history.
 
 - First `cargo publish` of the 15 never-published crates (walkers are still being worked on — hold
   until that settles), then Trusted Publishing for each on crates.io.
-- CRUSH-343 (lexer turns unknown operator characters into identifiers).
 - Runtime errors have no source position (no pc → source map).
 - The 1.0 criteria's ❌ list (R1 first, then S1/S3/S5/S6, L1/L5/L7, Q5/Q7/Q8, D2).
