@@ -104,6 +104,20 @@ impl<'a> Visitor<'a> {
                 Ok(vec![])
             }
             "declaration" => {
+                // A static local keeps its value between calls; lowered as a
+                // plain local it started over each time.
+                if inside_function(node)
+                    && node.children(&mut node.walk()).any(|c| {
+                        c.kind() == "storage_class_specifier"
+                            && self.base.text(c).is_ok_and(|t| t == "static")
+                    })
+                {
+                    anyhow::bail!(
+                        "C `static` local variable is not supported yet (line {}): `{}`",
+                        node.start_position().row + 1,
+                        self.base.text(node)?.chars().take(60).collect::<String>()
+                    );
+                }
                 let mut decls = Vec::new();
                 for child in node.children(&mut node.walk()) {
                     if child.kind() == "init_declarator" {
@@ -1150,6 +1164,10 @@ impl<'a> Visitor<'a> {
             self.base.text(node)
         }
     }
+}
+
+fn inside_function(node: Node) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent()).any(|n| n.kind() == "function_definition")
 }
 
 /// `cond ? 1 : 0` — C truth values are ints.
