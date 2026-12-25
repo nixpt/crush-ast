@@ -184,7 +184,7 @@ where
 }
 
 /// The string a value holds, inline or in the arena.
-pub fn rtv_str<'a>(v: &'a RuntimeValue, arena: &'a Arena) -> Option<&'a str> {
+pub(super) fn rtv_str<'a>(v: &'a RuntimeValue, arena: &'a Arena) -> Option<&'a str> {
     match v {
         RuntimeValue::String(s) => Some(s),
         RuntimeValue::Ref(idx) => match arena.get(*idx) {
