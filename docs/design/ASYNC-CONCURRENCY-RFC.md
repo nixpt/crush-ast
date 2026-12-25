@@ -242,15 +242,13 @@ scheduler + non-blocking I/O loop, and `thread.join` / `xchan.*` integrate seaml
   `recv` with timeout, catchable send-on-closed, deadlock reported as a `VmError`,
   closed-channel reclamation, and `Record` method preservation.
 - **Cancellation & structured concurrency:**
-  - **Lexical `scope { ... }` (part of #176, PR #656):** Joins every `spawn` written
-    directly inside the `scope { ... }` block before scope exit (normal exit, `throw`,
-    `return`, `break`, `continue`) and evaluates to their results in spawn order.
-    *Known limits (lexical v1):* only `spawn` calls written directly inside the scope
-    block are joined — tasks spawned by a helper function or lambda called from inside
-    the scope are not joined, and a child's `throw` is not caught by a `try` around the
-    scope (same as plain `await`).
-  - **Remaining (#176 follow-up):** Dynamic (runtime) per-task scope membership,
-    child-error propagation, and cooperative task cancellation (`task.cancel`) building
+  - **`scope { ... }` (part of #176, PR #656 and follow-up):** Membership is dynamic. A
+    `spawn` that the scope's task runs while the scope is open, including from a helper
+    function or lambda, is joined before scope exit (normal exit, `throw`, `return`,
+    `break`, `continue`). On a normal exit the scope evaluates to the results in spawn
+    order, and a child's unhandled error is raised from the scope, so a surrounding `try`
+    catches it. A `spawn` made inside a child task is not joined by the parent's scope.
+  - **Remaining (#176 follow-up):** Cooperative task cancellation (`task.cancel`) building
     on `WaitState` (and `AtomicBool` for OS workers).
 
 ### 4.4 Release Note — `spawn` + `time.sleep` Output Order
