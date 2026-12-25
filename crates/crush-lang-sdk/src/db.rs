@@ -3,10 +3,9 @@
 //! Enabled by the `db` cargo feature. Provides SQLite query/execute via
 //! `rusqlite`, bound to a single database path.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crush_vm::vm::Value;
+use crush_vm::vm::{MapStore, Value};
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
 use rusqlite::{Connection, types::ValueRef};
 
@@ -145,13 +144,10 @@ impl HostCap for DbQueryCap {
             .collect();
         let rows = stmt
             .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                let mut map = HashMap::new();
+                let mut map = MapStore::new(); // column order
                 for (i, col) in cols.iter().enumerate() {
-                    // **Canonical path**: per-cell `ValueRef ->
-                    // crush_vm::vm::Value` via `value_ref_to_crush_value`
-                    // — no `serde_json::Value` intermediate, no AST
-                    // construction. Row composition happens directly
-                    // in typed `HashMap<String, Value>` space.
+                    // Each cell goes straight to a `crush_vm::vm::Value`
+                    // (no JSON step in between).
                     map.insert(col.clone(), value_ref_to_crush_value(row.get_ref(i)?)?);
                 }
                 Ok(map)
@@ -161,16 +157,8 @@ impl HostCap for DbQueryCap {
         let mut out = Vec::new();
         for row in rows {
             let row = row.map_err(|e| format!("db.query row: {e}"))?;
-            // **Canonical composition**: each row is already a typed
-            // `HashMap<String, Value>` after `value_ref_to_crush_value`
-            // hydrates each cell in the column callback above. Wrap
-            // in the canonical `Rc<RefCell<HashMap<String, Value>>>`
-            // shared-cell shape via `Value::new_map`. **Public output
-            // TYPE CHANGED** from `Value::Str(JSON-envelope)` to
-            // `Value::Map` — downstream consumers access columns
-            // directly via `m["col"]` instead of `json.parse(...)`.
-            // Blob fidelity is preserved (legacy `"bytes:<len>"`
-            // opaque token is gone).
+            // A `Value::Map` with the columns in SELECT order; read them with
+            // `m["col"]`.
             out.push(Value::new_map(row));
         }
         Ok(Some(Value::new_array(out)))
@@ -271,6 +259,25 @@ mod tests {
                 Value::Int(n) => assert!(n >= 1, "id should be >= 1, got {n}"),
                 other => panic!("expected Value::Int id, got {other:?}"),
             }
+        }
+    }
+
+    /// Issue #770: a row iterates in SELECT column order on every run.
+    #[test]
+    fn query_rows_keep_column_order() {
+        let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+        let query = DbQueryCap::new(conn);
+        let sql = "SELECT 1 AS z, 2 AS y, 3 AS x, 4 AS w, 5 AS v, 6 AS u";
+        for _ in 0..8 {
+            let out = query.call(vec![Value::Str(sql.to_string())]).unwrap();
+            let Some(Value::Array(rows)) = out else {
+                panic!("expected rows, got {out:?}");
+            };
+            let Value::Map(row) = rows.borrow()[0].clone() else {
+                panic!("expected a map row");
+            };
+            let keys: Vec<String> = row.borrow().keys().cloned().collect();
+            assert_eq!(keys, ["z", "y", "x", "w", "v", "u"]);
         }
     }
 
