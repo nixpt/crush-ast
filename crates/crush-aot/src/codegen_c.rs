@@ -1367,6 +1367,15 @@ static bool _obj_get_opt(CrushObject* obj, const char* key, Value* out) {
     return false;
 }
 
+/* Exact int == float, as on the VMs: the int is never rounded to double.
+   NaN, the infinities and anything outside int64 fail the range test, so the
+   cast is defined; a fraction fails the round trip. */
+static inline int _int_eq_float(int64_t i, double f) {
+    if (!(f >= -9223372036854775808.0 && f < 9223372036854775808.0)) return 0;
+    int64_t t = (int64_t)f;
+    return (double)t == f && t == i;
+}
+
 /* Deep structural equality — mirrors crush-vm `Value::eq` (IndexMap/Vec
    PartialEq). Maps (TAG_OBJECT) compare key set + value, order-insensitive;
    arrays (TAG_ARRAY) compare length + elementwise, order-sensitive. Cross-type
@@ -1378,9 +1387,9 @@ static bool _obj_get_opt(CrushObject* obj, const char* key, Value* out) {
 static bool _value_eq(Value a, Value b) {
     if (a.tag == TAG_INT && b.tag == TAG_INT) return a.i == b.i;
     if (_is_num(a) && _is_num(b)) {
-        double fa = (a.tag == TAG_INT) ? (double)a.i : a.f;
-        double fb = (b.tag == TAG_INT) ? (double)b.i : b.f;
-        return fa == fb;
+        if (a.tag == TAG_INT) return _int_eq_float(a.i, b.f);
+        if (b.tag == TAG_INT) return _int_eq_float(b.i, a.f);
+        return a.f == b.f;
     }
     if (a.tag == TAG_STRING && b.tag == TAG_STRING) return strcmp(a.s, b.s) == 0;
     if (a.tag == TAG_BOOL && b.tag == TAG_BOOL) return a.b == b.b;

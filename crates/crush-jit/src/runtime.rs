@@ -186,9 +186,9 @@ fn jit_immediate_eq(a: JitValue, b: JitValue) -> bool {
     } else if let (Some(x), Some(y)) = (a.to_float(), b.to_float()) {
         x == y
     } else if let (Some(x), Some(y)) = (a.to_int(), b.to_float()) {
-        x as f64 == y
+        crush_vm::value::int_eq_float(x, y)
     } else if let (Some(x), Some(y)) = (a.to_float(), b.to_int()) {
-        x == y as f64
+        crush_vm::value::int_eq_float(y, x)
     } else if let (Some(x), Some(y)) = (a.to_bool(), b.to_bool()) {
         x == y
     } else {
@@ -1816,4 +1816,19 @@ fn wrap_index(idx: i64, len: usize) -> Option<usize> {
     let ilen = i64::try_from(len).ok()?;
     let i = if idx < 0 { idx.checked_add(ilen)? } else { idx };
     (0..ilen).contains(&i).then_some(i as usize)
+}
+
+#[cfg(test)]
+mod immediate_eq_tests {
+    use super::{JitValue, jit_immediate_eq};
+
+    /// The arena-less fallback follows the VM's exact `int == float`.
+    #[test]
+    fn int_float_both_orders() {
+        for (i, f, want) in [(2, 2.0, true), (2, 2.5, false), (0, -0.0, true)] {
+            let (a, b) = (JitValue::int(i), JitValue::float(f));
+            assert_eq!(jit_immediate_eq(a, b), want, "{i} == {f}");
+            assert_eq!(jit_immediate_eq(b, a), want, "{f} == {i}");
+        }
+    }
 }

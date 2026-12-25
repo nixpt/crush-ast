@@ -247,14 +247,20 @@ impl std::fmt::Display for RuntimeValue {
 
 // From impls removed as they require Arena for complex types.
 
+pub use crate::int_eq_core::int_eq_float;
+
+/// Source of [`int_eq_float`] (std only), embedded verbatim by Rust AOT.
+pub const INT_EQ_FLOAT_SOURCE: &str = include_str!("int_eq_core.rs");
+
 /// Canonical structural equality for the `RuntimeValue` + `Arena`
 /// representation shared by FastVM and the JIT.
 ///
 /// This mirrors `Value`'s `PartialEq` (the interpreter reference,
 /// `crate::vm::Value`) so `EQ`/`NE` cannot drift across engines (CRUSH-215):
 ///
-/// * `Int`/`Float` compare numerically across types (`2 == 2.0`); `Bool` is
-///   never coerced to a number, so `true == 1` is `false`.
+/// * `Int`/`Float` compare exactly across types (`2 == 2.0`, see
+///   [`int_eq_float`]); `Bool` is never coerced to a number, so `true == 1`
+///   is `false`.
 /// * Strings compare by value whether stored inline (`RuntimeValue::String`)
 ///   or in the arena (`Object::Str`).
 /// * Arrays, tuples, lists, vectors and sets compare element-wise; maps
@@ -272,7 +278,7 @@ pub fn runtime_value_eq(a: &RuntimeValue, b: &RuntimeValue, arena: &Arena) -> bo
         (RuntimeValue::Int(x), RuntimeValue::Int(y)) => x == y,
         (RuntimeValue::Float(x), RuntimeValue::Float(y)) => x == y,
         (RuntimeValue::Int(x), RuntimeValue::Float(y))
-        | (RuntimeValue::Float(y), RuntimeValue::Int(x)) => *x as f64 == *y,
+        | (RuntimeValue::Float(y), RuntimeValue::Int(x)) => int_eq_float(*x, *y),
         _ => {
             // Strings may be inline or arena-allocated; compare by value
             // before falling through to the object-kind comparison.
@@ -357,6 +363,48 @@ fn map_eq(
 
 #[cfg(test)]
 mod eq_tests {
+    #[test]
+    fn int_eq_float_is_exact() {
+        const P53: i64 = 1 << 53;
+        const P63: f64 = 9_223_372_036_854_775_808.0;
+        for (i, f, want) in [
+            (2, 2.0, true),
+            (2, 2.5, false),
+            (-2, -2.0, true),
+            (0, 0.0, true),
+            (0, -0.0, true),
+            (0, f64::MIN_POSITIVE, false),
+            (P53, 9_007_199_254_740_992.0, true),
+            (P53 + 1, 9_007_199_254_740_992.0, false),
+            (-P53 - 1, -9_007_199_254_740_992.0, false),
+            (i64::MAX, P63, false),
+            (i64::MIN, -P63, true),
+            (i64::MIN + 1, -P63, false),
+            (i64::MIN, P63, false),
+            (i64::MAX, 1e300, false),
+            (i64::MIN, -1e300, false),
+            (0, f64::NAN, false),
+            (i64::MAX, f64::INFINITY, false),
+            (i64::MIN, f64::NEG_INFINITY, false),
+        ] {
+            assert_eq!(int_eq_float(i, f), want, "{i} == {f:?}");
+        }
+    }
+
+    /// Round trip over every power of two and its neighbours: the float an
+    /// int converts to equals that int exactly when nothing was rounded.
+    #[test]
+    fn int_eq_float_matches_exact_conversion() {
+        for shift in 0..63u32 {
+            for delta in [-1i64, 0, 1] {
+                for i in [(1i64 << shift) + delta, -(1i64 << shift) + delta] {
+                    let f = i as f64;
+                    assert_eq!(int_eq_float(i, f), f as i128 == i as i128, "{i} {f:?}");
+                }
+            }
+        }
+    }
+
     use super::*;
     use crate::memory::{Arena, Object};
     use std::collections::HashMap;
@@ -377,6 +425,10 @@ mod eq_tests {
         // Int/Float compare numerically across types; NaN is never equal.
         assert!(runtime_value_eq(&Int(2), &Float(2.0), &a));
         assert!(!runtime_value_eq(&Int(2), &Float(2.5), &a));
+        let big = Float(9_007_199_254_740_992.0); // 2^53
+        assert!(runtime_value_eq(&Int(1 << 53), &big, &a));
+        assert!(!runtime_value_eq(&Int((1 << 53) + 1), &big, &a));
+        assert!(!runtime_value_eq(&big, &Int((1 << 53) + 1), &a));
         assert!(!runtime_value_eq(&Float(f64::NAN), &Float(f64::NAN), &a));
         // Different kinds are unequal.
         assert!(!runtime_value_eq(&Null, &Int(0), &a));
