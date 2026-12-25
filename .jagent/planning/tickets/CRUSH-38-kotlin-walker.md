@@ -3,15 +3,26 @@
 | Field | Value |
 |-------|-------|
 | **ID** | CRUSH-38 |
-| **Title** | Kotlin tree-sitter walker + KotlinAdapter registry entry (M6 second tier-2 walker; shares tree-sitter-java grammar with CRUSH-37) |
+| **Title** | Kotlin tree-sitter walker + `KotlinAdapter` registry entry (M6 second tier-2 walker) |
 | **Hash** | (to be populated when in-progress work commits) |
-| **Status** | Backlog — ready to begin after CRUSH-37 Commit 1 (`9708954`) + Cargo.lock chore (`d2cda40`) lands the Java skeleton; CRUSH-37 Commit 2 (real Java parsing) is NOT a hard prereq because Kotlin can use `tree-sitter-kotlin` (a separate crate) directly without depending on the Java parser. |
+| **Status** | In review: `crates/crush-lang-kotlin`, stacked on CRUSH-37 (#767) |
 | **Phase** | M6 — Walker parity & multi-language completeness |
-| **Assignee** | Buffy |
+| **Assignee** | bhasha |
 | **Depends on** | CRUSH-36 Sub-Commit 1 (`9d3c6f0`) — `Frontend: LanguageAdapter` supertrait-tie + Fix #6 blanket. CRUSH-37 Commit 1 (`9708954`) — the canonical pattern (3-type architecture + F1/F2/F3 process notes) for any new walker crate. |
 | **Blocks** | CRUSH-39 (walker→AOT for all 12+ walkers — Kotlin makes the count 13). Also: CRUSH-SCALA (Scala walker, dialect of Kotlin on JVM; same grammar family). |
 | **Estimated effort** | ~10h work, ~3 commits (Commit 1 skeleton + KotlinWalker + KotlinAdapter + KotlinFrontend + 3 active tests + workspace registration; Commit 2 real Kotlin AST → CAST IR + end-to-end test + 5 differential fixtures; Commit 3 docs + cross-references). |
-| **Branch** | `agent/buffy/M2-JIT-PHASES-2-4` |
+| **Branch** | `task/CRUSH-38` |
+
+## Corrections (2026-12-25)
+
+The text below is the original plan. Where it differs, this holds:
+
+- `tree-sitter-kotlin` is its own grammar. It is not a fork of
+  `tree-sitter-java` and shares nothing with it. The walker reuses the Java
+  walker's lowering structure only.
+- The grammar used is `tree-sitter-kotlin-ng` 1.1.0.
+- The delivered subset and tests are those in the crate's README, in one PR,
+  not the three commits, lambda/class fixtures and `crush-diff` run planned below.
 
 ## Why this exists
 

@@ -12,6 +12,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [Unreleased]
 
 ### Added
+- A Kotlin walker, `crush-lang-kotlin` (tree-sitter-kotlin-ng), lowering a stated
+  subset to CAST: top-level functions, `val`/`var` of `Int`/`Long`/`Double`/
+  `Boolean`/`String` and arrays of those, `if` as statement and expression,
+  `while`, `for` over ranges and arrays, string templates and `print`/`println`.
+  `Int` arithmetic wraps at 32 bits. Anything outside the subset is a compile
+  error naming the construct and the line (CRUSH-38).
 - The Java walker parses real Java (tree-sitter-java) and lowers a stated subset
   to CAST: one class of static methods, `int`/`long`/`double`/`boolean`/`String`
   and one-dimensional arrays, control flow, static calls, concatenation and
