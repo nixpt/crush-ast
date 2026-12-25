@@ -136,7 +136,7 @@ fn parse_value(s: &str, depth: usize) -> Value {
         if inner.is_empty() {
             return Value::new_map(std::collections::HashMap::new());
         }
-        let mut map = std::collections::HashMap::new();
+        let mut map = crush_vm::vm::MapStore::new(); // text order
         for pair in split_top_level(inner, ',') {
             if let Some((k, v)) = split_first_top_level(pair.trim(), ':') {
                 map.insert(k.trim().to_string(), parse_value(v.trim(), depth + 1));

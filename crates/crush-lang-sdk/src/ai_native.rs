@@ -11,7 +11,7 @@
 //! `crush-diff` differential harness can assert byte-for-byte parity
 //! across scheduler, portable_vm, fastvm, AOT-Rust, and AOT-C output.
 //!
-//! The Map is the runtime `Value::Map(Rc<RefCell<HashMap<String, Value>>>)`,
+//! The Map is the runtime `Value::Map(Rc<RefCell<MapStore>>)`,
 //! NOT a serialized JSON blob — callers iterate it with `m.borrow().get(&k)`
 //! matching the existing `crush-lang-sdk::codebase` cap-shape idiom
 //! (`crates/crush-lang-sdk/src/codebase.rs:750+`).
@@ -27,7 +27,6 @@ pub mod toolchain;
 
 use crush_vm::vm::Value;
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
-use std::collections::HashMap;
 
 /// All 10 `ai_native.<kind>` caps registered.
 ///
@@ -99,11 +98,13 @@ pub const KINDS: &[&str] = &[
 /// comparing `ai_native.query()` output to `codebase.modules()` output
 /// use the same descendant-pattern.
 fn stub_map(kind: &str, args: &[Value]) -> Value {
-    let mut obj: HashMap<String, Value> = HashMap::with_capacity(3);
-    obj.insert("ok".to_string(), Value::Bool(true));
-    obj.insert("kind".to_string(), Value::Str(kind.to_string()));
-    obj.insert("echo".to_string(), Value::new_array(args.to_vec()));
-    Value::new_map(obj)
+    // Maps keep insertion order, so build from an array: the printed form is
+    // the same on every run (#770), in the order the AOT stubs use.
+    Value::new_map([
+        ("ok".to_string(), Value::Bool(true)),
+        ("kind".to_string(), Value::Str(kind.to_string())),
+        ("echo".to_string(), Value::new_array(args.to_vec())),
+    ])
 }
 
 /// Single-cap declaration. CRUSH-156: a cap receives `[payload, operands…]`

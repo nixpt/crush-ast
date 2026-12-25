@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(sdk): maps returned by host caps print in the same key order on every run (#770): the
+  `ai_native.*`, `concurrency_native.*` and `dom_native.*` stubs (`ok`, `kind`, `echo`, as the
+  AOT stubs already do), `net.http_request` results and their `headers` (as the server sent them),
+  `db.query` rows (column order) and `text_as_value` (order of the text). They were built through a
+  `HashMap`, whose order changes from run to run.
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
