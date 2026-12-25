@@ -30,6 +30,7 @@ pub mod fastvm;
 pub mod float_text;
 pub mod float_text_core;
 pub mod host;
+pub mod int_eq_core;
 pub mod io_print;
 pub mod io_read;
 pub mod js_core;

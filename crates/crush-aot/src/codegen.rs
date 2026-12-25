@@ -654,18 +654,14 @@ fn is_numeric_rtv(v: &RuntimeValue) -> bool {
 #[inline(always)]
 fn bin_cmp_eq_ne(stack: &mut Vec<RuntimeValue>, is_eq: bool) {
     let (a, b) = pop2(stack);
-    let r = if is_numeric_rtv(&a) && is_numeric_rtv(&b) {
-        if is_eq {
-            cmp_numeric(&a, &b, |a, b| a == b, |a, b| a == b)
-        } else {
-            cmp_numeric(&a, &b, |a, b| a != b, |a, b| a != b)
-        }
-    } else {
-        // eq/ne use RuntimeValue::PartialEq which handles all types correctly:
-        // strings, bools, nulls, and cross-type returns false.
-        if is_eq { a == b } else { a != b }
+    // Int/Float compare exactly; RuntimeValue::PartialEq handles the rest:
+    // same types by value, and every other cross-type pair is false.
+    let eq = match (&a, &b) {
+        (RuntimeValue::Int(x), RuntimeValue::Float(y))
+        | (RuntimeValue::Float(y), RuntimeValue::Int(x)) => int_eq_float(*x, *y),
+        _ => a == b,
     };
-    stack.push(RuntimeValue::Bool(r));
+    stack.push(RuntimeValue::Bool(eq == is_eq));
 }
 
 #[inline(always)]
@@ -800,6 +796,10 @@ fn py_str_repr(s: &str) -> String {
     out.push_str("#[allow(dead_code)]\nmod float_text_core {\n");
     out.push_str(crush_vm::float_text::SOURCE);
     out.push_str("}\nuse float_text_core::crush_float_to_text;\n\n");
+    // Likewise the exact `int == float` rule.
+    out.push_str("#[allow(dead_code)]\nmod int_eq_core {\n");
+    out.push_str(crush_vm::value::INT_EQ_FLOAT_SOURCE);
+    out.push_str("}\n#[allow(unused_imports)]\nuse int_eq_core::int_eq_float;\n\n");
 }
 
 // ���─ Function emission ───────────────────────────────────────────────────────
