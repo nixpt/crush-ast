@@ -269,14 +269,15 @@ fn mixed_int_and_float() {
             "9007199254740992.0",
             Bool(true),
         ),
-        // Mixed comparisons promote the int to f64, so the +1 is lost.
+        // `==` is exact across int and float, so the +1 is not lost.
         (
             "2^53+1==2.0^53",
             "a == b",
             "9007199254740993",
             "9007199254740992.0",
-            Bool(true),
+            Bool(false),
         ),
+        // Ordering still promotes the int to f64, so the +1 is lost here.
         (
             "2^53+1>2.0^53",
             "a > b",
