@@ -405,7 +405,35 @@ impl AotcCompiler {
                             "CrushValue {} = ({} {} {}) ? CV_TRUE : CV_FALSE;",
                             t, a.0, c_op, b.0
                         ),
-                        _ => format!("CrushValue {} = {}({}, {});", t, cmp_macro, a.0, b.0),
+                        // Int against float stays exact: the raw values are not
+                        // boxed (which would truncate an int to 48 bits).
+                        (InferredType::Int, InferredType::Float)
+                        | (InferredType::Float, InferredType::Int) => {
+                            let int_left = a.1 == InferredType::Int;
+                            let (i, f) = if int_left { (&a.0, &b.0) } else { (&b.0, &a.0) };
+                            let test = match c_op {
+                                "==" => format!("cv_int_eq_float({i}, {f})"),
+                                "!=" => format!("!cv_int_eq_float({i}, {f})"),
+                                _ if int_left => format!("cv_int_cmp_float({i}, {f}) {c_op} 0.0"),
+                                _ => format!("0.0 {c_op} cv_int_cmp_float({i}, {f})"),
+                            };
+                            format!("CrushValue {t} = ({test}) ? CV_TRUE : CV_FALSE;")
+                        }
+                        // The runtime helpers take boxed values.
+                        _ => {
+                            let boxed = |v: &(String, InferredType)| match v.1 {
+                                InferredType::Int => format!("cv_int({})", v.0),
+                                InferredType::Float => format!("cv_float({})", v.0),
+                                InferredType::Dynamic => v.0.clone(),
+                            };
+                            format!(
+                                "CrushValue {} = {}({}, {});",
+                                t,
+                                cmp_macro,
+                                boxed(&a),
+                                boxed(&b)
+                            )
+                        }
                     };
                     writeln!(out, "    {}", code)?;
                     stack.push((t, ty));

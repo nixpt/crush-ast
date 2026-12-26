@@ -641,8 +641,14 @@ fn cmp_numeric(a: &RuntimeValue, b: &RuntimeValue, icmp: fn(i64,i64)->bool, fcmp
     match (a, b) {
         (RuntimeValue::Int(x), RuntimeValue::Int(y)) => icmp(*x, *y),
         (RuntimeValue::Float(x), RuntimeValue::Float(y)) => fcmp(*x, *y),
-        (RuntimeValue::Int(x), RuntimeValue::Float(y)) => fcmp(*x as f64, *y),
-        (RuntimeValue::Float(x), RuntimeValue::Int(y)) => fcmp(*x, *y as f64),
+        // Exact: the ordering is held against 0 (swapped when the int is on
+        // the right); NaN is unordered, so false.
+        (RuntimeValue::Int(x), RuntimeValue::Float(y)) => {
+            int_cmp_float(*x, *y).is_some_and(|o| icmp(o as i64, 0))
+        }
+        (RuntimeValue::Float(x), RuntimeValue::Int(y)) => {
+            int_cmp_float(*y, *x).is_some_and(|o| icmp(0, o as i64))
+        }
         _ => unreachable!(),
     }
 }
@@ -796,10 +802,12 @@ fn py_str_repr(s: &str) -> String {
     out.push_str("#[allow(dead_code)]\nmod float_text_core {\n");
     out.push_str(crush_vm::float_text::SOURCE);
     out.push_str("}\nuse float_text_core::crush_float_to_text;\n\n");
-    // Likewise the exact `int == float` rule.
+    // Likewise the exact int/float equality and ordering rules.
     out.push_str("#[allow(dead_code)]\nmod int_eq_core {\n");
     out.push_str(crush_vm::value::INT_EQ_FLOAT_SOURCE);
-    out.push_str("}\n#[allow(unused_imports)]\nuse int_eq_core::int_eq_float;\n\n");
+    out.push_str(
+        "}\n#[allow(unused_imports)]\nuse int_eq_core::{int_cmp_float, int_eq_float};\n\n",
+    );
 }
 
 // ���─ Function emission ───────────────────────────────────────────────────────

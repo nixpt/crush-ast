@@ -1376,6 +1376,19 @@ static inline int _int_eq_float(int64_t i, double f) {
     return (double)t == f && t == i;
 }
 
+/* Exact int <=> float, as on the VMs: -1, 0 or 1, and NaN when unordered, so
+   that `_int_cmp_float(i, f) OP 0.0` is the answer for every ordering OP. The
+   range is tested before the cast, which is undefined outside int64. */
+static inline double _int_cmp_float(int64_t i, double f) {
+    if (f != f) return f;
+    if (f >= 9223372036854775808.0) return -1.0;
+    if (f < -9223372036854775808.0) return 1.0;
+    int64_t t = (int64_t)f;
+    if (i != t) return i < t ? -1.0 : 1.0;
+    double frac = f - (double)t;
+    return frac > 0.0 ? -1.0 : frac < 0.0 ? 1.0 : 0.0;
+}
+
 /* Deep structural equality — mirrors crush-vm `Value::eq` (IndexMap/Vec
    PartialEq). Maps (TAG_OBJECT) compare key set + value, order-insensitive;
    arrays (TAG_ARRAY) compare length + elementwise, order-sensitive. Cross-type
@@ -1443,8 +1456,10 @@ static Value _cmp(Value a, Value b, int op) {
             case 4: r = a.i >  b.i; break; case 5: r = a.i >= b.i; break;
         }
     } else if (_is_num(a) && _is_num(b)) {
-        double fa = (a.tag == TAG_INT) ? (double)a.i : a.f;
-        double fb = (b.tag == TAG_INT) ? (double)b.i : b.f;
+        /* int against float compares the exact ordering with 0.0. */
+        double fa = a.f, fb = b.f;
+        if (a.tag == TAG_INT) { fa = _int_cmp_float(a.i, b.f); fb = 0.0; }
+        else if (b.tag == TAG_INT) { fa = -_int_cmp_float(b.i, a.f); fb = 0.0; }
         switch (op) {
             case 2: r = fa <  fb; break; case 3: r = fa <= fb; break;
             case 4: r = fa >  fb; break; case 5: r = fa >= fb; break;

@@ -100,10 +100,35 @@ static inline void cv_require_numeric(CrushValue a, CrushValue b) {
     }
 }
 
+/* Exact int <=> float, as on the VMs: -1, 0 or 1, and NaN when unordered, so
+   that `cv_int_cmp_float(i, f) OP 0.0` is the answer for every ordering OP. The
+   range is tested before the cast, which is undefined outside int64. */
+static inline double cv_int_cmp_float(int64_t i, double f) {
+    if (f != f) return f;
+    if (f >= 9223372036854775808.0) return -1.0;
+    if (f < -9223372036854775808.0) return 1.0;
+    int64_t t = (int64_t)f;
+    if (i != t) return i < t ? -1.0 : 1.0;
+    double frac = f - (double)t;
+    return frac > 0.0 ? -1.0 : frac < 0.0 ? 1.0 : 0.0;
+}
+
+/* For numeric operands that are not both ints: the two sides to hand the
+   operator. Two floats go as they are; int against float goes as the exact
+   ordering against 0.0. */
+static inline double cv_cmp_lhs(CrushValue a, CrushValue b) {
+    if (cv_is_int(a)) return cv_int_cmp_float(cv_as_int(a), cv_as_float(b));
+    if (cv_is_int(b)) return -cv_int_cmp_float(cv_as_int(b), cv_as_float(a));
+    return cv_as_float(a);
+}
+static inline double cv_cmp_rhs(CrushValue a, CrushValue b) {
+    return cv_is_int(a) || cv_is_int(b) ? 0.0 : cv_as_float(b);
+}
+
 #define CV_CMP(op, a, b) ( \
     cv_is_int(a) && cv_is_int(b) \
         ? (cv_as_int(a) op cv_as_int(b) ? CV_TRUE : CV_FALSE) \
-        : (cv_to_double(a) op cv_to_double(b) ? CV_TRUE : CV_FALSE) \
+        : (cv_cmp_lhs(a, b) op cv_cmp_rhs(a, b) ? CV_TRUE : CV_FALSE) \
 )
 
 /* Exact int == float, as on the VMs: the int is never rounded to double.
