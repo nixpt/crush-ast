@@ -1170,7 +1170,12 @@ macro_rules! impl_both_for_walker {
                 $exts
             }
             // See `Walker::language` above: `$ts_lang` may diverge.
-            #[allow(unreachable_code, unused_variables, clippy::diverging_sub_expression)]
+            #[allow(
+                unreachable_code,
+                unused_variables,
+                unused_mut,
+                clippy::diverging_sub_expression
+            )]
             fn parse(
                 &self,
                 source: &str,
@@ -1180,8 +1185,11 @@ macro_rules! impl_both_for_walker {
                 crush_frontend::language_walkers::WalkerError,
             > {
                 let mut parser = tree_sitter::Parser::new();
+                // Bound by type: `$ts_lang` is a `Language` here, as in
+                // `Walker::language` above, or a diverging stub.
+                let language: tree_sitter::Language = $ts_lang;
                 parser
-                    .set_language($ts_lang)
+                    .set_language(&language)
                     .map_err(|e| crush_frontend::language_walkers::WalkerError::ParseError(e.to_string()))?;
                 let tree = parser
                     .parse(source, None)
