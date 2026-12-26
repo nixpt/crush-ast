@@ -865,11 +865,12 @@ macro_rules! coll_cap {
 coll_cap!(CollLenCap, "len", 1, |args: &[Value]| {
     let v = &args[0];
     let len = match v {
-        Value::Array(a) => a.borrow().len(),
-        Value::Str(s) => s.len(),
+        Value::Array(a) => a.borrow().len() as i64,
+        // Characters, as `len` and `str.len` count them (#632).
+        Value::Str(s) => crush_vm::str_len::str_len(s),
         _ => return Err("collections.len: expected array or string".to_string()),
     };
-    Ok(Some(Value::Int(len as i64)))
+    Ok(Some(Value::Int(len)))
 });
 
 coll_cap!(CollReverseCap, "reverse", 1, |args: &[Value]| {
@@ -2243,6 +2244,19 @@ mod tests {
             cap.call(vec![Value::Str("hello".to_string())]).unwrap(),
             Some(Value::Int(5))
         );
+    }
+
+    #[test]
+    fn coll_len_of_a_string_counts_characters() {
+        let caps = setup_caps();
+        let cap = caps.get("collections.len").unwrap();
+        for (text, len) in [("", 0), ("abc", 3), ("héllo", 5), ("日本語", 3), ("😀", 1)] {
+            assert_eq!(
+                cap.call(vec![Value::Str(text.into())]).unwrap(),
+                Some(Value::Int(len)),
+                "{text}"
+            );
+        }
     }
 
     #[test]

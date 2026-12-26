@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.8] - 2026-12-26
+
+- Merge origin/main into fix/collections-len-chars (merge-bump, before the version bump)
+- fix(sdk): collections.len of a string counts characters, like len
+
+
+
 ## [0.15.7] - 2026-12-26
 
 - Merge origin/main into fix/path-normalize-dotdot (merge-bump, before the version bump)
