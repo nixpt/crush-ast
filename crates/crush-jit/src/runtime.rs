@@ -1480,19 +1480,27 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                 return;
             }
 
-            // Both numeric (int or float): float comparison with promotion.
-            let a_numeric = a_val.to_int().is_some() || a_val.to_float().is_some();
-            let b_numeric = b_val.to_int().is_some() || b_val.to_float().is_some();
+            // Int against float: exact, the int is never rounded (NaN is
+            // unordered, so all four are false).
+            let mixed = match (a_val.to_int(), b_val.to_int()) {
+                (Some(x), None) => b_val
+                    .to_float()
+                    .map(|y| crush_vm::value::int_cmp_float(x, y)),
+                (None, Some(y)) => a_val
+                    .to_float()
+                    .map(|x| crush_vm::value::int_cmp_float(y, x).map(std::cmp::Ordering::reverse)),
+                _ => None,
+            };
 
-            if a_numeric && b_numeric {
-                let af = a_val
-                    .to_float()
-                    .or_else(|| a_val.to_int().map(|i| i as f64))
-                    .unwrap_or(0.0);
-                let bf = b_val
-                    .to_float()
-                    .or_else(|| b_val.to_int().map(|i| i as f64))
-                    .unwrap_or(0.0);
+            if let Some(ordering) = mixed {
+                let result = ordering.is_some_and(|o| match arg {
+                    0 => o.is_lt(),
+                    1 => o.is_le(),
+                    2 => o.is_gt(),
+                    _ => o.is_ge(),
+                });
+                ctx.push(JitValue::bool(result));
+            } else if let (Some(af), Some(bf)) = (a_val.to_float(), b_val.to_float()) {
                 let result = match arg {
                     0 => af < bf,
                     1 => af <= bf,

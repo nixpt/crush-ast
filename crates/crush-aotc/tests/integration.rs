@@ -531,3 +531,70 @@ int main(void) {
     let out = Command::new(&exe_path).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "10001001\n");
 }
+
+/// The C runtime orders an int against a float without rounding the int: in the
+/// helpers, on boxed operands, and on the typed (unboxed) code path.
+#[test]
+fn int_float_ordering_is_exact() {
+    // Literals keep their C types, so this goes through the typed path.
+    let typed = "fn main() {
+        io.print(9007199254740993 > 9007199254740992.0);
+        io.print(9007199254740992.0 < 9007199254740993);
+        io.print(9007199254740993 == 9007199254740992.0);
+        io.print(3 < 3.5);
+        io.print(3.5 <= 3);
+        io.print(2 != 2.0);
+    }";
+    let out = compile_and_run(typed).unwrap();
+    assert!(
+        out.starts_with("true\ntrue\nfalse\ntrue\nfalse\nfalse\n"),
+        "{out}"
+    );
+
+    let program = crush_frontend::compile_crush_source("fn main() {}").unwrap();
+    let mut c_source = AotcCompiler::new(AotcOpts::default())
+        .compile(&program)
+        .unwrap();
+    c_source.push_str(
+        r#"
+#undef main
+static void row(CrushValue a, CrushValue b) {
+    printf("%d%d%d%d ", CV_CMP_LT(a, b) == CV_TRUE, CV_CMP_LE(a, b) == CV_TRUE,
+        CV_CMP_GT(a, b) == CV_TRUE, CV_CMP_GE(a, b) == CV_TRUE);
+}
+int main(void) {
+    row(cv_int(3), cv_float(3.5));
+    row(cv_float(3.5), cv_int(3));
+    row(cv_int(-3), cv_float(-3.5));
+    row(cv_int(0), cv_float(-0.0));
+    row(cv_int(0), cv_float(0.0 / 0.0));
+    row(cv_float(0.0 / 0.0), cv_int(0));
+    row(cv_float(1.0), cv_float(2.0));
+    printf("%g %g %g %g %g %g\\n",
+        cv_int_cmp_float(9007199254740993LL, 9007199254740992.0),
+        cv_int_cmp_float(INT64_MAX, 9223372036854775808.0),
+        cv_int_cmp_float(INT64_MIN, -9223372036854775808.0),
+        cv_int_cmp_float(INT64_MAX, 1.0 / 0.0),
+        cv_int_cmp_float(INT64_MIN, -1e300),
+        cv_int_cmp_float(-3, -2.5));
+    return 0;
+}
+"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (c_path, exe_path) = (dir.path().join("t.c"), dir.path().join("t"));
+    std::fs::write(&c_path, &c_source).unwrap();
+    let status = Command::new("cc")
+        .args(["-Dmain=crush_generated_main", "-o"])
+        .arg(&exe_path)
+        .arg(&c_path)
+        .arg("-lm")
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed:\n{c_source}");
+    let out = Command::new(&exe_path).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "1100 0011 0011 0101 0000 0000 1100 1 -1 0 -1 1 -1\n"
+    );
+}

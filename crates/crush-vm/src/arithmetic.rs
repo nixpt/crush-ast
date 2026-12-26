@@ -20,6 +20,7 @@
 //!     that loses bits raise ArithmeticOverflow; right shift is arithmetic
 //!     (#425, captain's ruling H1, 2026-11-13).
 
+use crate::value::int_cmp_float;
 use crate::vm::{Value, VmError};
 
 #[inline]
@@ -292,6 +293,19 @@ where
     // (where i64::MIN and i64::MIN + 1 collapse to the same float).
     if let (Value::Int(x), Value::Int(y)) = (a, b) {
         return Ok(Value::Bool(cmp(x.cmp(y) as i8 as f64, 0.0)));
+    }
+    // An int against a float is exact too: the ordering goes to the predicate
+    // as above, and NaN (unordered) as a NaN, which makes all four false.
+    let mixed = match (a, b) {
+        (Value::Int(x), Value::Float(y)) => Some(int_cmp_float(*x, *y)),
+        (Value::Float(x), Value::Int(y)) => {
+            Some(int_cmp_float(*y, *x).map(std::cmp::Ordering::reverse))
+        }
+        _ => None,
+    };
+    if let Some(ordering) = mixed {
+        let key = ordering.map_or(f64::NAN, |o| o as i8 as f64);
+        return Ok(Value::Bool(cmp(key, 0.0)));
     }
     require_numeric(a, b)?;
     Ok(Value::Bool(cmp(to_f64(a), to_f64(b))))
