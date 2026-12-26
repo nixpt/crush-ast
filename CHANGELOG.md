@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.11] - 2026-12-26
+
+- Merge origin/main into fix/fs-cp-onto-itself (merge-bump, before the version bump)
+- fix(sdk): fs.cp onto the same file is refused and no longer empties it
+
+
+
 ## [0.15.10] - 2026-12-26
 
 - Merge origin/main into fix/fastvm-string-similarity (merge-bump, before the version bump)
