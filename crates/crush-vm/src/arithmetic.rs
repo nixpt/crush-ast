@@ -20,6 +20,7 @@
 //!     that loses bits raise ArithmeticOverflow; right shift is arithmetic
 //!     (#425, captain's ruling H1, 2026-11-13).
 
+use crate::floor_core;
 use crate::vm::{Value, VmError};
 
 #[inline]
@@ -207,6 +208,9 @@ pub fn power_values(a: &Value, b: &Value) -> Result<Value, VmError> {
     Ok(Value::Float(to_f64(a).powf(to_f64(b))))
 }
 
+/// `floor_core.rs`, for the AOT Rust backend to embed.
+pub const FLOOR_CORE_SRC: &str = include_str!("floor_core.rs");
+
 /// Python-style floor division (`//`) — rounds toward −∞.
 ///
 /// Integer operands stay integers; any float operand promotes the result to
@@ -219,7 +223,7 @@ pub fn floor_div_values(a: &Value, b: &Value) -> Result<Value, VmError> {
         if bf == 0.0 {
             return Err(VmError::DivByZero);
         }
-        Ok(Value::Float((to_f64(a) / bf).floor()))
+        Ok(Value::Float(floor_core::divmod_float(to_f64(a), bf).0))
     } else {
         let ai = to_i64(a);
         let bi = to_i64(b);
@@ -237,7 +241,7 @@ pub fn floor_div_values(a: &Value, b: &Value) -> Result<Value, VmError> {
     }
 }
 
-/// Python-style modulo — sign follows the divisor (`a - b * floor(a/b)`).
+/// Python-style modulo — sign follows the divisor.
 pub fn floor_mod_values(a: &Value, b: &Value) -> Result<Value, VmError> {
     require_numeric(a, b)?;
     if is_float(a) || is_float(b) {
@@ -246,19 +250,16 @@ pub fn floor_mod_values(a: &Value, b: &Value) -> Result<Value, VmError> {
         if bf == 0.0 {
             return Err(VmError::DivByZero);
         }
-        Ok(Value::Float(af - bf * (af / bf).floor()))
+        Ok(Value::Float(floor_core::divmod_float(af, bf).1))
     } else {
         let ai = to_i64(a);
         let bi = to_i64(b);
         if bi == 0 {
             return Err(VmError::DivByZero);
         }
-        let Value::Int(q) = floor_div_values(a, b)? else {
-            unreachable!("int floor_div returns Int");
-        };
-        // `ai - bi * q` is exact for floormod when floor_div succeeded; the
-        // MIN/-1 case already erred above.
-        Ok(Value::Int(ai - bi * q))
+        // `MIN mod -1` overflows, as `MIN div -1` does.
+        ai.checked_rem(bi).ok_or(VmError::ArithmeticOverflow)?;
+        Ok(Value::Int(floor_core::mod_int(ai, bi)))
     }
 }
 
@@ -456,6 +457,22 @@ mod tests {
         assert_eq!(
             floor_mod_values(&Value::Int(7), &Value::Int(-2)).unwrap(),
             Value::Int(-1)
+        );
+    }
+
+    #[test]
+    fn floor_mod_min_does_not_overflow() {
+        // #785: `a - b * (a div b)` overflowed for these.
+        for (b, want) in [(3, 1), (-3, -2), (i64::MAX, i64::MAX - 1), (1, 0)] {
+            assert_eq!(
+                floor_mod_values(&Value::Int(i64::MIN), &Value::Int(b)).unwrap(),
+                Value::Int(want),
+                "MIN mod {b}"
+            );
+        }
+        assert_eq!(
+            floor_mod_values(&Value::Int(-1), &Value::Int(i64::MAX)).unwrap(),
+            Value::Int(i64::MAX - 1)
         );
     }
 
