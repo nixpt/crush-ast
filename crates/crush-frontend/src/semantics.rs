@@ -879,8 +879,14 @@ impl SemanticAnalyzer {
                         }
                     });
                 }
-                let func_type = if let Some((arg_types, ret_type)) =
-                    self.functions.get(function).cloned()
+                // A module's builtin probe call is never another file's
+                // function of the same name (CRUSH-802).
+                let builtin_probe = meta.contains_key(crate::import_system::BUILTIN_PROBE_META);
+                let func_type = if let Some((arg_types, ret_type)) = self
+                    .functions
+                    .get(function)
+                    .filter(|_| !builtin_probe)
+                    .cloned()
                 {
                     Some((arg_types, ret_type))
                 } else if let Some(Type::Function(arg_types, ret_type)) = self.resolve_var(function)

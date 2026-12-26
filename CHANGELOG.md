@@ -12,7 +12,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [Unreleased]
 
 - fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
-  the builtin took those calls silently, changing packages that define them (CRUSH-802).
+  the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
+  per file: an imported module's calls stay the builtin unless that module has its own.
 
 ## [0.15.5] - 2026-12-21
 

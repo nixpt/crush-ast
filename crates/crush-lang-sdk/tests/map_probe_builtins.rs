@@ -239,3 +239,122 @@ fn main() {
         .unwrap_or_else(|e| panic!("scheduler: {e}"));
     assert_eq!(result.output, "mine\n1\n");
 }
+
+/// Compile and run `main.crush` with `lib.crush` beside it.
+fn run_with_lib(lib: &str, main: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("lib.crush"), lib).expect("write lib");
+    let entry = dir.path().join("main.crush");
+    std::fs::write(&entry, main).expect("write main");
+    let program = crush_lang_sdk::compile::compile_crush_file(
+        &entry,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap_or_else(|e| panic!("compile: {e}"));
+    crush_vm::run(&program, &Quotas::default())
+        .unwrap_or_else(|e| panic!("scheduler: {e}"))
+        .output
+}
+
+/// CRUSH-802: shadowing is per file. The entry file's own `has_key` does not
+/// take an imported module's call to the builtin, but wins in its own file.
+#[test]
+fn the_entry_files_has_key_does_not_take_a_modules_builtin_call() {
+    let out = run_with_lib(
+        "fn check(m) {\n    return has_key(m, \"a\")\n}\n",
+        r#"
+import lib
+fn has_key(m, k) {
+    return "main's"
+}
+fn main() {
+    print(lib.check({"a": 1}))
+    print(has_key({"a": 1}, "a"))
+}
+"#,
+    );
+    assert_eq!(out, "true\nmain's\n");
+}
+
+#[test]
+fn the_entry_files_map_get_does_not_take_a_modules_builtin_call() {
+    let out = run_with_lib(
+        "fn check(m) {\n    return map_get(m, \"a\", 0)\n}\n",
+        r#"
+import lib
+fn map_get(m, k, d) {
+    return "main map_get"
+}
+fn main() {
+    print(lib.check({"a": 1}))
+    print(map_get({"a": 1}, "a", 0))
+}
+"#,
+    );
+    assert_eq!(out, "1\nmain map_get\n");
+}
+
+/// The type checker must not hold a module's builtin call to the signature of
+/// the entry file's function, nor a lambda's call inside the module.
+#[test]
+fn a_different_signature_in_the_entry_file_leaves_the_module_alone() {
+    let out = run_with_lib(
+        r#"
+fn check(m) {
+    let probe = |x| has_key(x, "a")
+    return probe(m)
+}
+"#,
+        r#"
+import lib
+fn has_key(m) {
+    return "main's"
+}
+fn main() {
+    print(lib.check({"a": 1}))
+    print(has_key(0))
+}
+"#,
+    );
+    assert_eq!(out, "true\nmain's\n");
+}
+
+/// The reverse: a module's own definitions win inside the module only.
+#[test]
+fn a_modules_own_probes_do_not_take_the_entry_files_builtin_calls() {
+    let out = run_with_lib(
+        r#"
+fn has_key(m, k) {
+    return "lib's"
+}
+fn map_get(m, k, d) {
+    return "lib map_get"
+}
+fn check(m) {
+    print(has_key(m, "a"))
+    print(map_get(m, "a", 0))
+}
+"#,
+        r#"
+import lib
+fn main() {
+    let m = {"a": 1}
+    lib.check(m)
+    print(has_key(m, "a"))
+    print(map_get(m, "a", 0))
+}
+"#,
+    );
+    assert_eq!(out, "lib's\nlib map_get\ntrue\n1\n");
+}
+
+/// A module's variable of the name still wins over the builtin in that module.
+#[test]
+fn a_modules_variable_of_the_name_still_shadows_the_probe() {
+    let out = run_with_lib(
+        "fn check(has_key) {\n    return has_key(1)\n}\n",
+        "import lib\nfn main() {\n    print(lib.check(|x| \"param\"))\n}\n",
+    );
+    assert_eq!(out, "param\n");
+}

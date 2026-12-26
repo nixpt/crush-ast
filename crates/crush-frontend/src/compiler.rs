@@ -2237,13 +2237,16 @@ impl Compiler {
                         meta,
                     ));
                 } else if (function == "has_key" || function == "map_get")
-                    && !self.local_functions.contains(function)
-                    && !self.declared_vars.contains(function)
+                    && (meta.contains_key(crate::import_system::BUILTIN_PROBE_META)
+                        || !self.local_functions.contains(function))
                 {
                     // CRUSH-347: has_key(m, k) / map_get(m, k, default),
                     // lowered to cap_call. A function or variable of that
-                    // name in the file shadows the builtin (CRUSH-802): the
-                    // names were free before 0.15 and packages define them. Out of line + #[inline(never)]:
+                    // name shadows the builtin in its own file (CRUSH-802; a
+                    // variable was taken by `call_value` above): the names
+                    // were free before 0.15 and packages define them. An
+                    // imported module's builtin call carries a mark, so another
+                    // file's function cannot take it. Out of line + #[inline(never)]:
                     // this chain is recursive and its debug-build frame is
                     // close to the deep-nesting test's 16 MiB limit — growing
                     // it overflowed deep-nesting-compile on CI. Keep new
