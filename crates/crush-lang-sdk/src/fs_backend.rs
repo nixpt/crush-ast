@@ -18,6 +18,9 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+/// Why a file is not copied onto itself, worded as `cp` words it.
+pub(crate) const SAME_FILE: &str = "are the same file";
+
 /// What a path names, as `symlink_metadata` / `metadata` report it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -204,10 +207,20 @@ impl FsBackend for DiskFs {
     /// destination opened by `open_for_write`, so it is never a symlink.
     fn copy_file(&self, from: &Path, to: &Path) -> io::Result<()> {
         let mut src = std::fs::File::open(from)?;
-        let permissions = src.metadata()?.permissions();
-        let mut dst = crate::host_caps::open_for_write(to, true)?;
+        let src_meta = src.metadata()?;
+        // Not truncated until it is known to be another file than `src`.
+        let mut dst = crate::host_caps::open_for_write(to, false)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let dst_meta = dst.metadata()?;
+            if (src_meta.dev(), src_meta.ino()) == (dst_meta.dev(), dst_meta.ino()) {
+                return Err(io::Error::other(SAME_FILE));
+            }
+        }
+        dst.set_len(0)?;
         io::copy(&mut src, &mut dst)?;
-        dst.set_permissions(permissions)
+        dst.set_permissions(src_meta.permissions())
     }
 
     fn open_handle(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsHandle>> {
