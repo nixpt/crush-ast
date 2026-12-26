@@ -103,16 +103,16 @@ impl<'a> Visitor<'a> {
                         values.len()
                     );
                 }
-                Ok(names
-                    .into_iter()
-                    .zip(values)
-                    .map(|(name, value)| Statement::VarDecl {
+                let (mut out, values) = evaluate_first(values, node, &meta);
+                out.extend(names.into_iter().zip(values).map(|(name, value)| {
+                    Statement::VarDecl {
                         name,
                         value,
                         type_hint: CastType::Any,
                         meta: meta.clone(),
-                    })
-                    .collect())
+                    }
+                }));
+                Ok(out)
             }
             "var_declaration" => {
                 let mut out = Vec::new();
@@ -150,11 +150,42 @@ impl<'a> Visitor<'a> {
                         values.len()
                     );
                 }
-                Ok(names
-                    .into_iter()
-                    .zip(values)
-                    .map(|(target, value)| Statement::Assign { target, value, meta: meta.clone() })
-                    .collect())
+                // `x += e`: the operator was dropped, so `x += 2` stored 2.
+                let operator = self.base.child_text(node, "operator")?;
+                if operator != "=" {
+                    let binary = operator.trim_end_matches('=').to_string();
+                    let (Some(target), Some(right), 1) =
+                        (names.first(), values.into_iter().next(), names.len())
+                    else {
+                        anyhow::bail!("go: malformed `{operator}` assignment");
+                    };
+                    if binary == "&^" {
+                        anyhow::bail!("go: `&^=` is not supported by the Crush Go walker");
+                    }
+                    let value = Expression::BinaryOp {
+                        operator: binary,
+                        left: Box::new(Expression::Var {
+                            name: target.clone(),
+                            meta: meta.clone(),
+                        }),
+                        right: Box::new(right),
+                        meta: meta.clone(),
+                    };
+                    return Ok(vec![Statement::Assign {
+                        target: target.clone(),
+                        value,
+                        meta,
+                    }]);
+                }
+                let (mut out, values) = evaluate_first(values, node, &meta);
+                out.extend(names.into_iter().zip(values).map(|(target, value)| {
+                    Statement::Assign {
+                        target,
+                        value,
+                        meta: meta.clone(),
+                    }
+                }));
+                Ok(out)
             }
             "inc_statement" | "dec_statement" => {
                 let target = self
@@ -442,6 +473,37 @@ impl<'a> Visitor<'a> {
             }
         }
     }
+}
+
+/// Go evaluates every right-hand side before it stores any: `a, b = b, a`
+/// swaps. With more than one value, each goes through a temporary first.
+fn evaluate_first(
+    values: Vec<Expression>,
+    node: Node,
+    meta: &HashMap<String, serde_json::Value>,
+) -> (Vec<Statement>, Vec<Expression>) {
+    if values.len() < 2 {
+        return (Vec::new(), values);
+    }
+    let at = node.start_position();
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let name = format!("__crush_go_{}_{}_{i}", at.row + 1, at.column + 1);
+            let store = Statement::VarDecl {
+                name: name.clone(),
+                value,
+                type_hint: CastType::Any,
+                meta: meta.clone(),
+            };
+            let load = Expression::Var {
+                name,
+                meta: meta.clone(),
+            };
+            (store, load)
+        })
+        .unzip()
 }
 
 #[cfg(test)]
