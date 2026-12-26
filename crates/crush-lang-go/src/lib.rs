@@ -53,6 +53,63 @@ impl Walker for GoWalker {
     }
 }
 
+/// The escapes of a Go interpreted string. `\xHH` and `\NNN` name bytes, so
+/// the result is built as bytes; one that is not UTF-8 has no Crush string
+/// and is refused.
+fn decode_go_escapes(raw: &str) -> Result<String> {
+    fn code(chars: &mut std::str::Chars, digits: usize, radix: u32, first: u32) -> Result<u32> {
+        let mut value = first;
+        for _ in 0..digits {
+            let digit = chars
+                .next()
+                .and_then(|c| c.to_digit(radix))
+                .ok_or_else(|| anyhow::anyhow!("go: malformed escape in a string literal"))?;
+            value = value * radix + digit;
+        }
+        Ok(value)
+    }
+
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        let mut push = |c: char| out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        if c != '\\' {
+            push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => push('\n'),
+            Some('t') => push('\t'),
+            Some('r') => push('\r'),
+            Some('a') => push('\x07'),
+            Some('b') => push('\x08'),
+            Some('f') => push('\x0c'),
+            Some('v') => push('\x0b'),
+            Some('\\') => push('\\'),
+            Some('"') => push('"'),
+            Some('x') => out.push(code(&mut chars, 2, 16, 0)? as u8),
+            Some(d @ '0'..='7') => {
+                let value = code(&mut chars, 2, 8, d as u32 - '0' as u32)?;
+                out.push(
+                    u8::try_from(value)
+                        .map_err(|_| anyhow::anyhow!("go: octal escape over \\377"))?,
+                );
+            }
+            Some(u @ ('u' | 'U')) => {
+                let value = code(&mut chars, if u == 'u' { 4 } else { 8 }, 16, 0)?;
+                push(
+                    char::from_u32(value)
+                        .ok_or_else(|| anyhow::anyhow!("go: `\\{u}` escape is not a character"))?,
+                );
+            }
+            Some(other) => anyhow::bail!("go: unknown escape `\\{other}`"),
+            None => anyhow::bail!("go: dangling backslash in a string literal"),
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| anyhow::anyhow!("go: a string literal that is not UTF-8 is not supported"))
+}
+
 struct Visitor<'a> {
     base: BaseWalker<'a>,
     functions: &'a mut HashMap<String, ast::Function>,
@@ -364,12 +421,15 @@ impl<'a> Visitor<'a> {
                 value: self.base.extract_float_literal(node)?,
                 meta,
             }),
-            "string_literal" | "interpreted_string_literal" | "raw_string_literal" => {
-                Ok(Expression::StringLiteral {
-                    value: self.base.extract_string_literal(node)?,
-                    meta,
-                })
-            }
+            "interpreted_string_literal" => Ok(Expression::StringLiteral {
+                value: decode_go_escapes(&self.base.extract_string_literal(node)?)?,
+                meta,
+            }),
+            // Backslashes mean nothing in `…`; Go drops carriage returns.
+            "raw_string_literal" => Ok(Expression::StringLiteral {
+                value: self.base.extract_string_literal(node)?.replace('\r', ""),
+                meta,
+            }),
             "true" => Ok(Expression::BoolLiteral { value: true, meta }),
             "false" => Ok(Expression::BoolLiteral { value: false, meta }),
             "nil" => Ok(Expression::NullLiteral { meta }),
@@ -469,6 +529,33 @@ func main() {
         assert_eq!(program.lang.unwrap(), "go");
         assert_eq!(program.entry, "main");
         assert!(program.functions.contains_key("main"));
+    }
+
+    // `"a\\nb"` kept its backslash and printed on one line.
+    #[test]
+    fn string_escapes_are_decoded() {
+        let value = |literal: &str| {
+            let src = format!("package main\nfunc main() {{\n a := {literal}\n}}\n");
+            walk_go(&src).map(|p| match &p.functions["main"].body[0] {
+                Statement::VarDecl {
+                    value: Expression::StringLiteral { value, .. },
+                    ..
+                } => value.clone(),
+                other => panic!("{literal}: {other:?}"),
+            })
+        };
+        for (literal, want) in [
+            (r#""a\nb\tc""#, "a\nb\tc"),
+            (r#""\"q\" \\""#, "\"q\" \\"),
+            (r#""\x41\101\u00e9\U0001F600""#, "AAé😀"),
+            (r#""\xc3\xa9""#, "é"),
+            (r#""\a\b\f\r\v""#, "\x07\x08\x0c\r\x0b"),
+            (r#""é""#, "é"),
+            (r"`a\nb`", r"a\nb"),
+        ] {
+            assert_eq!(value(literal).unwrap(), want, "{literal}");
+        }
+        assert!(value(r#""\xff""#).is_err());
     }
 
     #[test]
