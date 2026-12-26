@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.14] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-713-py-comprehension-scope (merge-bump, before the version bump)
+- fix(python): keep a comprehension's assigned name in the statement's own scope (#713)
+
+
+
 ## [0.15.13] - 2026-12-26
 
 - Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
