@@ -377,6 +377,7 @@ impl<'a> Visitor<'a> {
                 // values is the default.
                 let mut cases: Vec<(Vec<Expression>, Vec<Statement>)> = Vec::new();
                 let mut grouped: Vec<Expression> = Vec::new();
+                let mut grouped_default = false;
 
                 for child in body_node.children(&mut body_node.walk()) {
                     match child.kind() {
@@ -418,15 +419,20 @@ impl<'a> Visitor<'a> {
                                 // A grouped label with no body of its own.
                                 // An empty trailing case matches nothing,
                                 // like gcc.
-                                if let Some(v) = own_val {
-                                    grouped.push(v);
+                                match own_val {
+                                    Some(v) => grouped.push(v),
+                                    None => grouped_default = true,
                                 }
                             } else {
+                                let mut values = std::mem::take(&mut grouped);
+                                match own_val {
+                                    Some(v) => values.push(v),
+                                    None => grouped_default = true,
+                                }
                                 // `case 1: default: body` — the default
                                 // already covers every grouped value.
-                                let mut values = std::mem::take(&mut grouped);
-                                if let Some(v) = own_val {
-                                    values.push(v);
+                                if std::mem::take(&mut grouped_default) {
+                                    values.clear();
                                 }
                                 cases.push((values, case_body));
                             }
@@ -505,105 +511,53 @@ impl<'a> Visitor<'a> {
                     }
                 }
 
-                // Build if-else chain from the cases
-                // For each case with values: if (switch_cond == v0 ||
-                // switch_cond == v1 …) { stmts }
-                // For the default case (no values): else { stmts }
-                let first = &cases[0];
-                let mut result_stmts: Vec<Statement> = Vec::new();
-
-                if !first.0.is_empty() {
-                    // First case: if (switch_cond == val1) { body1 }
-                    let mut else_chain: Option<Vec<Statement>> = None;
-                    // Build from the end
-                    for (i, (values, case_body)) in cases.iter().enumerate().rev() {
-                        if !values.is_empty() {
-                            let mut condition = Expression::BinaryOp {
-                                operator: "==".to_string(),
-                                left: Box::new(switch_cond.clone()),
-                                right: Box::new(values[0].clone()),
-                                meta: meta.clone(),
-                            };
-                            for val in &values[1..] {
-                                condition = Expression::BinaryOp {
-                                    operator: "||".to_string(),
-                                    left: Box::new(condition),
-                                    right: Box::new(Expression::BinaryOp {
-                                        operator: "==".to_string(),
-                                        left: Box::new(switch_cond.clone()),
-                                        right: Box::new(val.clone()),
-                                        meta: meta.clone(),
-                                    }),
-                                    meta: meta.clone(),
-                                };
-                            }
-                            let if_stmt = Statement::If {
-                                condition,
-                                then_body: case_body.clone(),
-                                else_body: else_chain.take(),
-                                meta: meta.clone(),
-                            };
-                            if i == 0 {
-                                result_stmts.push(if_stmt);
-                            } else {
-                                else_chain = Some(vec![if_stmt]);
-                            }
-                        } else {
-                            // Default case — becomes the innermost else_body
-                            else_chain = Some(case_body.clone());
-                        }
-                    }
-                    // If there's a leftover else_chain from default not consumed by if-building
-                    if let Some(default_body) = else_chain {
-                        // It becomes a standalone block after the last if
-                        result_stmts.extend(default_body);
-                    }
-                } else {
-                    // First case is default — just emit it
-                    result_stmts.extend(first.1.clone());
-                    // Then handle remaining cases as if-else
-                    let remaining = &cases[1..];
-                    if !remaining.is_empty() {
-                        let mut else_chain: Option<Vec<Statement>> = None;
-                        for (i, (values, case_body)) in remaining.iter().enumerate().rev() {
-                            if !values.is_empty() {
-                                let mut condition = Expression::BinaryOp {
-                                    operator: "==".to_string(),
-                                    left: Box::new(switch_cond.clone()),
-                                    right: Box::new(values[0].clone()),
-                                    meta: meta.clone(),
-                                };
-                                for val in &values[1..] {
-                                    condition = Expression::BinaryOp {
-                                        operator: "||".to_string(),
-                                        left: Box::new(condition),
-                                        right: Box::new(Expression::BinaryOp {
-                                            operator: "==".to_string(),
-                                            left: Box::new(switch_cond.clone()),
-                                            right: Box::new(val.clone()),
-                                            meta: meta.clone(),
-                                        }),
-                                        meta: meta.clone(),
-                                    };
-                                }
-                                let if_stmt = Statement::If {
-                                    condition,
-                                    then_body: case_body.clone(),
-                                    else_body: else_chain.take(),
-                                    meta: meta.clone(),
-                                };
-                                if i == 0 {
-                                    result_stmts.push(if_stmt);
-                                } else {
-                                    else_chain = Some(vec![if_stmt]);
-                                }
-                            } else {
-                                else_chain = Some(case_body.clone());
-                            }
-                        }
-                    }
+                // One if / else-if chain over the labelled cases in source
+                // order. `default` is the final `else` wherever it is
+                // written: C tests every label before taking it. The value
+                // goes into a temporary, so `switch (i++)` runs once.
+                let subject = format!(
+                    "__crush_switch_{}_{}",
+                    node.start_position().row + 1,
+                    node.start_position().column + 1
+                );
+                let mut chain: Option<Vec<Statement>> = None;
+                if let Some(i) = cases.iter().position(|(values, _)| values.is_empty()) {
+                    chain = Some(cases.remove(i).1);
                 }
-                Ok(result_stmts)
+                for (values, body) in cases.into_iter().rev() {
+                    let condition = values
+                        .into_iter()
+                        .map(|value| Expression::BinaryOp {
+                            operator: "==".to_string(),
+                            left: Box::new(Expression::Var {
+                                name: subject.clone(),
+                                meta: meta.clone(),
+                            }),
+                            right: Box::new(value),
+                            meta: meta.clone(),
+                        })
+                        .reduce(|left, right| Expression::BinaryOp {
+                            operator: "||".to_string(),
+                            left: Box::new(left),
+                            right: Box::new(right),
+                            meta: meta.clone(),
+                        })
+                        .expect("a case without values is the default, removed above");
+                    chain = Some(vec![Statement::If {
+                        condition,
+                        then_body: body,
+                        else_body: chain.take(),
+                        meta: meta.clone(),
+                    }]);
+                }
+                let mut out = vec![Statement::VarDecl {
+                    name: subject,
+                    value: switch_cond,
+                    type_hint: CastType::Any,
+                    meta: meta.clone(),
+                }];
+                out.extend(chain.unwrap_or_default());
+                Ok(out)
             }
             "compound_statement" => self.visit_block(node),
             // Nothing to run: comments, `#include`, empty statements, and type
