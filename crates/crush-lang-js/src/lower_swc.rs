@@ -1791,6 +1791,13 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
             }
             let target = match left {
                 AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
+                    // `a[i++] += 1` reads and writes the slot, and the target
+                    // is lowered into both: it ran `i++` twice.
+                    if *op != AssignOp::Assign && !is_repeatable_member(member) {
+                        return Err(unsupported(
+                            "a compound assignment whose target has a side effect (`a[i++] += 1`)",
+                        ));
+                    }
                     let obj = lower_expr(&member.obj, ctx)?;
                     let key = match &member.prop {
                         MemberProp::Ident(i) => Expression::StringLiteral {
@@ -2305,6 +2312,30 @@ fn lower_lit(lit: &Lit, ctx: &LowerCtx) -> anyhow::Result<Expression> {
 
 /// The variable a simple assignment target names, looking through parens and
 /// TS wrappers; `None` for anything that isn't a plain identifier.
+/// Whether evaluating `e` twice gives the same value and no extra effect.
+fn is_repeatable(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(_) | Expr::Lit(_) | Expr::This(_) => true,
+        Expr::Paren(p) => is_repeatable(&p.expr),
+        Expr::Unary(u) => u.op != UnaryOp::Delete && is_repeatable(&u.arg),
+        Expr::Bin(b) => is_repeatable(&b.left) && is_repeatable(&b.right),
+        Expr::Cond(c) => is_repeatable(&c.test) && is_repeatable(&c.cons) && is_repeatable(&c.alt),
+        Expr::Tpl(t) => t.exprs.iter().all(|e| is_repeatable(e)),
+        Expr::Member(m) => is_repeatable_member(m),
+        Expr::TsAs(t) => is_repeatable(&t.expr),
+        Expr::TsNonNull(t) => is_repeatable(&t.expr),
+        _ => false,
+    }
+}
+
+fn is_repeatable_member(m: &MemberExpr) -> bool {
+    is_repeatable(&m.obj)
+        && match &m.prop {
+            MemberProp::Ident(_) | MemberProp::PrivateName(_) => true,
+            MemberProp::Computed(c) => is_repeatable(&c.expr),
+        }
+}
+
 fn simple_assign_target_ident(target: &SimpleAssignTarget) -> Option<String> {
     let inner = match target {
         SimpleAssignTarget::Ident(binding) => return Some(binding.id.sym.to_string()),
