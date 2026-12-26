@@ -1,0 +1,76 @@
+# Arrows — a box that moves while an arrow key is held.
+#
+#   crush-gui run examples/gui/arrows.crush --ui --backend noonoo
+#
+# ui.next_event(16) waits at most 16 ms, then answers null, so the loop keeps
+# its own pace without blocking on the user. A held key is a `key` event when
+# it goes down and a `keyup` when it comes up (the noonoo backend reports
+# both). Escape quits.
+
+# The field, the box and one step, in pixels. Functions, because a
+# top-level let is not visible inside a function.
+fn field_w() { return 760; }
+fn field_h() { return 520; }
+fn box_size() { return 60; }
+
+fn page(x, y, moves) {
+    let W = field_w();
+    let H = field_h();
+    let SIZE = box_size();
+    let html = "<div style=\"width: " + W + "px; height: " + H + "px; background: #10131c; padding: 0\">";
+    html = html + "<div id=\"box\" style=\"width: " + SIZE + "px; height: " + SIZE + "px; margin-left: " + x + "px; margin-top: " + y + "px; background: #f2a541; border-radius: 8px\"></div>";
+    html = html + "</div>";
+    html = html + "<p id=\"status\">x " + x + ", y " + y + " · " + moves + " steps · arrows move, Escape quits</p>";
+    return html;
+}
+
+fn clamp(v, lo, hi) {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+let W = field_w();
+let H = field_h();
+let SIZE = box_size();
+let STEP = 6;
+
+ui.title("Arrows");
+let x = (W - SIZE) / 2;
+let y = (H - SIZE) / 2;
+let moves = 0;
+let held = {"ArrowUp": false, "ArrowDown": false, "ArrowLeft": false, "ArrowRight": false};
+ui.render(page(x, y, moves));
+
+let running = true;
+while running {
+    let ev = ui.next_event(16);
+    if ev == null {
+        let dx = 0;
+        let dy = 0;
+        if held["ArrowLeft"] { dx = dx - STEP; }
+        if held["ArrowRight"] { dx = dx + STEP; }
+        if held["ArrowUp"] { dy = dy - STEP; }
+        if held["ArrowDown"] { dy = dy + STEP; }
+        if dx != 0 or dy != 0 {
+            let nx = clamp(x + dx, 0, W - SIZE);
+            let ny = clamp(y + dy, 0, H - SIZE);
+            if nx != x or ny != y {
+                x = nx;
+                y = ny;
+                moves = moves + 1;
+                ui.render(page(x, y, moves));
+            }
+        }
+    } else {
+        if ev.kind == "close" { running = false; }
+        if ev.kind == "key" {
+            if ev.key == "Escape" { running = false; }
+            if collections.includes(collections.keys(held), ev.key) == 1 { held[ev.key] = true; }
+        }
+        if ev.kind == "keyup" {
+            if collections.includes(collections.keys(held), ev.key) == 1 { held[ev.key] = false; }
+        }
+    }
+}
+print("x " + x + ", y " + y + ", " + moves + " steps");
