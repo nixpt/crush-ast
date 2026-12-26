@@ -1,0 +1,31 @@
+[package]
+license.workspace = true
+description = "Kotlin language walker -- parses Kotlin source code into CAST IR (CRUSH-38)"
+name = "crush-lang-kotlin"
+version.workspace = true
+edition = "2021"
+repository.workspace = true
+[lib]
+name = "crush_lang_kotlin"
+
+[[bin]]
+name = "crush-lang-kotlin"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tree-sitter.workspace = true
+tree-sitter-kotlin-ng.workspace = true
+crush-walker-core.workspace = true
+crush-cast.workspace = true
+# `impl_both_for_walker!` expands to a `crush_frontend` path, so a regular dep.
+crush-frontend.workspace = true
+
+[dev-dependencies]
+crush-lang-sdk.workspace = true
+crush-vm.workspace = true
+
+# Differential tests run the same programs through the Java walker.
+crush-lang-java = { path = "../crush-lang-java" }
