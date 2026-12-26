@@ -5,7 +5,7 @@
 | **ID** | CRUSH-38 |
 | **Title** | Kotlin tree-sitter walker + KotlinAdapter registry entry (M6 second tier-2 walker; own grammar; lowering structure as in CRUSH-37) |
 | **Hash** | (to be populated when in-progress work commits) |
-| **Status** | Backlog — ready to begin after CRUSH-37 Commit 1 (`9708954`) + Cargo.lock chore (`d2cda40`) lands the Java skeleton; CRUSH-37 Commit 2 (real Java parsing) is NOT a hard prereq because Kotlin can use `tree-sitter-kotlin` (a separate crate) directly without depending on the Java parser. |
+| **Status** | In review: `crates/crush-lang-kotlin`, stacked on CRUSH-37 (#767) |
 | **Phase** | M6 — Walker parity & multi-language completeness |
 | **Assignee** | Buffy |
 | **Depends on** | CRUSH-36 Sub-Commit 1 (`9d3c6f0`) — `Frontend: LanguageAdapter` supertrait-tie + Fix #6 blanket. CRUSH-37 Commit 1 (`9708954`) — the canonical pattern (3-type architecture + F1/F2/F3 process notes) for any new walker crate. |

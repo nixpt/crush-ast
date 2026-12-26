@@ -26,11 +26,18 @@ In Rust, use `JavaFrontend` (or `JavaWalker`) from the crate.
 
 Anything else is a compile error naming the construct and the line. That
 includes `break`, `continue`, `switch`, the ternary operator, `char`, `float`,
-`null`, objects, imports and library calls.
+`null`, objects, imports and library calls. An array index below 0 or at or past
+the length is a run-time error naming the index, and assigning a `final` local
+is a compile error, both as in Java. A `String` array starts out holding `null`,
+which prints and concatenates as `null`.
 
 ## Differences from Java
 
 - `int` arithmetic wraps at 32 bits, as in Java. `long` overflow is a run-time
   error instead of wrapping.
-- Dividing a `double` by zero is a run-time error, not `Infinity` or `NaN`.
+- `x / 0.0` and `x % 0.0` on a `double` are run-time errors, not `Infinity` or
+  `NaN`.
+- A `double` that overflows prints as `inf`, not `Infinity`.
 - Very large and very small `double` values print without an exponent.
+- `int += long` and other compound assignments that would narrow are refused;
+  Java casts silently.
