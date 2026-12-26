@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.12] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)
+- fix(fastvm): string ops accept joined strings, not only literals
+
+
+
 ## [0.15.11] - 2026-12-26
 
 - Merge origin/main into fix/fs-cp-onto-itself (merge-bump, before the version bump)
