@@ -8,15 +8,17 @@ exact head; the **maintainer** merges it and owns everything that goes outside t
 
 ## What a release tag does
 
-Merging the release PR with a minor/major bump pushes tag `vX.Y.0`. That push starts two workflows:
+Merging the release PR with a minor/major bump pushes tag `vX.Y.0`. The tag starts one workflow; publishing
+is a separate step that a maintainer starts by hand:
 
-| workflow | does | re-run |
-|---|---|---|
-| `publish.yml` | publishes every already-published workspace crate to crates.io, dependencies first | safe: versions already on crates.io are skipped |
-| `artifacts.yml` | builds the Linux CLI archive and the `crush-web` browser package, attaches them and `SHA256SUMS` to the GitHub Release | `gh workflow run artifacts.yml --ref main -f tag=vX.Y.0` |
+| workflow | started by | does | re-run |
+|---|---|---|---|
+| `artifacts.yml` | the `vX.Y.0` tag push | builds the Linux CLI archive and the `crush-web` browser package, attaches them and `SHA256SUMS` to the GitHub Release | `gh workflow run artifacts.yml --ref main -f tag=vX.Y.0` |
+| `publish.yml` | a maintainer, by dispatch, after step 4 | publishes every already-published workspace crate to crates.io, dependencies first | safe: versions already on crates.io are skipped |
 
-**crates.io versions are permanent.** Once the tag is pushed, the publish starts with no further approval
-(see [Open decisions](#open-decisions)). Everything below happens *before* the tag.
+**crates.io versions are permanent.** A tag never publishes by itself; nothing reaches crates.io until a
+maintainer dispatches `publish.yml`. If the tag or its artifacts turn out wrong, nothing has reached
+crates.io yet: fix it on main and cut the next release instead.
 
 ## 1. Feature freeze
 
@@ -64,18 +66,25 @@ Run every check on the exact head that will be merged. If the head moves, run th
 ## 3. Tag
 
 - [ ] The maintainer merges the release PR with the minor/major bump; the tag `vX.Y.0` is pushed by that merge.
-- [ ] Watch `publish` and `release-artifacts` to the end:
+- [ ] Watch `release-artifacts` to the end:
       ```sh
-      gh run list --workflow publish.yml -L 1
       gh run list --workflow artifacts.yml -L 1
       ```
 
-## 4. After the tag
+## 4. After the tag, before publishing
 
-- [ ] crates.io shows `X.Y.0` for each crate in the plan.
 - [ ] The GitHub Release for `vX.Y.0` has the CLI archive, the `crush-web` package and `SHA256SUMS`.
       If the artifacts job failed, fix the cause on main and re-run it by dispatch with the tag; the source is
       always the tag, not main.
+
+## 5. Publish to crates.io (the maintainer)
+
+- [ ] The maintainer decides to publish, then:
+      ```sh
+      gh workflow run publish.yml --ref main -f tag=vX.Y.0
+      gh run list --workflow publish.yml -L 1
+      ```
+- [ ] crates.io shows `X.Y.0` for each crate in the plan.
 - [ ] The release text and any announcement are the maintainer's call.
 
 ## If something goes wrong
@@ -88,6 +97,6 @@ Run every check on the exact head that will be merged. If the head moves, run th
 
 ## Open decisions
 
-- **The tag is the publish point.** Today nothing stands between pushing `vX.Y.0` and an upload to crates.io.
-  One option: run the publish job in a GitHub environment (for example `crates-io`) with the maintainer as
-  required reviewer, so the tag starts the run and the upload waits for an approval. Not decided.
+- **Who may start the publish.** Anyone with write access can dispatch `publish.yml`. To limit the upload to
+  the maintainer, the publish job can run in a GitHub environment (for example `crates-io`) with the
+  maintainer as required reviewer. That is a repository setting; not decided.

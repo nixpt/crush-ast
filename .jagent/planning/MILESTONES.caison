@@ -81,7 +81,7 @@ milestones: [
       { claim: "crush-aot on crates.io (unblocks crush-aotc)", check: { kind: "published", registry: "crates.io", name: "crush-aot" } },
       "every crate uses version.workspace; walker-core published; the squatted 'walker' package renamed crush-walker",
     ]
-    notes: "checked 2026-12-21 against the crates.io API: crush-vm, crush-frontend, crush-lang-sdk, crush-pkg and crush-walker-core are at 0.15.0; crush-aot and crush-walker do not exist on crates.io (the v0.13.0 publish plan left out 15 never-published crates, crush-aot among them, plus the crush-visuals-* crates since). Publishing is automatic only for vX.Y.0 tags (publish.yml, Trusted Publishing). Earlier: CRUSH-104 (version.workspace sweep, walker-core publish lane) Done (PR #90)."
+    notes: "checked 2026-12-21 against the crates.io API: crush-vm, crush-frontend, crush-lang-sdk, crush-pkg and crush-walker-core are at 0.15.0; crush-aot and crush-walker do not exist on crates.io (the v0.13.0 publish plan left out 15 never-published crates, crush-aot among them, plus the crush-visuals-* crates since). Publishing is a manual publish.yml dispatch for a vX.Y.0 tag (Trusted Publishing); tags no longer publish by themselves. Earlier: CRUSH-104 (version.workspace sweep, walker-core publish lane) Done (PR #90)."
   },
   {
     id: "M5"
