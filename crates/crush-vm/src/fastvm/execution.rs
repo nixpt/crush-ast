@@ -46,7 +46,8 @@ pub(crate) fn unwind_to_frame(
 /// `ArrayBounds`, `BadIndex` (the counterparts of the CVM1 engines' catchable
 /// `DivByZero` / `ArithmeticOverflow` / `TypeError` / `ArrayBounds` /
 /// `BadIndex`; the last two since #445), and `CapTimedOut`, a granted
-/// capability's own `timeout_ms` firing (#464). Everything else stays fatal:
+/// capability's own `timeout_ms` firing (#464), and `CapNetwork`, a failure
+/// of the network itself (#808). Everything else stays fatal:
 /// `ResourceLimitExceeded` is the quota (never catchable, as on the CVM1
 /// engines), `InvalidCapability` is a security decision, `CapFailed` is a
 /// granted capability that failed (fatal by ruling 5, #464, as on the CVM1
@@ -64,6 +65,7 @@ pub(crate) fn is_catchable_fault(err: &FastError) -> bool {
             | FastError::ArrayBounds { .. }
             | FastError::BadIndex(_)
             | FastError::CapTimedOut { .. }
+            | FastError::CapNetwork { .. }
     )
 }
 
@@ -304,8 +306,9 @@ pub fn execute_one(
             // A failing capability is a fatal `CapFailed`, as on the CVM1
             // engines (ruling 5, #464): nothing is pushed, and `try` does not
             // catch it (`is_catchable_fault` leaves it out); a `timeout_ms`
-            // that fired is the catchable `CapTimedOut`. FastVM used to push
-            // the error text as the call's result and carry on.
+            // that fired is the catchable `CapTimedOut`, and a network failure
+            // the catchable `CapNetwork` (#808). FastVM used to push the error
+            // text as the call's result and carry on.
             match cap.call(arena, args, hal.clone()) {
                 Ok(result) => stack.push(result),
                 Err(e) => {
@@ -313,7 +316,7 @@ pub fn execute_one(
                     let message = crate::vm::strip_cap_prefix(&name, &e.to_string()).to_string();
                     // A capability raises a timeout by returning a
                     // `HostCapError::TimedOut` (it is a `std::error::Error`):
-                    // catchable, unlike every other failure (#464).
+                    // catchable, like `HostCapError::Network` (#464, #808).
                     if let Some(crate::host::HostCapError::TimedOut { timeout_ms, .. }) =
                         e.downcast_ref::<crate::host::HostCapError>()
                     {
@@ -322,6 +325,11 @@ pub fn execute_one(
                             timeout_ms: *timeout_ms,
                             message,
                         });
+                    }
+                    if let Some(crate::host::HostCapError::Network { .. }) =
+                        e.downcast_ref::<crate::host::HostCapError>()
+                    {
+                        return Err(FastError::CapNetwork { cap: name, message });
                     }
                     return Err(FastError::CapFailed { cap: name, message });
                 }

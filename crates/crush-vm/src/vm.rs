@@ -111,6 +111,14 @@ pub enum VmError {
         timeout_ms: u64,
         message: String,
     },
+    /// A granted capability hit a failure of the network itself: connection
+    /// refused or reset, broken pipe, host unreachable, DNS resolution or TLS
+    /// handshake failure (#808). Not a refusal: catchable, like
+    /// `CapTimedOut`. A missing grant, a sandbox denial or a bad argument is
+    /// not this; those stay fatal. Displays like `CapFailed`:
+    /// `tcp.connect: Connection refused (os error 111)`.
+    #[error("{cap}: {message}")]
+    CapNetwork { cap: String, message: String },
     /// A `throw` that no enclosing `try` caught. The payload is the thrown
     /// value's text. (Was reported as `UnknownCap`, CRUSH-127.)
     #[error("uncaught error: {0}")]
@@ -199,6 +207,15 @@ impl VmError {
         }
     }
 
+    /// Build a [`VmError::CapNetwork`] from a cap's transport failure, with
+    /// the cap's leading name stripped from `message` as for
+    /// [`VmError::cap_failed`].
+    pub fn cap_network(cap: impl Into<String>, message: impl AsRef<str>) -> Self {
+        let cap = cap.into();
+        let message = strip_cap_prefix(&cap, message.as_ref()).to_string();
+        VmError::CapNetwork { cap, message }
+    }
+
     /// Whether a `try` frame may catch this fault (CRUSH-369). A catchable
     /// fault raised while a `try` handler is active in the current task
     /// unwinds to that handler as a caught `Value::Error` (see
@@ -220,6 +237,8 @@ impl VmError {
     ///   (`tcp.recv`, `tcp.accept`, `net.*`). A timeout is not a refusal
     ///   (#464, captain's ruling on #507/#508): the handler binds
     ///   `<cap>: timed out after N ms` and the program can retry;
+    /// - `CapNetwork` — the network itself failed under a granted capability
+    ///   (refused, reset, DNS, TLS; #808). The handler binds `<cap>: <cause>`;
     /// - `Io` — a capability's I/O failed;
     /// - `Parallel` — a `parallel_map` worker or item failed (#175) with a
     ///   fault that is itself catchable (`ParallelFatal` is the rest);
@@ -269,6 +288,7 @@ impl VmError {
                 | VmError::ArithmeticOverflow
                 | VmError::CapArity { .. }
                 | VmError::CapTimedOut { .. }
+                | VmError::CapNetwork { .. }
         )
     }
 }

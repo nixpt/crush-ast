@@ -12,6 +12,10 @@
 //! own `timeout_ms` fails with a catchable error (`… timed out after N ms`,
 //! `VmError::CapTimedOut`, #464); the VM's wall budget still applies on top
 //! and stays uncatchable (`CapTimeout`).
+//!
+//! A failure of the network itself (DNS, connection refused or reset, TLS
+//! handshake) is catchable too (`VmError::CapNetwork`, #808). A bad argument
+//! or an error status from the verbs that fail on one is fatal.
 //! `net.http_request` returns `{status, reason, headers, body}`; `headers` is
 //! a map of lower-cased response header names (repeated headers joined with
 //! `, `). `status` and `body` are unchanged from CRUSH-153.
@@ -102,7 +106,9 @@ impl HostCap for NetHttpCap {
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
         request(self.verb, &args, self.max_response_bytes, None).map_err(|e| match e {
-            HostCapError::Message(m) | HostCapError::TimedOut { message: m, .. } => m,
+            HostCapError::Message(m)
+            | HostCapError::Network { message: m }
+            | HostCapError::TimedOut { message: m, .. } => m,
             HostCapError::Timeout => format!("{}: timed out", self.verb.name()),
             // `sys.exit` is the only source of `Exit`, and an HTTP request never raises it;
             // the string-returning `call()` has no way to carry a status, so report it.
@@ -213,6 +219,9 @@ fn request(
     let response_headers = response_header_map(&response);
     let body = read_limited(response, max_bytes).map_err(|e| match e {
         ReadError::TimedOut => timed_out(),
+        ReadError::Network(m) => HostCapError::Network {
+            message: format!("{cap} {url}: {m}"),
+        },
         ReadError::Other(m) => HostCapError::Message(format!("{cap} {url}: {m}")),
     })?;
     Ok(Some(match verb {
@@ -288,12 +297,30 @@ fn header_list(cap: &str, v: &Value) -> Result<Vec<(String, String)>, HostCapErr
     }
 }
 
-/// A transport failure, or [`HostCapError::Timeout`] when it was the deadline.
+/// A failed request: [`HostCapError::Timeout`] when it was the deadline, the
+/// catchable [`HostCapError::Network`] for the network's own failures, else a
+/// fatal message.
 fn transport_error(cap: &str, url: &str, e: ureq::Error) -> HostCapError {
     if is_timeout(&e) {
         return HostCapError::Timeout;
     }
-    HostCapError::Message(format!("{cap} {url}: {e}"))
+    let message = format!("{cap} {url}: {e}");
+    if is_network_failure(&e) {
+        HostCapError::Network { message }
+    } else {
+        HostCapError::Message(message)
+    }
+}
+
+/// Whether `e` is the network itself failing (#808), as opposed to a bad
+/// argument (URL, scheme, header, proxy setting or credentials) or an answer
+/// from the server (an error status, a redirect loop, a garbled reply).
+fn is_network_failure(e: &ureq::Error) -> bool {
+    use ureq::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::Dns | ErrorKind::ConnectionFailed | ErrorKind::Io | ErrorKind::ProxyConnect
+    )
 }
 
 fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
@@ -359,6 +386,8 @@ delegate_http_cap!(NetHttpPostCap);
 
 enum ReadError {
     TimedOut,
+    /// The connection failed while the body was being read.
+    Network(String),
     Other(String),
 }
 
@@ -370,7 +399,7 @@ fn read_limited(response: ureq::Response, max_bytes: usize) -> Result<String, Re
         if is_timeout(&e) {
             ReadError::TimedOut
         } else {
-            ReadError::Other(format!("failed to read response: {e}"))
+            ReadError::Network(format!("failed to read response: {e}"))
         }
     })?;
     if buf.len() > max_bytes {
