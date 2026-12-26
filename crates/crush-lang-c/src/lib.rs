@@ -1218,16 +1218,6 @@ impl<'a> Visitor<'a> {
     }
 }
 
-/// Whether evaluating `node` can change something: a call, `++`/`--` or `=`.
-fn has_side_effect(node: Node) -> bool {
-    matches!(
-        node.kind(),
-        "call_expression" | "update_expression" | "assignment_expression"
-    ) || node
-        .named_children(&mut node.walk())
-        .any(has_side_effect)
-}
-
 /// `cond ? 1 : 0` — C truth values are ints.
 fn bool_to_int(cond: Expression, meta: &HashMap<String, serde_json::Value>) -> Expression {
     Expression::Call {
@@ -1245,6 +1235,16 @@ fn bool_to_int(cond: Expression, meta: &HashMap<String, serde_json::Value>) -> E
         ],
         meta: meta.clone(),
     }
+}
+
+/// Whether evaluating `node` can change something: a call, `++`/`--` or `=`.
+fn has_side_effect(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "call_expression" | "update_expression" | "assignment_expression"
+    ) || node
+        .named_children(&mut node.walk())
+        .any(has_side_effect)
 }
 
 /// C `!x`: 1 when x is zero/false, else 0.
