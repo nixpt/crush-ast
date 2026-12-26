@@ -11,6 +11,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.15] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
+- fix(python): a scope:python body knows every name it assigns (#719)
+- fix(python): a hoisted declaration binds nothing at run time (#719)
+- fix(python): declare block-assigned names in their function scope (#719)
+
+
+
 ## [0.15.14] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-713-py-comprehension-scope (merge-bump, before the version bump)
