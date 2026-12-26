@@ -357,7 +357,8 @@ impl<'a> Visitor<'a> {
                 meta,
             }),
             "int_literal" => Ok(Expression::IntLiteral {
-                value: self.base.extract_int_literal(node)?,
+                // `1_000` is 1000; the grammar has checked the `_` placement.
+                value: BaseWalker::parse_prefixed_int(&self.base.text(node)?.replace('_', ""))?,
                 meta,
             }),
             "float_literal" => Ok(Expression::FloatLiteral {
@@ -567,6 +568,27 @@ func main() {
             err.contains("not supported"),
             "expected a loud error, got: {err}"
         );
+    }
+
+    // `010` is octal in Go: it lowered as 10.
+    #[test]
+    fn int_literal_prefixes() {
+        for (text, want) in [
+            ("0", 0),
+            ("42", 42),
+            ("010", 8),
+            ("0o755", 493),
+            ("0x1F", 31),
+            ("0b101", 5),
+            ("1_000", 1000),
+        ] {
+            let body = main_body(&format!("package main\nfunc main() {{\n a := {text}\n}}\n"));
+            assert!(
+                matches!(&body[0], Statement::VarDecl { value: Expression::IntLiteral { value, .. }, .. } if *value == want),
+                "{text}: {body:?}"
+            );
+        }
+        assert!(walk_go("package main\nfunc main() {\n a := 0x8000000000000000\n}\n").is_err());
     }
 
     // CRUSH-198: `return a, b` used to keep only `a` silently.

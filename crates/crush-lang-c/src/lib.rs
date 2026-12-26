@@ -677,8 +677,11 @@ impl<'a> Visitor<'a> {
                         meta,
                     })
                 } else {
+                    // `5L` is the same number; `u` changes the arithmetic
+                    // and stays refused.
+                    let digits = text.trim_end_matches(['l', 'L']);
                     Ok(Expression::IntLiteral {
-                        value: self.base.extract_int_literal(node)?,
+                        value: BaseWalker::parse_prefixed_int(digits)?,
                         meta,
                     })
                 }
@@ -1007,12 +1010,16 @@ impl<'a> Visitor<'a> {
                     declarator.start_position().row + 1
                 )
             })?;
-            let n: usize = self.base.text(size)?.parse().map_err(|_| {
+            let bad_size = || {
                 anyhow::anyhow!(
                     "array size must be an integer literal (line {})",
                     size.start_position().row + 1
                 )
-            })?;
+            };
+            let n = BaseWalker::parse_prefixed_int(self.base.text(size)?)
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(bad_size)?;
             return Ok(Expression::ArrayLiteral {
                 elements: vec![
                     Expression::IntLiteral {
