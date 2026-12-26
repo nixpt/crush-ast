@@ -10,7 +10,7 @@
   program (`execute_with(..., { polyglot: "lower" })`, CRUSH-272: no grant, no
   executor) and one the walker can't lower, runs a `Session` granted `fs`
   that writes, reads and stats a file (#534: MemFs used to read
-  `SystemTime::now()`, which aborts wasm32 with "unreachable"), then publishes
+  `SystemTime::now()`, which aborts wasm32 with "unreachable"), compiles source nested far too deeply, then publishes
   window.__crushResults for scripts/browser_test.py.
 -->
 <html lang="en">
@@ -86,6 +86,21 @@ if (new URLSearchParams(location.search).has("auto")) {
   } catch (e) {
     fsSession = { thrown: String(e) };
   }
+  // Source nested too deeply is a compile error, and the module still works
+  // afterwards: it used to overrun the wasm stack and trap on every later call.
+  const nest = (open, inner, close, n) => open.repeat(n) + inner + close.repeat(n);
+  const deep = [
+    `print(${nest("(", "1", ")", 5000)})\n`,
+    `let xs = ${nest("[", "1", "]", 5000)}\n`,
+    `let b = ${"!".repeat(5000)}true\n`,
+    `let b = ${nest("true || true && true == (!", "true", ")", 5000)}\n`,
+    `fn main() {\n${nest("if true {\n", "print(1)\n", "}\n", 5000)}}\n`,
+  ].map((src) => {
+    const attempt = (f) => { try { return f(); } catch (e) { return { thrown: String(e) }; } };
+    const { ok, error, thrown } = attempt(() => execute_with(src));
+    return { ok, error: (error ?? "").slice(0, 200), thrown, after: attempt(() => execute_with("print(1)\n")) };
+  });
+  const nested = execute_with(`print(${nest("(", "1", ")", 200)})\n`);
   window.__crushResults = {
     answers: ANSWERS,
     session: { reports, transcript: session.transcript() },
@@ -93,6 +108,8 @@ if (new URLSearchParams(location.search).has("auto")) {
     lowered: execute_with(LOWERED, { polyglot: "lower" }),
     loweredRefused: execute_with(REFUSED, { polyglot: "lower" }),
     fsSession,
+    deep,
+    nested,
   };
   term.textContent = session.transcript();
 } else {
