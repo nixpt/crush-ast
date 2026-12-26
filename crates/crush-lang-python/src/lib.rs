@@ -111,7 +111,7 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
                         Function {
                             params,
                             body,
-                            meta: HashMap::new(),
+                            meta: lower_stmt::python_scope_meta(HashMap::new()),
                             ..Default::default()
                         },
                     );
@@ -131,7 +131,7 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
                         Function {
                             params,
                             body,
-                            meta: HashMap::new(),
+                            meta: lower_stmt::python_scope_meta(HashMap::new()),
                             is_async: true,
                             ..Default::default()
                         },
@@ -159,7 +159,7 @@ fn stmts_to_cast(stmts: Vec<py_ast::Stmt>, source: &str) -> anyhow::Result<Progr
             Function {
                 params: vec![],
                 body: main_body,
-                meta: HashMap::new(),
+                meta: lower_stmt::python_scope_meta(HashMap::new()),
                 ..Default::default()
             },
         );

@@ -138,6 +138,15 @@ pub(crate) fn python_lambda_meta(
     meta
 }
 
+/// Meta saying a function follows Python scoping: the semantic checker then
+/// knows each name its body assigns throughout that body (#719).
+pub(crate) fn python_scope_meta(
+    mut meta: HashMap<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    meta.insert("scope".to_string(), serde_json::json!("python"));
+    meta
+}
+
 /// Lower the body of a `def`: one `def` level deeper, so a `def` in it is a
 /// closure over the body's locals (CRUSH-251), not a program-wide function.
 /// Also how an inline-lowered `@python` block's body is lowered (CRUSH-272).
@@ -187,7 +196,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                     name: name.to_string(),
                     params,
                     body: lowered_body,
-                    meta,
+                    meta: python_scope_meta(meta),
                 });
             }
             // A nested `def` binds a closure to its name in the enclosing
@@ -493,7 +502,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 name: name.to_string(),
                 params,
                 body: lowered_body,
-                meta,
+                meta: python_scope_meta(meta),
             })
         }
         py_ast::Stmt::AsyncFor { .. } => anyhow::bail!("async for not yet supported"),
@@ -742,6 +751,9 @@ fn lower_except_chain(
 
     let mut branch_body = Vec::new();
     if let Some(bind_name) = name {
+        // Python unbinds the name after the handler, so it is the handler's own.
+        let mut bind_meta = meta.clone();
+        bind_meta.insert("binding".to_string(), serde_json::json!("block"));
         branch_body.push(Statement::VarDecl {
             name: bind_name.to_string(),
             value: Expression::Var {
@@ -749,7 +761,7 @@ fn lower_except_chain(
                 meta: meta.clone(),
             },
             type_hint: CastType::Any,
-            meta: meta.clone(),
+            meta: bind_meta,
         });
     }
     branch_body.extend(lower_block(body, ctx)?);
