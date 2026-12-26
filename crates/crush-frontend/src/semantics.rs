@@ -651,10 +651,15 @@ impl SemanticAnalyzer {
             Expression::StringLiteral { .. } => Ok(Type::String),
             Expression::BoolLiteral { .. } => Ok(Type::Bool),
             Expression::NullLiteral { .. } => Ok(Type::Null),
-            Expression::Var { name, .. } => match self.resolve_var(name) {
+            Expression::Var { name, meta } => match self.resolve_var(name) {
                 Some(ty) => Ok(ty),
-                // A function's name used as a value (CRUSH-251).
-                None if self.functions.contains_key(name) => Ok(Type::Any),
+                // A function's name used as a value (CRUSH-251), unless it is
+                // a module's builtin probe (CRUSH-802).
+                None if self.functions.contains_key(name)
+                    && !meta.contains_key(crate::import_system::BUILTIN_PROBE_META) =>
+                {
+                    Ok(Type::Any)
+                }
                 // A built-in has no function value (#257): say so, with the
                 // lambda that gives it one, instead of "Undefined variable".
                 None => match crate::walker_intrinsics::builtin(name) {
@@ -882,10 +887,14 @@ impl SemanticAnalyzer {
                 // A module's builtin probe call is never another file's
                 // function of the same name (CRUSH-802).
                 let builtin_probe = meta.contains_key(crate::import_system::BUILTIN_PROBE_META);
+                // A local or parameter of the name is what gets called, as the
+                // compiler does: never a function of the merged program, which
+                // may be another file's (#807).
+                let bound = !source_global && self.resolve_var(function).is_some();
                 let func_type = if let Some((arg_types, ret_type)) = self
                     .functions
                     .get(function)
-                    .filter(|_| !builtin_probe)
+                    .filter(|_| !builtin_probe && !bound)
                     .cloned()
                 {
                     Some((arg_types, ret_type))

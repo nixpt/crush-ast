@@ -358,3 +358,163 @@ fn a_modules_variable_of_the_name_still_shadows_the_probe() {
     );
     assert_eq!(out, "param\n");
 }
+
+/// #807: the issue's program. A module's local holding a closure is called
+/// through the local, not as the importing file's `fn start`.
+#[test]
+fn a_modules_local_is_not_taken_by_the_entry_files_function() {
+    let out = run_with_lib(
+        "pub fn call_it(f) {\n    let start = f\n    return start(5)\n}\n",
+        r#"
+import lib { call_it }
+fn start() { return 0 }
+fn main() {
+    print(conv.to_str(call_it(|n| n * 2)))
+    print(start())
+}
+"#,
+    );
+    assert_eq!(out, "10\n0\n");
+}
+
+/// The reverse: the entry file's local is not taken by the module's function,
+/// which still wins inside the module.
+#[test]
+fn the_entry_files_local_is_not_taken_by_a_modules_function() {
+    let out = run_with_lib(
+        "pub fn start() {\n    return 0\n}\npub fn zero() {\n    return start()\n}\n",
+        r#"
+import lib { zero }
+fn main() {
+    let start = |n| n * 2
+    print(start(5))
+    print(zero())
+}
+"#,
+    );
+    assert_eq!(out, "10\n0\n");
+}
+
+#[test]
+fn a_modules_parameter_is_not_taken_by_the_entry_files_function() {
+    let out = run_with_lib(
+        "pub fn call_it(start) {\n    let v = 5 |> start\n    return start(v)\n}\n",
+        r#"
+import lib { call_it }
+fn start(a, b) { return 0 }
+fn main() {
+    print(call_it(|n| n * 2))
+}
+"#,
+    );
+    assert_eq!(out, "20\n");
+}
+
+/// A lambda's capture of the local, and a local in the function's own file.
+#[test]
+fn a_captured_local_wins_over_a_function_of_the_name() {
+    let out = run_with_lib(
+        r#"
+pub fn call_it(f) {
+    let start = f
+    let go = |x| start(x)
+    return go(5)
+}
+"#,
+        r#"
+import lib { call_it }
+fn start() { return 0 }
+fn here(f) {
+    let start = f
+    return start(1)
+}
+fn main() {
+    print(call_it(|n| n * 2))
+    print(here(|n| n + 1))
+}
+"#,
+    );
+    assert_eq!(out, "10\n2\n");
+}
+
+#[test]
+fn catch_and_match_bindings_are_not_taken_by_the_entry_files_function() {
+    let out = run_with_lib(
+        r#"
+pub fn caught(f) {
+    try {
+        throw f
+    } catch start {
+        print(start(5))
+    }
+}
+pub fn matched(f) {
+    match f {
+        stop => { print(stop(6)) }
+    }
+}
+"#,
+        r#"
+import lib
+fn start() { return 0 }
+fn stop() { return 0 }
+fn main() {
+    lib.caught(|n| n * 2)
+    lib.matched(|n| n * 2)
+}
+"#,
+    );
+    assert_eq!(out, "10\n12\n");
+}
+
+/// CRUSH-802 follow-up: a module's `has_key` used as a value, or spawned, is
+/// not the entry file's function either. The builtin has no function value.
+#[test]
+fn a_modules_probe_value_is_not_the_entry_files_function() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("lib.crush"),
+        "pub fn value() {\n    let g = has_key\n    return g\n}\n",
+    )
+    .expect("write lib");
+    let entry = dir.path().join("main.crush");
+    std::fs::write(
+        &entry,
+        "import lib\nfn has_key(m, k) { return \"main's\" }\nfn main() {\n    print(lib.value())\n}\n",
+    )
+    .expect("write main");
+    let err = crush_lang_sdk::compile::compile_crush_file(
+        &entry,
+        &Default::default(),
+        &Default::default(),
+    )
+    .expect_err("a builtin has no function value")
+    .to_string();
+    assert!(err.contains("`has_key` is a built-in"), "{err}");
+}
+
+#[test]
+fn a_modules_spawned_probe_does_not_run_the_entry_files_function() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("lib.crush"),
+        "pub fn start_it() {\n    return spawn has_key({\"a\": 1}, \"a\")\n}\n",
+    )
+    .expect("write lib");
+    let entry = dir.path().join("main.crush");
+    std::fs::write(
+        &entry,
+        "import lib\nfn has_key(m, k) { print(\"main's\") }\nfn main() {\n    lib.start_it()\n}\n",
+    )
+    .expect("write main");
+    let program = crush_lang_sdk::compile::compile_crush_file(
+        &entry,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap_or_else(|e| panic!("compile: {e}"));
+    match crush_vm::run(&program, &Quotas::default()) {
+        Ok(result) => assert!(!result.output.contains("main's"), "{}", result.output),
+        Err(e) => assert!(e.to_string().contains("has_key"), "{e}"),
+    }
+}
