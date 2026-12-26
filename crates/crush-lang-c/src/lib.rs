@@ -36,7 +36,9 @@ impl Walker for CWalker {
             functions: &mut functions,
             file_name: &self.file_name,
             floats: HashSet::new(),
+            ints: HashSet::new(),
             returns_float: false,
+            returns_int: false,
         };
 
         for child in root_node.children(&mut root_node.walk()) {
@@ -74,7 +76,10 @@ struct Visitor<'a> {
     /// `float`/`double` variables, and arrays of them, of the function being
     /// lowered (and at file scope).
     floats: HashSet<String>,
+    /// The integer variables, likewise.
+    ints: HashSet<String>,
     returns_float: bool,
+    returns_int: bool,
 }
 
 impl<'a> Visitor<'a> {
@@ -82,6 +87,64 @@ impl<'a> Visitor<'a> {
         decl.child_by_field_name("type")
             .and_then(|t| self.base.text(t).ok())
             .is_some_and(|t| t.split_whitespace().any(|w| w == "float" || w == "double"))
+    }
+
+    fn is_int_type(&self, decl: Node) -> bool {
+        decl.child_by_field_name("type")
+            .filter(|t| matches!(t.kind(), "primitive_type" | "sized_type_specifier"))
+            .and_then(|t| self.base.text(t).ok())
+            .is_some_and(|t| {
+                t.split_whitespace()
+                    .all(|w| matches!(w, "int" | "char" | "short" | "long" | "signed" | "unsigned"))
+            })
+    }
+
+    /// Is this value certainly a `double`?
+    fn is_float_value(&self, value: &Expression) -> bool {
+        match value {
+            Expression::FloatLiteral { .. } => true,
+            Expression::Var { .. } => self.is_float_var(value),
+            Expression::UnaryOp {
+                operator, operand, ..
+            } => operator == "-" && self.is_float_value(operand),
+            Expression::BinaryOp {
+                operator,
+                left,
+                right,
+                ..
+            } => {
+                matches!(operator.as_str(), "+" | "-" | "*" | "/")
+                    && (self.is_float_value(left) || self.is_float_value(right))
+            }
+            Expression::Call { function, args, .. } => match function.as_str() {
+                "__crush_subscript__" => args.first().is_some_and(|a| self.is_float_var(a)),
+                "__crush_neg__" | "__crush_pos__" => {
+                    args.first().is_some_and(|a| self.is_float_value(a))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The implicit conversion to an integer type drops the fraction. The
+    /// guest has no such operation without a host capability, so only a
+    /// constant converts; `int x = d` kept the fraction.
+    fn to_int(&self, value: Expression, node: Node) -> Result<Expression> {
+        match value {
+            Expression::FloatLiteral { value, meta } if value.abs() < i32::MAX as f64 => {
+                Ok(Expression::IntLiteral {
+                    value: value.trunc() as i64,
+                    meta,
+                })
+            }
+            value if self.is_float_value(&value) => anyhow::bail!(
+                "converting a `double` to an integer is not supported yet (line {}): `{}`",
+                node.start_position().row + 1,
+                self.base.text(node)?
+            ),
+            value => Ok(value),
+        }
     }
 
     fn visit_statement(&mut self, node: Node) -> Result<Vec<Statement>> {
@@ -92,6 +155,8 @@ impl<'a> Visitor<'a> {
                 let name = self.extract_name_from_declarator(decl)?.to_string();
 
                 let file_floats = self.floats.clone();
+                let file_ints = self.ints.clone();
+                self.returns_int = self.is_int_type(node) && decl.kind() == "function_declarator";
                 // `double f()`; a `double *f()` declarator returns a pointer.
                 self.returns_float =
                     self.is_float_type(node) && decl.kind() == "function_declarator";
@@ -106,6 +171,10 @@ impl<'a> Visitor<'a> {
                                     .push((self.base.text(p_var_decl)?.to_string(), CastType::Any));
                                 let name = self.base.text(p_var_decl)?.to_string();
                                 self.floats.remove(&name);
+                                self.ints.remove(&name);
+                                if p_var_decl.kind() == "identifier" && self.is_int_type(p_decl) {
+                                    self.ints.insert(name.clone());
+                                }
                                 if p_var_decl.kind() == "identifier" && self.is_float_type(p_decl) {
                                     self.floats.insert(name.clone());
                                     let value = to_float(Expression::Var {
@@ -126,7 +195,9 @@ impl<'a> Visitor<'a> {
                 conversions.extend(self.visit_block(body_node)?);
                 let body = conversions;
                 self.floats = file_floats;
+                self.ints = file_ints;
                 self.returns_float = false;
+                self.returns_int = false;
                 self.functions.insert(
                     name,
                     ast::Function {
@@ -195,10 +266,30 @@ impl<'a> Visitor<'a> {
                         });
                     }
                 let is_float = self.is_float_type(node);
+                let is_int = self.is_int_type(node);
                 for decl in &mut decls {
                     let Statement::VarDecl { name, value, .. } = decl else {
                         continue;
                     };
+                    self.ints.remove(name);
+                    if is_int && self.declares_value(node, name) {
+                        let null = Expression::NullLiteral {
+                            meta: HashMap::new(),
+                        };
+                        *value = match std::mem::replace(value, null) {
+                            Expression::ArrayLiteral { elements, meta } => {
+                                Expression::ArrayLiteral {
+                                    elements: elements
+                                        .into_iter()
+                                        .map(|e| self.to_int(e, node))
+                                        .collect::<Result<_>>()?,
+                                    meta,
+                                }
+                            }
+                            value => self.to_int(value, node)?,
+                        };
+                        self.ints.insert(name.clone());
+                    }
                     if !is_float || !self.declares_value(node, name) {
                         self.floats.remove(name);
                         continue;
@@ -289,6 +380,8 @@ impl<'a> Visitor<'a> {
                         let value = self.visit_expression(expr)?;
                         Some(if self.returns_float {
                             to_float(value)
+                        } else if self.returns_int {
+                            self.to_int(value, expr)?
                         } else {
                             value
                         })
@@ -781,6 +874,12 @@ impl<'a> Visitor<'a> {
                     meta: meta.clone(),
                 },
             };
+            let value = match &target {
+                Expression::Var { name, .. } if self.ints.contains(name) => {
+                    self.to_int(value, node)?
+                }
+                _ => value,
+            };
             return Ok(Expression::Call {
                 function: "__crush_setindex__".to_string(),
                 args: vec![target, index, value],
@@ -808,6 +907,12 @@ impl<'a> Visitor<'a> {
                 right: Box::new(right_expr),
                 meta: meta.clone(),
             },
+        };
+
+        let value = if self.ints.contains(&name) {
+            self.to_int(value, node)?
+        } else {
+            value
         };
 
         Ok(Expression::Call {
