@@ -25,7 +25,7 @@ All nine capabilities are in one namespace, granted together by `--ui`.
 | call | returns | notes |
 |---|---|---|
 | `ui.render(markup)` | — | Replace the whole page with `markup` (HTML). Arniko's stylesheet is loaded; its component classes (`arniko-btn`, `arniko-card`, …) work in your own markup. |
-| `ui.next_event()` | event map | Blocks until the next event. After the window is closed it returns `close` every time. |
+| `ui.next_event([timeout_ms])` | event map, or `null` | With no argument (or a negative one) blocks until the next event. With `timeout_ms` waits at most that long and answers `null` if nothing happened (`0` polls), so a game or an animation keeps its own pace. After the window is closed it returns `close` every time. |
 | `ui.title(s)` | — | Window title. Read once, when the window opens (on the first `ui.render`), so call it first. |
 | `ui.escape(s)` | string | HTML-escape `s`. Use it on any text you interpolate into markup. |
 | `ui.button(id, label[, variant])` | markup | `variant`: `default` `destructive` `outline` `secondary` `ghost` `accent`. |
@@ -49,11 +49,27 @@ Every event is a map with the same four string fields, so `ev.kind` and
 | `click` | a click on, or inside, an element with an `id` (the nearest enclosing id) | that id | `""` | `""` |
 | `input` | the text of an `<input id=…>` changed | the input | its new text | `""` |
 | `submit` | Enter pressed in an `<input id=…>` | the input | its text (the rendered `value` if nothing was typed) | `""` |
-| `key` | a non-printing key: `Escape`, `Tab`, `ArrowUp`, … (not `Enter`, which is `submit`; printable keys are not reported) | `""` | `""` | the key name |
+| `key` | a key went down. arniko: non-printing keys only (`Escape`, `Tab`, `ArrowUp`, …; not `Enter`, which is `submit`). noonoo: every key, printable ones included (`"a"`, `" "`, `"Enter"`) | `""` | `""` | the key name |
+| `keyup` | a key came up (noonoo only; a held key is released when the window loses focus) | `""` | `""` | the name its `key` event had |
 | `close` | the window was closed | `""` | `""` | `""` |
 
-Reserved for later, not emitted in phase 1: `resize` (`value` = `"WxH"`),
-`change` for checkboxes/selects, printable `key` events.
+Reserved for later: `resize` (`value` = `"WxH"`), `change` for
+checkboxes/selects, and printable `key` events on the arniko backend.
+
+### Backends
+
+`crush-gui run --backend arniko` (the default) draws with arniko (bliss +
+vello). `--backend noonoo` draws with noonoo (noonoo-winit), in a build with
+the `noonoo` feature; it reports key releases, so a program can hold a key:
+
+```crush
+let ev = ui.next_event(16)              // null after 16 ms of nothing
+if ev == null { step_the_world() }
+else if ev.kind == "key" { held[ev.key] = true }
+else if ev.kind == "keyup" { held[ev.key] = false }
+```
+
+See `examples/gui/arrows.crush`.
 
 ### Things a program must know
 

@@ -24,6 +24,11 @@ crush gui run examples/gui/todo.crush --ui        # via the umbrella CLI
 crush-gui run examples/gui/counter.crush          # refused: "--ui: ui.next_event, ui.render"
 ```
 
+* `--backend noonoo` draws the window with noonoo instead of arniko (build with
+  `cargo build -p crush-gui --features noonoo`). It also reports key releases
+  (`keyup`) and printable keys; with `ui.next_event(timeout_ms)`, which answers
+  `null` when nothing happened in time, that is enough for a game:
+  `crush-gui run examples/gui/arrows.crush --ui --backend noonoo`.
 * `--ui` grants every `ui.*` capability and nothing else; the other grants of
   `crush-run` (`--fs`, `--net`, …, not `--gpu`/`--graphics`/`--db`) work the same.
 * Not part of `crush-lang-sdk`'s default build: arniko brings Stylo, vello and winit.
@@ -36,13 +41,17 @@ crush-gui run examples/gui/counter.crush          # refused: "--ui: ui.next_even
 | `caps` | the nine `ui.*` capabilities and the `--ui` grant |
 | `backend` | `UiBackend` (the program's side), `link()` / `SurfaceEnd` (a backend's side) |
 | `desktop` | `run_window`: arniko `launch_reactive`, main thread |
+| `noonoo` | feature `noonoo`: `run_window` on a noonoo-winit window; `connect` joins a link to its `HostHandle` |
 | `headless` | `HeadlessApp`: a bliss DOM with no window; click/type/press by element id |
 | `page` | DOM events to `UiEvent`s; shared by both backends |
 | `run` | compile, preflight against the grants, run |
 
 ## Testing
 
-`cargo test -p crush-gui` needs no display. `tests/headless.rs` runs each
+`cargo test -p crush-gui` needs no display. With `--features noonoo`,
+`tests/noonoo.rs` also runs `examples/gui/arrows.crush` against a real noonoo
+window object driven by winit key events (layout and hit testing are real;
+only the screen is missing) and checks the box moves while an arrow is held. `tests/headless.rs` runs each
 example in `examples/gui/`, injects events by element id into a real bliss
 DOM, and asserts on the text of the page the program renders next.
 

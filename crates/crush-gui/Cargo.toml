@@ -32,5 +32,21 @@ arniko         = { version = "=0.3.1", default-features = false, features = ["re
 # arniko 0.3.1 resolves to.
 bliss          = { package = "arniko-bliss", version = "0.3.1" }
 parking_lot    = "0.12"
+# The noonoo window (`--backend noonoo`), behind the `noonoo` feature: it brings
+# noonoo's own wgpu/vello/winit stack. noonoo-winit lives outside noonoo's
+# workspace, so it is a git dependency pinned to a revision (nixpt/noonoo#81,
+# the pull-style host API) until it is published.
+noonoo-winit    = { git = "https://github.com/nixpt/noonoo", rev = "5d4bf36dd2beaec1496c9043c2edb3936b74eb5c", optional = true }
+noonoo-geometry = { git = "https://github.com/nixpt/noonoo", rev = "5d4bf36dd2beaec1496c9043c2edb3936b74eb5c", optional = true }
+
+[features]
+noonoo = ["dep:noonoo-winit", "dep:noonoo-geometry"]
 
 [dev-dependencies]
+# The noonoo test sends real winit events to a noonoo window (no display);
+# the same winit arniko and noonoo-winit already resolve to.
+winit = "=0.31.0-beta.2"
+
+[[test]]
+name = "noonoo"
+required-features = ["noonoo"]
