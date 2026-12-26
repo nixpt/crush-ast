@@ -486,8 +486,10 @@ pub(crate) enum StepAction {
     Jump,
     /// Spawn a new green thread for this function name.
     Spawn(String, Vec<Value>),
-    /// Main thread halted.
-    Finish(VmResult),
+    /// Main thread halted. Boxed: every step returns a `StepAction`, and an
+    /// inline `VmResult` made each one several times larger to move (perf
+    /// audit).
+    Finish(Box<VmResult>),
     /// Thread finished (RET on non-entry frame → pop; on entry → done).
     Done(Option<Value>),
     /// Join the innermost runtime scope frame (#176): block until its
@@ -685,6 +687,27 @@ fn run_from(
         .map(|(k, v)| (k.as_str(), v.entry))
         .collect();
 
+    // `CALL`'s operand is a const-pool index naming the function: resolve
+    // every const to its entry once, so a call is an index instead of a
+    // string hash (perf audit).
+    let const_entry: Vec<Option<usize>> = program
+        .consts
+        .iter()
+        .map(|c| func_entry.get(c.as_str()).copied())
+        .collect();
+
+    let ctx = StepCtx {
+        code,
+        n,
+        program,
+        quotas,
+        declared: &declared,
+        host_caps,
+        func_entry: &func_entry,
+        const_entry: &const_entry,
+        kinds: &kinds,
+    };
+
     let start_ip = program
         .manifest
         .entry
@@ -852,8 +875,11 @@ fn run_from(
         if ip >= n {
             return Err(VmError::TruncatedInstruction(ip));
         }
-        let isize =
-            bytecode::instruction_size(code[ip]).ok_or(VmError::UnknownOpcode(code[ip], ip))?;
+        // `let … else`, not `ok_or(VmError::…)`: the eager form built and
+        // dropped a `VmError` on every step (perf audit).
+        let Some(isize) = bytecode::instruction_size(code[ip]) else {
+            return Err(VmError::UnknownOpcode(code[ip], ip));
+        };
         if ip + isize > n {
             return Err(VmError::TruncatedInstruction(ip));
         }
@@ -876,34 +902,52 @@ fn run_from(
         // Borrow ends when execute_one returns — index access is safe in the match below.
         let action = execute_one(
             &mut threads[current],
-            code,
+            &ctx,
             ip,
             next_ip,
-            n,
-            program,
-            quotas,
-            &declared,
-            host_caps,
-            &func_entry,
             &mut shared_out_parts,
             &mut shared_out_len,
             &mut shared_err_parts,
-            &kinds,
         );
         // Before acting on an error: what the program printed so far still goes out.
         // Stream from the shared buffer so worker thread output appears live too.
-        if let Some(sink) = sink.as_deref_mut() {
+        if shared_out_parts.len() > streamed
+            && let Some(sink) = sink.as_deref_mut()
+        {
             for part in &shared_out_parts[streamed..] {
                 sink(part);
             }
             streamed = shared_out_parts.len();
         }
-        if let Some(err_sink) = err_sink.as_deref_mut() {
+        if shared_err_parts.len() > streamed_err
+            && let Some(err_sink) = err_sink.as_deref_mut()
+        {
             for part in &shared_err_parts[streamed_err..] {
                 err_sink(part);
             }
             streamed_err = shared_err_parts.len();
         }
+        // The common case (perf audit): the instruction fell through or set
+        // `ip` itself. Skip the fault, task-finish and spawn handling below.
+        // (Matched by value: testing it with `matches!` and dropping it cost
+        // an out-of-line `StepAction` drop on every step.)
+        let action = match action {
+            Ok(StepAction::Continue) => {
+                threads[current].ip = next_ip;
+                None
+            }
+            Ok(StepAction::Jump) => None,
+            other => Some(other),
+        };
+        let Some(action) = action else {
+            slice_remaining -= 1;
+            if slice_remaining == 0 || threads[current].yielded {
+                threads[current].yielded = false;
+                current = (current + 1) % threads.len();
+                slice_remaining = SLICE_SIZE;
+            }
+            continue;
+        };
         // CRUSH-369: a catchable fault raised with a try handler active in this
         // thread becomes a caught `Value::Error` instead of aborting the run —
         // the same unwind a `THROW` would do (shared with PortableVm).
@@ -992,7 +1036,7 @@ fn run_from(
                 threads[current].stack.push(Value::Handle(new_id));
             }
             StepAction::Finish(result) => {
-                return Ok(result);
+                return Ok(*result);
             }
             StepAction::ParkCap {
                 cap_name,
@@ -1118,25 +1162,44 @@ fn run_from(
     }
 }
 
+/// What every step of one run reads and never changes, passed to
+/// [`execute_one`] as one reference instead of nine arguments (perf audit:
+/// the argument shuffling was a measurable share of each step).
+struct StepCtx<'a> {
+    code: &'a [u8],
+    n: usize,
+    program: &'a crate::bytecode::Program,
+    quotas: &'a Quotas,
+    declared: &'a std::collections::HashSet<&'a str>,
+    host_caps: Option<&'a HostCaps>,
+    func_entry: &'a HashMap<&'a str, usize>,
+    /// `CALL`'s target for each const-pool entry that names a function.
+    const_entry: &'a [Option<usize>],
+    kinds: &'a crate::cosm_rt::KindTable,
+}
+
 /// Execute one instruction on the given thread. Returns the action for the
 /// scheduler to handle.
-#[allow(clippy::too_many_arguments)]
 fn execute_one(
     thread: &mut GreenThread,
-    code: &[u8],
+    ctx: &StepCtx<'_>,
     ip: usize,
     next_ip: usize,
-    n: usize,
-    program: &crate::bytecode::Program,
-    quotas: &Quotas,
-    declared: &std::collections::HashSet<&str>,
-    host_caps: Option<&HostCaps>,
-    func_entry: &HashMap<&str, usize>,
     shared_out_parts: &mut Vec<String>,
     shared_out_len: &mut usize,
     shared_err_parts: &mut Vec<String>,
-    kinds: &crate::cosm_rt::KindTable,
 ) -> Result<StepAction, VmError> {
+    let StepCtx {
+        code,
+        n,
+        program,
+        quotas,
+        declared,
+        host_caps,
+        func_entry,
+        const_entry,
+        kinds,
+    } = *ctx;
     // Convenience aliases for thread state
     let stack = &mut thread.stack;
     let call_stack = &mut thread.call_stack;
@@ -1151,7 +1214,12 @@ fn execute_one(
     let captures = &mut thread.captures;
 
     macro_rules! pop {
-        () => {{ stack.pop().ok_or(VmError::StackUnderflow)? }};
+        () => {{
+            match stack.pop() {
+                Some(v) => v,
+                None => return Err(VmError::StackUnderflow),
+            }
+        }};
     }
     macro_rules! push {
         ($v:expr) => {{
@@ -1387,7 +1455,7 @@ fn execute_one(
             let a = pop!();
             // No size check here: `max_output` bounds what is *printed*, not what is built
             // (CRUSH-186), and `str.concat` has no limit either. A memory quota is CRUSH-181.
-            let joined = format!("{}{}", a.as_text(), b.as_text());
+            let joined = crate::arithmetic::concat_values(a, &b);
             push!(Value::Str(joined));
         }
         ADD | SUB | MUL | DIV | MOD | LT | GT | LE | GE => {
@@ -1810,13 +1878,10 @@ fn execute_one(
         }
         LOAD => {
             let slot = u16::from_be_bytes(code[ip + 1..ip + 3].try_into().unwrap());
-            let v = call_stack
-                .last()
-                .unwrap()
-                .memory
-                .get(&slot)
-                .ok_or(VmError::UninitSlot(slot))?
-                .clone();
+            let Some(v) = call_stack.last().unwrap().memory.get(&slot) else {
+                return Err(VmError::UninitSlot(slot));
+            };
+            let v = v.clone();
             push!(v);
         }
         STORE => {
@@ -2031,14 +2096,11 @@ fn execute_one(
         }
         CALL => {
             let idx = u16::from_be_bytes(code[ip + 1..ip + 3].try_into().unwrap()) as usize;
-            let fname = program
-                .consts
-                .get(idx)
-                .ok_or(VmError::ConstOutOfRange(idx))?;
-            let entry = func_entry
-                .get(fname.as_str())
-                .copied()
-                .ok_or_else(|| VmError::UnknownFunction(fname.clone()))?;
+            let entry = match const_entry.get(idx) {
+                Some(Some(entry)) => *entry,
+                Some(None) => return Err(VmError::UnknownFunction(program.consts[idx].clone())),
+                None => return Err(VmError::ConstOutOfRange(idx)),
+            };
             if call_stack.len() >= quotas.max_call_depth {
                 return Err(VmError::CallDepthQuota(quotas.max_call_depth));
             }
@@ -2657,14 +2719,14 @@ fn execute_one(
             return Ok(StepAction::ScopeJoin { drain: true });
         }
         HALT => {
-            return Ok(StepAction::Finish(VmResult {
+            return Ok(StepAction::Finish(Box::new(VmResult {
                 output: out_parts.concat(),
                 stderr: err_parts.concat(),
                 steps: thread.steps,
                 halted: true,
                 stack: stack.clone(),
                 return_value: None,
-            }));
+            })));
         }
         _ => return Err(VmError::UnknownOpcode(opcode, ip)),
     }
