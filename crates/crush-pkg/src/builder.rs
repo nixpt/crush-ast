@@ -11,7 +11,21 @@ pub struct DepResolution {
     pub source_file: PathBuf,
     pub source: String,
     pub program: Option<crush_vm::Program>,
+    /// Whether the root capsule lists this dependency itself.
+    pub direct: bool,
+    /// The dependencies that list this one in their own `[[dependencies]]`
+    /// (the root not included; see `direct`). Sorted.
+    pub parents: Vec<String>,
+    /// Up to [`MAX_CHAINS_KEPT`] routes from the root to this dependency,
+    /// shortest first: the dependency names from a direct dependency of the
+    /// root to this one, inclusive (`["http", "tls"]`). For messages only:
+    /// a layered diamond has exponentially many routes, so not all are kept;
+    /// whether a given route exists is answered from `direct` and `parents`.
+    pub chains: Vec<Vec<String>>,
 }
+
+/// How many routes [`DepResolution::chains`] keeps per dependency.
+pub const MAX_CHAINS_KEPT: usize = 4;
 
 pub struct BuildOutput {
     pub program: crush_vm::Program,
@@ -414,6 +428,76 @@ fn read_dep_source(root: &Path, dep: &crate::manifest::Dependency) -> Option<Str
     std::fs::read_to_string(dep_path.join(&dep_manifest.capsule.entry)).ok()
 }
 
+/// Fill each dependency's [`DepResolution::direct`], `parents` and
+/// `chains` from the dependency graph (`edges`: parent → the names it
+/// lists), starting at `root`. Linear in the graph's edges times
+/// [`MAX_CHAINS_KEPT`]: nodes are visited in topological order and each
+/// keeps only its shortest few routes, never all of them. The resolver
+/// refuses cycles; a node a cycle would leave unvisited just keeps no route.
+fn dep_chains(
+    root: &str,
+    edges: &std::collections::BTreeMap<String, Vec<String>>,
+    resolved: &mut [DepResolution],
+) {
+    use std::collections::{BTreeMap, VecDeque};
+    let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut indegree: BTreeMap<&str, usize> = BTreeMap::new();
+    for (parent, children) in edges {
+        for child in children {
+            parents
+                .entry(child.as_str())
+                .or_default()
+                .push(parent.as_str());
+            *indegree.entry(child.as_str()).or_default() += 1;
+            indegree.entry(parent.as_str()).or_default();
+        }
+    }
+    let mut chains: BTreeMap<&str, Vec<Vec<String>>> = BTreeMap::new();
+    let mut ready: VecDeque<&str> = indegree
+        .iter()
+        .filter(|(_, n)| **n == 0)
+        .map(|(name, _)| *name)
+        .collect();
+    while let Some(node) = ready.pop_front() {
+        let from: Vec<Vec<String>> = if node == root {
+            vec![Vec::new()]
+        } else {
+            chains.get(node).cloned().unwrap_or_default()
+        };
+        for child in edges.get(node).into_iter().flatten() {
+            let kept = chains.entry(child.as_str()).or_default();
+            for path in &from {
+                let mut next = path.clone();
+                next.push(child.clone());
+                kept.push(next);
+            }
+            kept.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            kept.dedup();
+            kept.truncate(MAX_CHAINS_KEPT);
+            let n = indegree.get_mut(child.as_str()).expect("counted above");
+            *n -= 1;
+            if *n == 0 {
+                ready.push_back(child.as_str());
+            }
+        }
+    }
+    for dep in resolved.iter_mut() {
+        let name = dep.name.as_str();
+        let mut p: Vec<String> = parents
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|p| **p != root)
+            .map(|p| p.to_string())
+            .collect();
+        p.sort();
+        p.dedup();
+        dep.direct = parents.get(name).is_some_and(|ps| ps.contains(&root));
+        dep.parents = p;
+        dep.chains = chains.get(name).cloned().unwrap_or_default();
+    }
+}
+
 /// The name a package is imported by: its `capsule.toml` name with `-`
 /// turned into `_` (`my-lib` → `import my_lib`), as cargo does for crates.
 pub fn import_name(package: &str) -> String {
@@ -486,8 +570,30 @@ impl PackageBuilder {
         let output = self.build()?;
         let used = crush_vm::capabilities_used(&output.program)
             .map_err(|e| anyhow::anyhow!("capability inference: {e}"))?;
-        let findings = crate::capcheck::diff(&used, &self.manifest);
-        Ok(crate::capcheck::CheckReport { used, findings })
+        let mut findings = crate::capcheck::diff(&used, &self.manifest);
+        // Per-dependency limits, stage 2: warnings only.
+        let by_package = crush_vm::capabilities_used_by_package(&output.program)
+            .map_err(|e| anyhow::anyhow!("capability inference: {e}"))?;
+        let deps: Vec<crate::capcheck::DepInfo> = output
+            .deps
+            .iter()
+            .map(|d| crate::capcheck::DepInfo {
+                name: d.name.clone(),
+                direct: d.direct,
+                parents: d.parents.clone(),
+                chains: d.chains.clone(),
+            })
+            .collect();
+        let entry = self.root_dir.join(&self.manifest.capsule.entry);
+        let import_mode = entry.is_file() && uses_imports(&entry);
+        let (more, packages) =
+            crate::capcheck::diff_packages(&by_package, &self.manifest, &deps, import_mode);
+        findings.extend(more);
+        Ok(crate::capcheck::CheckReport {
+            used,
+            findings,
+            packages,
+        })
     }
 
     /// Compile the package. Two modes, picked by the entry file:
@@ -781,6 +887,9 @@ impl PackageBuilder {
             quiet: bool,
             lock: &'a [crate::gitdep::LockEntry],
             active: Vec<String>,
+            /// parent name → the dependency names it lists (every edge, a
+            /// diamond's second one too), for `DepResolution::chains`.
+            edges: std::collections::BTreeMap<String, Vec<String>>,
             seen: std::collections::HashMap<String, ResolvedOrigin>,
             resolved: Vec<DepResolution>,
             new_lock: Vec<crate::gitdep::LockEntry>,
@@ -800,6 +909,10 @@ impl PackageBuilder {
                 let name = &dep.name;
                 dep.validate()?;
                 dep.require_source()?;
+                let children = ctx.edges.entry(parent_name.to_string()).or_default();
+                if !children.contains(name) {
+                    children.push(name.clone());
+                }
 
                 // Cycle check before anything else so `a -> b -> a` is always
                 // reported cleanly (including cycles back to the root package).
@@ -943,6 +1056,9 @@ impl PackageBuilder {
                     source_file: dep_entry,
                     source,
                     program: None,
+                    direct: false,
+                    parents: Vec::new(),
+                    chains: Vec::new(),
                 });
 
                 if !dep_manifest.dependencies.is_empty() {
@@ -961,6 +1077,7 @@ impl PackageBuilder {
             quiet: self.quiet,
             lock: &lock,
             active: vec![self.manifest.capsule.name.clone()],
+            edges: std::collections::BTreeMap::new(),
             seen: std::collections::HashMap::new(),
             resolved: Vec::new(),
             new_lock: Vec::new(),
@@ -973,6 +1090,7 @@ impl PackageBuilder {
             &self.manifest.dependencies,
         )?;
 
+        dep_chains(&self.manifest.capsule.name, &ctx.edges, &mut ctx.resolved);
         ctx.new_lock.sort_by(|a, b| a.name.cmp(&b.name));
         // Record (or refresh, or drop) the pinned commits (direct and transitive).
         if !ctx.new_lock.is_empty() || self.root_dir.join(crate::gitdep::LOCK_FILE).exists() {
@@ -1086,6 +1204,7 @@ mod tests {
             env: std::collections::HashMap::new(),
             service: None,
             dependencies: deps,
+            grants: Vec::new(),
             runtime: None,
         }
     }

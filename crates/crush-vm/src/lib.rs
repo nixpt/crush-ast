@@ -58,7 +58,9 @@ pub mod vm;
 
 pub use assembler::{AssemblyError, assemble, disassemble};
 pub use bytecode::Program;
-pub use cap_inference::capabilities_used;
+pub use cap_inference::{
+    capabilities_used, capabilities_used_by_function, capabilities_used_by_package,
+};
 pub use caps::{CapabilitySpec, capabilities, is_privileged as cap_is_privileged};
 pub use debug::{
     DebugStop, DebugVisibility, FrameSnapshot, Redactor, StepMode, ValueView, WatchId, WatchScope,
