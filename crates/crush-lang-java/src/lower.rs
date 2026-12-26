@@ -12,7 +12,7 @@
 //! `String` compares references (refused). Anything outside the subset is an
 //! error naming the construct and the line; nothing is dropped.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use crush_cast::{self as ast, CastType, Expression, Statement};
 use crush_walker_core::BaseWalker;
 use std::collections::HashMap;
@@ -25,6 +25,10 @@ type Meta = HashMap<String, serde_json::Value>;
 const METHOD: &str = "__java_m_";
 /// The helper behind `new T[n]`.
 const NEW_ARRAY: &str = "__java_new_array";
+/// The helpers behind `a[i]` and `a[i] = v`. The VM takes an index from the end
+/// when it is negative, so Java's bounds check has to be spelled out.
+const LOAD: &str = "__java_load";
+const STORE: &str = "__java_store";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scalar {
@@ -67,6 +71,12 @@ impl Type {
     fn is_numeric(self) -> bool {
         matches!(self, INT | LONG | DOUBLE)
     }
+}
+
+#[derive(Clone, Copy)]
+struct Local {
+    ty: Type,
+    is_final: bool,
 }
 
 struct Signature {
@@ -211,10 +221,12 @@ struct Lowerer<'a> {
     file_name: &'a str,
     class_name: String,
     methods: HashMap<String, Signature>,
-    scopes: Vec<HashMap<String, Type>>,
+    scopes: Vec<HashMap<String, Local>>,
     ret: Type,
     temps: usize,
     uses_new_array: bool,
+    uses_load: bool,
+    uses_store: bool,
 }
 
 pub(crate) fn lower(tree: &Tree, source: &[u8], file_name: &str) -> Result<ast::Program> {
@@ -231,7 +243,7 @@ pub(crate) fn lower(tree: &Tree, source: &[u8], file_name: &str) -> Result<ast::
             other => return Err(unsupported(node, format!("`{other}`"))),
         }
     }
-    let class = class.ok_or_else(|| anyhow!("java: no class in {file_name}"))?;
+    let class = class.ok_or_else(|| at(root, format!("no class in {file_name}")))?;
 
     let mut lowerer = Lowerer {
         base: BaseWalker::new(source),
@@ -242,6 +254,8 @@ pub(crate) fn lower(tree: &Tree, source: &[u8], file_name: &str) -> Result<ast::
         ret: Type::Void,
         temps: 0,
         uses_new_array: false,
+        uses_load: false,
+        uses_store: false,
     };
     let functions = lowerer.class(class)?;
     Ok(ast::Program {
@@ -339,17 +353,20 @@ impl<'a> Lowerer<'a> {
                 if param.kind() != "formal_parameter" {
                     return Err(unsupported(param, format!("`{}`", param.kind())));
                 }
-                self.modifiers(param, &["final"])?;
+                let is_final = !self.modifiers(param, &["final"])?.is_empty();
                 if param.child_by_field_name("dimensions").is_some() {
                     return Err(unsupported(param, "`name[]` (write `type[] name`)"));
                 }
                 params.push((
                     self.local_name(field(param, "name")?)?,
-                    self.ty(field(param, "type")?)?,
+                    Local {
+                        ty: self.ty(field(param, "type")?)?,
+                        is_final,
+                    },
                 ));
             }
             if name == "main" {
-                let types: Vec<Type> = params.iter().map(|p| p.1).collect();
+                let types: Vec<Type> = params.iter().map(|p| p.1.ty).collect();
                 if ret != Type::Void || types != [Type::Array(Scalar::Str)] {
                     return Err(unsupported(
                         method,
@@ -358,7 +375,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             let signature = Signature {
-                params: params.iter().map(|p| p.1).collect(),
+                params: params.iter().map(|p| p.1.ty).collect(),
                 ret,
             };
             if self.methods.insert(name.clone(), signature).is_some() {
@@ -367,10 +384,13 @@ impl<'a> Lowerer<'a> {
             bodies.push((method, name, params, ret));
         }
         if !self.methods.contains_key("main") {
-            bail!(
-                "java: class {} has no `static void main(String[] args)`",
-                self.class_name
-            );
+            return Err(at(
+                class,
+                format!(
+                    "class {} has no `static void main(String[] args)`",
+                    self.class_name
+                ),
+            ));
         }
 
         let mut functions = HashMap::new();
@@ -405,8 +425,18 @@ impl<'a> Lowerer<'a> {
             };
             functions.insert(lowered, function);
         }
-        if self.uses_new_array {
-            functions.insert(NEW_ARRAY.to_string(), new_array_helper());
+        for (used, name, helper) in [
+            (
+                self.uses_new_array,
+                NEW_ARRAY,
+                new_array_helper as fn() -> ast::Function,
+            ),
+            (self.uses_load, LOAD, load_helper),
+            (self.uses_store, STORE, store_helper),
+        ] {
+            if used {
+                functions.insert(name.to_string(), helper());
+            }
         }
         Ok(functions)
     }
@@ -438,18 +468,18 @@ impl<'a> Lowerer<'a> {
         Ok(name)
     }
 
-    fn lookup(&self, name: &str) -> Option<Type> {
+    fn lookup(&self, name: &str) -> Option<Local> {
         self.scopes.iter().rev().find_map(|s| s.get(name).copied())
     }
 
-    fn declare(&mut self, node: Node, name: &str, ty: Type) -> Result<()> {
+    fn declare(&mut self, node: Node, name: &str, local: Local) -> Result<()> {
         if self.lookup(name).is_some() {
             return Err(at(node, format!("`{name}` is already defined")));
         }
         self.scopes
             .last_mut()
             .expect("inside a method")
-            .insert(name.to_string(), ty);
+            .insert(name.to_string(), local);
         Ok(())
     }
 
@@ -532,7 +562,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn declaration(&mut self, node: Node) -> Result<Vec<Statement>> {
-        self.modifiers(node, &["final"])?;
+        let is_final = !self.modifiers(node, &["final"])?.is_empty();
         let type_node = field(node, "type")?;
         let inferred = type_node.kind() == "type_identifier" && self.text(type_node)? == "var";
         let declared = if inferred {
@@ -540,6 +570,14 @@ impl<'a> Lowerer<'a> {
         } else {
             Some(self.ty(type_node)?)
         };
+        if inferred
+            && node
+                .children_by_field_name("declarator", &mut node.walk())
+                .count()
+                > 1
+        {
+            return Err(at(node, "`var` is not allowed in a compound declaration"));
+        }
         let mut out = Vec::new();
         for declarator in node.children_by_field_name("declarator", &mut node.walk()) {
             if declarator.child_by_field_name("dimensions").is_some() {
@@ -556,7 +594,7 @@ impl<'a> Lowerer<'a> {
             if ty == Type::Void {
                 return Err(at(declarator, "a void value"));
             }
-            self.declare(declarator, &name, ty)?;
+            self.declare(declarator, &name, Local { ty, is_final })?;
             out.push(Statement::VarDecl {
                 name,
                 value,
@@ -610,11 +648,16 @@ impl<'a> Lowerer<'a> {
                 let operand = *parts(node)
                     .first()
                     .ok_or_else(|| at(node, "`++` without an operand"))?;
-                let op = if self.text(node)?.contains("++") {
-                    "+"
-                } else {
-                    "-"
-                };
+                // The operator is a token of its own: the node's text also
+                // holds the operand and any comments.
+                let op = node
+                    .children(&mut node.walk())
+                    .find_map(|c| match c.kind() {
+                        "++" => Some("+"),
+                        "--" => Some("-"),
+                        _ => None,
+                    })
+                    .ok_or_else(|| at(node, "`++` or `--` without an operator"))?;
                 self.assign(node, operand, Some(op), None)
             }
             "method_invocation" => {
@@ -640,10 +683,13 @@ impl<'a> Lowerer<'a> {
         let (ty, current, element) = match target.kind() {
             "identifier" => {
                 let name = self.text(target)?;
-                let ty = self
+                let local = self
                     .lookup(&name)
                     .ok_or_else(|| at(target, format!("unknown variable `{name}`")))?;
-                (ty, var(&name, &meta), None)
+                if local.is_final {
+                    return Err(at(node, format!("cannot assign to final `{name}`")));
+                }
+                (local.ty, var(&name, &meta), None)
             }
             "array_access" => {
                 let (array, index, element) = self.element(target)?;
@@ -660,10 +706,11 @@ impl<'a> Lowerer<'a> {
                 }
                 let array = var(&array_temp, &meta);
                 let index = var(&index_temp, &meta);
-                let current = Expression::Index {
-                    target: Box::new(array.clone()),
-                    index: Box::new(index.clone()),
-                    meta: meta.clone(),
+                // A plain `=` checks the bounds after the right side, as
+                // Java does, so it does not read the element first.
+                let current = match op {
+                    Some(_) => self.load(array.clone(), index.clone(), &meta),
+                    None => Expression::NullLiteral { meta: meta.clone() },
                 };
                 (element, current, Some((array, index)))
             }
@@ -686,10 +733,13 @@ impl<'a> Lowerer<'a> {
         };
 
         out.push(match element {
-            Some((array, index)) => Statement::ExprStmt {
-                expr: call("__crush_setindex__", vec![array, index, new_value], &meta),
-                meta,
-            },
+            Some((array, index)) => {
+                self.uses_store = true;
+                Statement::ExprStmt {
+                    expr: call(STORE, vec![array, index, new_value], &meta),
+                    meta,
+                }
+            }
             None => Statement::Assign {
                 target: self.text(target)?,
                 value: new_value,
@@ -731,7 +781,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn for_each(&mut self, node: Node, meta: Meta) -> Result<Vec<Statement>> {
-        self.modifiers(node, &["final"])?;
+        let is_final = !self.modifiers(node, &["final"])?.is_empty();
         let (iterable, ty) = self.expression(field(node, "value")?)?;
         let Type::Array(element) = ty else {
             return Err(unsupported(node, format!("`for` over {}", ty.name())));
@@ -745,7 +795,11 @@ impl<'a> Lowerer<'a> {
         };
         let name = self.local_name(field(node, "name")?)?;
         self.scopes.push(HashMap::new());
-        self.declare(node, &name, declared)?;
+        let local = Local {
+            ty: declared,
+            is_final,
+        };
+        self.declare(node, &name, local)?;
         let converted = convert(node, var(&name, &meta), element, declared, &meta)?;
         let mut body = Vec::new();
         if declared == DOUBLE && element != DOUBLE {
@@ -775,6 +829,11 @@ impl<'a> Lowerer<'a> {
         Ok((array, index, Type::One(element)))
     }
 
+    fn load(&mut self, array: Expression, index: Expression, meta: &Meta) -> Expression {
+        self.uses_load = true;
+        call(LOAD, vec![array, index], meta)
+    }
+
     fn operate(
         &mut self,
         node: Node,
@@ -796,6 +855,20 @@ impl<'a> Lowerer<'a> {
         let printable = |t: Type| matches!(t, Type::One(_));
         match op {
             "+" if (lt == STRING && printable(rt)) || (rt == STRING && printable(lt)) => {
+                // A `String` can be `null`, and the VM concatenates only when
+                // one side is a string at run time. Without a literal to
+                // guarantee that, start from `""` so `null + null` is
+                // `nullnull`, as in Java.
+                let literal = |e: &Expression| matches!(e, Expression::StringLiteral { .. });
+                let left = if literal(&left) || literal(&right) {
+                    left
+                } else {
+                    let empty = Expression::StringLiteral {
+                        value: String::new(),
+                        meta: meta.clone(),
+                    };
+                    binary(op, empty, left, meta)
+                };
                 Ok((binary(op, left, right, meta), STRING))
             }
             "+" | "-" | "*" | "/" | "%" if numeric => Ok((
@@ -829,10 +902,10 @@ impl<'a> Lowerer<'a> {
             }
             "identifier" => {
                 let name = self.text(node)?;
-                let ty = self
+                let local = self
                     .lookup(&name)
                     .ok_or_else(|| at(node, format!("unknown variable `{name}`")))?;
-                Ok((var(&name, &meta), ty))
+                Ok((var(&name, &meta), local.ty))
             }
             "decimal_integer_literal" => self.integer(node, false),
             "decimal_floating_point_literal" => {
@@ -894,14 +967,7 @@ impl<'a> Lowerer<'a> {
             }
             "array_access" => {
                 let (array, index, ty) = self.element(node)?;
-                Ok((
-                    Expression::Index {
-                        target: Box::new(array),
-                        index: Box::new(index),
-                        meta,
-                    },
-                    ty,
-                ))
+                Ok((self.load(array, index, &meta), ty))
             }
             "field_access" => {
                 let name = self.text(field(node, "field")?)?;
@@ -1067,6 +1133,86 @@ impl<'a> Lowerer<'a> {
             .collect::<Result<Vec<_>>>()?;
         Ok((call(&format!("{METHOD}{name}"), args, &meta), ret))
     }
+}
+
+/// `throw ArrayIndexOutOfBoundsException` unless `0 <= __i < len(__a)`.
+fn bounds_check() -> Statement {
+    let m = Meta::new();
+    let text = |value: &str| Expression::StringLiteral {
+        value: value.to_string(),
+        meta: Meta::new(),
+    };
+    let length = || capability("len", vec![var("__a", &m)], &m);
+    let message = binary(
+        "+",
+        binary(
+            "+",
+            binary(
+                "+",
+                text("java.lang.ArrayIndexOutOfBoundsException: Index "),
+                var("__i", &m),
+                &m,
+            ),
+            text(" out of bounds for length "),
+            &m,
+        ),
+        length(),
+        &m,
+    );
+    Statement::If {
+        condition: binary(
+            "||",
+            binary("<", var("__i", &m), int_lit(0, &m), &m),
+            binary(">=", var("__i", &m), length(), &m),
+            &m,
+        ),
+        then_body: vec![Statement::Throw {
+            value: message,
+            meta: Meta::new(),
+        }],
+        else_body: None,
+        meta: Meta::new(),
+    }
+}
+
+fn helper(params: &[&str], body: Vec<Statement>) -> ast::Function {
+    ast::Function {
+        params: params
+            .iter()
+            .map(|p| (p.to_string(), CastType::Any))
+            .collect(),
+        body,
+        ..Default::default()
+    }
+}
+
+/// `__java_load(a, i)`: `a[i]`.
+fn load_helper() -> ast::Function {
+    let m = Meta::new();
+    let element = Expression::Index {
+        target: Box::new(var("__a", &m)),
+        index: Box::new(var("__i", &m)),
+        meta: Meta::new(),
+    };
+    let ret = Statement::Return {
+        value: Some(element),
+        meta: Meta::new(),
+    };
+    helper(&["__a", "__i"], vec![bounds_check(), ret])
+}
+
+/// `__java_store(a, i, v)`: `a[i] = v`.
+fn store_helper() -> ast::Function {
+    let m = Meta::new();
+    let store = Statement::ExprStmt {
+        expr: call(
+            "__crush_setindex__",
+            vec![var("__a", &m), var("__i", &m), var("__v", &m)],
+            &m,
+        ),
+        meta: Meta::new(),
+    };
+    helper(&["__a", "__i", "__v"], vec![bounds_check(), store])
 }
 
 /// `__java_new_array(n, zero)`: an array of `n` copies of `zero`.

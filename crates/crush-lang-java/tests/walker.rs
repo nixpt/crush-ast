@@ -116,6 +116,110 @@ fn logic_short_circuits() {
 }
 
 #[test]
+fn an_index_out_of_bounds_fails_on_read_and_write() {
+    let array = "int[] a = {1, 2, 3}; int i = 0;";
+    for (body, index) in [
+        ("System.out.println(a[i - 1]);", -1),
+        ("System.out.println(a[3]);", 3),
+        ("a[i - 1] = 9;", -1),
+        ("a[3] = 9;", 3),
+        ("a[i - 3] += 1;", -3),
+        ("a[i - 1]++;", -1),
+    ] {
+        let source =
+            format!("class T {{ public static void main(String[] args) {{ {array} {body} }} }}");
+        let error = run(walk_java(&source).unwrap()).unwrap_err().to_string();
+        let expected = format!("Index {index} out of bounds for length 3");
+        assert!(error.contains(&expected), "{body}: {error}");
+    }
+}
+
+/// Java checks the bounds of `a[i] = v` after `v`, and of `a[i] += v` before:
+/// here `v` fails with an index of its own, so the error says which came first.
+#[test]
+fn the_bounds_check_is_ordered_as_in_java() {
+    for (body, index) in [("a[-1] = f(a);", 7), ("a[-1] += f(a);", -1)] {
+        let source = format!(
+            "class T {{ static int f(int[] b) {{ return b[7]; }} \
+             public static void main(String[] args) {{ int[] a = new int[1]; {body} }} }}"
+        );
+        let error = run(walk_java(&source).unwrap()).unwrap_err().to_string();
+        let expected = format!("Index {index} out of bounds");
+        assert!(error.contains(&expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn increment_and_decrement_come_from_the_operator() {
+    let out = java(
+        "static int at(String s) { return 0; }",
+        "int x = 5; x /* ++ */ --; System.out.println(x); \
+         x /* -- */ ++; System.out.println(x); \
+         int[] a = {5}; a[at(\"++\")]--; System.out.println(a[0]); \
+         a[at(\"--\")]++; System.out.println(a[0]); \
+         --x; ++x; ++x; System.out.println(x);",
+    );
+    assert_eq!(out, "4\n5\n4\n5\n6\n");
+}
+
+#[test]
+fn null_strings_concatenate_as_java_does() {
+    let out = java(
+        "",
+        "String[] s = new String[2]; System.out.println(s[0] + s[1]); \
+         System.out.println(s[0] + 1); System.out.println(1 + s[0]); \
+         System.out.println(\"a\" + s[0]); System.out.println(s[0]); \
+         String t = s[0]; t += s[1]; System.out.println(t);",
+    );
+    assert_eq!(out, "nullnull\nnull1\n1null\nanull\nnull\nnullnull\n");
+}
+
+#[test]
+fn a_callee_does_not_change_its_callers_locals() {
+    let out = java(
+        "static int f(int n) { int i = 100; int[] a = {n}; a[0] += i; return a[0]; }",
+        "int[] a = {1, 2}; for (int i = 0; i < 2; i++) { a[i] = f(a[i]); System.out.println(i + \":\" + a[i]); }",
+    );
+    assert_eq!(out, "0:101\n1:102\n");
+}
+
+#[test]
+fn assigning_a_final_local_is_an_error_with_a_line() {
+    for (methods, body) in [
+        ("", "final int x = 1;\n x = 2;"),
+        ("", "final int x = 1;\n x += 2;"),
+        ("", "final var x = 1;\n x++;"),
+        ("", "for (final int x = 0; x < 2;\n x++) { }"),
+        ("", "int[] a = {1}; for (final int x : a) {\n x = 2; }"),
+        ("static void f(final int x) {\n x--; }", ""),
+    ] {
+        let source =
+            format!("class T {{ {methods} static void main(String[] args) {{ {body} }} }}");
+        let error = walk_java(&source).unwrap_err().to_string();
+        assert!(error.contains("final `x`"), "{source}: {error}");
+        assert!(error.contains("line 2"), "{source}: {error}");
+    }
+    // The elements of a `final` array are not final.
+    let out = java(
+        "",
+        "final int[] a = {1}; a[0] = 2; a[0]++; System.out.println(a[0]);",
+    );
+    assert_eq!(out, "3\n");
+}
+
+#[test]
+fn a_missing_class_or_main_names_a_line() {
+    for (source, what) in [
+        ("// empty\n", "no class"),
+        ("\nclass T { }", "no `static void main"),
+    ] {
+        let error = walk_java(source).unwrap_err().to_string();
+        assert!(error.contains(what), "{error}");
+        assert!(error.contains("line "), "{error}");
+    }
+}
+
+#[test]
 fn outside_the_subset_is_a_loud_error_with_a_line() {
     for (body, what) in [
         ("switch (1) { }", "switch"),
@@ -126,6 +230,7 @@ fn outside_the_subset_is_a_loud_error_with_a_line() {
         ("int x = 1.5;", "incompatible types"),
         ("int x = 1; x += 1.5;", "incompatible types"),
         ("int x;", "without a value"),
+        ("var a = 1, b = 2;", "compound declaration"),
         ("String a = \"a\"; boolean b = a == a;", "`==` on String"),
         ("int x = Math.abs(1);", "Math.abs"),
         ("int[][] g = new int[2][2];", "int[][]"),
