@@ -2,7 +2,7 @@
 
 use super::Capability;
 use super::arithmetic::{
-    add_rtv, compare_ordered, concat_arrays, div_rtv, mod_rtv, mul_rtv, neg_rtv, sub_rtv,
+    add_rtv, compare_ordered, concat_arrays, div_rtv, mod_rtv, mul_rtv, neg_rtv, rtv_str, sub_rtv,
 };
 use super::instructions::SymbolTables;
 use super::instructions::{FastInstr, FastOp};
@@ -232,6 +232,13 @@ pub fn set_index(
         _ => return Err(not_an_array),
     }
     Ok(())
+}
+
+/// A string operand. Strings come in two forms: arena objects (literals) and
+/// inline `RuntimeValue::String`s (`a + b`, capability results, caught
+/// errors). An op that matches only the arena form fails on the other.
+fn str_operand<'a>(v: &'a RuntimeValue, arena: &'a Arena) -> Result<&'a str, FastError> {
+    rtv_str(v, arena).ok_or(FastError::TypeMismatch)
 }
 
 /// Execute a single instruction
@@ -643,6 +650,7 @@ pub fn execute_one(
                 RuntimeValue::Float(_) => "float",
                 RuntimeValue::Bool(_) => "bool",
                 RuntimeValue::Null => "null",
+                RuntimeValue::String(_) => "string",
                 RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
                     Some(Object::Str(_)) => "string",
                     Some(Object::Array(_)) => "array",
@@ -652,7 +660,6 @@ pub fn execute_one(
                     Some(Object::Buffer(_)) => "buffer",
                     _ => "unknown",
                 },
-                _ => "unknown",
             };
             let ptr = arena.alloc(Object::Str(type_name.to_string()));
             stack.push(RuntimeValue::Ref(ptr));
@@ -665,35 +672,27 @@ pub fn execute_one(
                     RuntimeValue::Int(_) => val,
                     RuntimeValue::Float(f) => RuntimeValue::Int(*f as i64),
                     RuntimeValue::Bool(b) => RuntimeValue::Int(if *b { 1 } else { 0 }),
-                    RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
-                        Some(Object::Str(s)) => RuntimeValue::Int(s.parse::<i64>().unwrap_or(0)),
-                        _ => return Err(FastError::TypeMismatch),
-                    },
-                    _ => return Err(FastError::TypeMismatch),
+                    _ => {
+                        let s = str_operand(&val, arena)?;
+                        RuntimeValue::Int(s.parse::<i64>().unwrap_or(0))
+                    }
                 },
                 "float" => match &val {
                     RuntimeValue::Float(_) => val,
                     RuntimeValue::Int(i) => RuntimeValue::Float(*i as f64),
                     RuntimeValue::Bool(b) => RuntimeValue::Float(if *b { 1.0 } else { 0.0 }),
-                    RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
-                        Some(Object::Str(s)) => {
-                            RuntimeValue::Float(s.parse::<f64>().unwrap_or(0.0))
-                        }
-                        _ => return Err(FastError::TypeMismatch),
-                    },
-                    _ => return Err(FastError::TypeMismatch),
+                    _ => {
+                        let s = str_operand(&val, arena)?;
+                        RuntimeValue::Float(s.parse::<f64>().unwrap_or(0.0))
+                    }
                 },
                 "string" => {
                     let s = match &val {
                         RuntimeValue::Int(i) => i.to_string(),
-                        RuntimeValue::Float(f) => f.to_string(),
+                        RuntimeValue::Float(f) => crate::float_text::crush_float_to_text(*f),
                         RuntimeValue::Bool(b) => b.to_string(),
                         RuntimeValue::Null => "null".to_string(),
-                        RuntimeValue::Ref(ptr) => match arena.get(*ptr) {
-                            Some(Object::Str(s)) => s.clone(),
-                            _ => return Err(FastError::TypeMismatch),
-                        },
-                        _ => return Err(FastError::TypeMismatch),
+                        _ => str_operand(&val, arena)?.to_string(),
                     };
                     let ptr = arena.alloc(Object::Str(s));
                     RuntimeValue::Ref(ptr)
@@ -722,10 +721,8 @@ pub fn execute_one(
             for _ in 0..count {
                 let val = stack.pop().ok_or(FastError::StackUnderflow)?;
                 let key = stack.pop().ok_or(FastError::StackUnderflow)?;
-                if let RuntimeValue::Ref(ptr) = &key
-                    && let Some(Object::Str(s)) = arena.get(*ptr)
-                {
-                    map.insert(s.clone(), val);
+                if let Some(s) = rtv_str(&key, arena) {
+                    map.insert(s.to_string(), val);
                 }
             }
             let ptr = arena.alloc(Object::Map(map));
@@ -741,7 +738,9 @@ pub fn execute_one(
 
         FastOp::Len => {
             let val = stack.pop().ok_or(FastError::StackUnderflow)?;
-            if let RuntimeValue::Ref(ptr) = val {
+            if let RuntimeValue::String(s) = &val {
+                stack.push(RuntimeValue::Int(crate::str_len::str_len(s)));
+            } else if let RuntimeValue::Ref(ptr) = val {
                 let len = match arena.get(ptr) {
                     Some(Object::Array(a)) => a.len(),
                     // A map is refused, as by CVM1's `ARR_LEN` (#710).
@@ -1012,42 +1011,25 @@ pub fn execute_one(
             let pattern_val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let str_val = stack.pop().ok_or(FastError::StackUnderflow)?;
 
-            let pattern = match pattern_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
-
-            let res = match str_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => match instr.op {
-                        FastOp::StrContains => s.contains(&pattern),
-                        FastOp::StrStartsWith => s.starts_with(&pattern),
-                        FastOp::StrEndsWith => s.ends_with(&pattern),
-                        _ => unreachable!(),
-                    },
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
+            let pattern = str_operand(&pattern_val, arena)?;
+            let s = str_operand(&str_val, arena)?;
+            let res = match instr.op {
+                FastOp::StrContains => s.contains(pattern),
+                FastOp::StrStartsWith => s.starts_with(pattern),
+                FastOp::StrEndsWith => s.ends_with(pattern),
+                _ => unreachable!(),
             };
             stack.push(RuntimeValue::Bool(res));
         }
 
         FastOp::StrToUpper | FastOp::StrToLower | FastOp::StrTrim => {
             let str_val = stack.pop().ok_or(FastError::StackUnderflow)?;
-            let res = match str_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => match instr.op {
-                        FastOp::StrToUpper => s.to_uppercase(),
-                        FastOp::StrToLower => s.to_lowercase(),
-                        FastOp::StrTrim => s.trim().to_string(),
-                        _ => unreachable!(),
-                    },
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
+            let s = str_operand(&str_val, arena)?;
+            let res = match instr.op {
+                FastOp::StrToUpper => s.to_uppercase(),
+                FastOp::StrToLower => s.to_lowercase(),
+                FastOp::StrTrim => s.trim().to_string(),
+                _ => unreachable!(),
             };
             let ptr = arena.alloc(Object::Str(res));
             stack.push(RuntimeValue::Ref(ptr));
@@ -1082,33 +1064,9 @@ pub fn execute_one(
             let old_val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let str_val = stack.pop().ok_or(FastError::StackUnderflow)?;
 
-            let new_str = match new_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
-
-            let old_str = match old_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
-
-            let target_string = if let RuntimeValue::Ref(ptr) = str_val {
-                if let Some(Object::Str(s)) = arena.get(ptr) {
-                    s.clone()
-                } else {
-                    return Err(FastError::TypeMismatch);
-                }
-            } else {
-                return Err(FastError::TypeMismatch);
-            };
-
-            let replaced = target_string.replace(&old_str, &new_str);
+            let new_str = str_operand(&new_val, arena)?;
+            let old_str = str_operand(&old_val, arena)?;
+            let replaced = str_operand(&str_val, arena)?.replace(old_str, new_str);
             let res_ptr = arena.alloc(Object::Str(replaced));
             stack.push(RuntimeValue::Ref(res_ptr));
         }
@@ -1117,37 +1075,18 @@ pub fn execute_one(
             let delim_val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let arr_val = stack.pop().ok_or(FastError::StackUnderflow)?;
 
-            let delim = match delim_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
-
-            let mut strings = Vec::new();
-            if let RuntimeValue::Ref(ptr) = arr_val {
-                if let Some(Object::Array(arr)) = arena.get(ptr) {
-                    for val in arr {
-                        if let RuntimeValue::Ref(sp) = val {
-                            // Clone string content to avoid long borrow
-                            if let Some(Object::Str(s)) = arena.get(*sp) {
-                                strings.push(s.clone());
-                            } else {
-                                return Err(FastError::TypeMismatch);
-                            }
-                        } else {
-                            return Err(FastError::TypeMismatch);
-                        }
-                    }
-                } else {
-                    return Err(FastError::TypeMismatch);
-                }
-            } else {
+            let delim = str_operand(&delim_val, arena)?;
+            let RuntimeValue::Ref(ptr) = arr_val else {
                 return Err(FastError::TypeMismatch);
             };
-
-            let joined = strings.join(&delim);
+            let Some(Object::Array(arr)) = arena.get(ptr) else {
+                return Err(FastError::TypeMismatch);
+            };
+            let strings: Vec<&str> = arr
+                .iter()
+                .map(|val| str_operand(val, arena))
+                .collect::<Result<_, _>>()?;
+            let joined = strings.join(delim);
             let res_ptr = arena.alloc(Object::Str(joined));
             stack.push(RuntimeValue::Ref(res_ptr));
         }
@@ -1156,21 +1095,8 @@ pub fn execute_one(
             let s2_val = stack.pop().ok_or(FastError::StackUnderflow)?;
             let s1_val = stack.pop().ok_or(FastError::StackUnderflow)?;
 
-            let s1 = match s1_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s,
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
-
-            let s2 = match s2_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s,
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
+            let s1 = str_operand(&s1_val, arena)?;
+            let s2 = str_operand(&s2_val, arena)?;
 
             let sim = calculate_similarity(s1, s2);
             stack.push(RuntimeValue::Float(sim));
@@ -1241,13 +1167,7 @@ pub fn execute_one(
 
         FastOp::Spawn => {
             let func_val = stack.pop().ok_or(FastError::StackUnderflow)?;
-            let func_name = match func_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
+            let func_name = str_operand(&func_val, arena)?.to_string();
             return Ok(Some(FastYield::Request(HostRequest::Spawn {
                 func: func_name,
             })));
@@ -1275,13 +1195,7 @@ pub fn execute_one(
                 RuntimeValue::Int(i) => i as u64,
                 _ => return Err(FastError::TypeMismatch),
             };
-            let action = match action_val {
-                RuntimeValue::Ref(p) => match arena.get(p) {
-                    Some(Object::Str(s)) => s.clone(),
-                    _ => return Err(FastError::TypeMismatch),
-                },
-                _ => return Err(FastError::TypeMismatch),
-            };
+            let action = str_operand(&action_val, arena)?.to_string();
 
             return Ok(Some(FastYield::Request(HostRequest::Watchdog {
                 task_id,
