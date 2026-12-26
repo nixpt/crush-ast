@@ -17,7 +17,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(frontend): a local or parameter holding a function is called through its value even when
   another file has a function of that name; `let start = f; start(5)` in a module no longer calls
   the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
-  `spawn has_key(..)` or `has_key` used as a value no longer takes the importing file's function.
+  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
+  importing file's function.
 
 ## [0.15.5] - 2026-12-21
 

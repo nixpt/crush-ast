@@ -3028,9 +3028,12 @@ impl Compiler {
                 if self.declared_vars.contains(function.as_str()) {
                     self.check_lambda_capture(function)?;
                     instrs.push(self.create_typed_instr(OpCode::Load(function.clone()), meta)?);
-                } else if let Some(&arity) = self.function_arity.get(function.as_str())
-                    && !meta.contains_key(crate::import_system::BUILTIN_PROBE_META)
-                {
+                } else if meta.contains_key(crate::import_system::BUILTIN_PROBE_META) {
+                    // A module's builtin probe: there is no function to run,
+                    // and SPAWN resolving the name would find another file's
+                    // (CRUSH-802).
+                    bail!("`{function}` is a built-in, not a function; it can't be spawned");
+                } else if let Some(&arity) = self.function_arity.get(function.as_str()) {
                     instrs.push(self.create_instr(
                         "make_closure",
                         serde_json::json!({"function": function, "arity": arity, "ncap": 0}),

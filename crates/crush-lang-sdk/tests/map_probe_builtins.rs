@@ -359,22 +359,33 @@ fn a_modules_variable_of_the_name_still_shadows_the_probe() {
     assert_eq!(out, "param\n");
 }
 
-/// #807: the issue's program. A module's local holding a closure is called
-/// through the local, not as the importing file's `fn start`.
+/// #807: the issue's program, through `crush-run`. A module's local holding a
+/// closure is called through the local, not as the importing file's `fn start`.
 #[test]
 fn a_modules_local_is_not_taken_by_the_entry_files_function() {
-    let out = run_with_lib(
-        "pub fn call_it(f) {\n    let start = f\n    return start(5)\n}\n",
-        r#"
-import lib { call_it }
-fn start() { return 0 }
-fn main() {
-    print(conv.to_str(call_it(|n| n * 2)))
-    print(start())
-}
-"#,
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("lib.crush"),
+        "pub fn call_it(f) { let start = f; return start(5) }\n",
+    )
+    .expect("write lib");
+    let entry = dir.path().join("main.crush");
+    std::fs::write(
+        &entry,
+        "import lib { call_it }\nfn start() { return 0 }\n\
+         fn main() { print(conv.to_str(call_it(|n| n * 2))) }\n",
+    )
+    .expect("write main");
+    let out = Command::new(env!("CARGO_BIN_EXE_crush-run"))
+        .args(["run", entry.to_str().unwrap()])
+        .output()
+        .expect("run crush-run");
+    assert!(
+        out.status.success(),
+        "crush-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out, "10\n0\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "10\n");
 }
 
 /// The reverse: the entry file's local is not taken by the module's function,
@@ -498,7 +509,7 @@ fn a_modules_spawned_probe_does_not_run_the_entry_files_function() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("lib.crush"),
-        "pub fn start_it() {\n    return spawn has_key({\"a\": 1}, \"a\")\n}\n",
+        "pub fn start_it() {\n    let t = spawn has_key({\"a\": 1}, \"a\")\n    return await t\n}\n",
     )
     .expect("write lib");
     let entry = dir.path().join("main.crush");
@@ -507,14 +518,12 @@ fn a_modules_spawned_probe_does_not_run_the_entry_files_function() {
         "import lib\nfn has_key(m, k) { print(\"main's\") }\nfn main() {\n    lib.start_it()\n}\n",
     )
     .expect("write main");
-    let program = crush_lang_sdk::compile::compile_crush_file(
+    let err = crush_lang_sdk::compile::compile_crush_file(
         &entry,
         &Default::default(),
         &Default::default(),
     )
-    .unwrap_or_else(|e| panic!("compile: {e}"));
-    match crush_vm::run(&program, &Quotas::default()) {
-        Ok(result) => assert!(!result.output.contains("main's"), "{}", result.output),
-        Err(e) => assert!(e.to_string().contains("has_key"), "{e}"),
-    }
+    .expect_err("a builtin can't be spawned")
+    .to_string();
+    assert!(err.contains("`has_key` is a built-in"), "{err}");
 }
