@@ -23,6 +23,7 @@ impl Walker for GoWalker {
             base: BaseWalker::new(source),
             functions: &mut functions,
             file_name: &self.file_name,
+            named_results: Vec::new(),
         };
 
         for child in root_node.children(&mut root_node.walk()) {
@@ -57,6 +58,8 @@ struct Visitor<'a> {
     base: BaseWalker<'a>,
     functions: &'a mut HashMap<String, ast::Function>,
     file_name: &'a str,
+    /// The current function's named results: what a bare `return` returns.
+    named_results: Vec<String>,
 }
 
 impl<'a> Visitor<'a> {
@@ -73,15 +76,36 @@ impl<'a> Visitor<'a> {
             "function_declaration" => {
                 let name = self.base.child_text(node, "name")?.to_string();
                 let params_node = node.child_by_field_name("parameters").unwrap();
-                let mut params = Vec::new();
-                for p_node in params_node.children(&mut params_node.walk()) {
-                    if p_node.kind() == "parameter_declaration" {
-                        let p_name = self.base.child_text(p_node, "name")?;
-                        params.push((p_name.to_string(), CastType::Any));
+                let mut params: Vec<(String, CastType)> = Vec::new();
+                for (names, _) in self.parameter_groups(params_node)? {
+                    for name in names {
+                        // `_` and an unnamed parameter still take an argument.
+                        let name = name.unwrap_or_else(|| format!("__go_unused_{}", params.len()));
+                        params.push((name, CastType::Any));
+                    }
+                }
+                // `func f() (n int)`: `n` starts at its zero value, and a bare
+                // `return` returns it.
+                let mut body = Vec::new();
+                self.named_results.clear();
+                let result = node
+                    .child_by_field_name("result")
+                    .filter(|r| r.kind() == "parameter_list");
+                if let Some(result) = result {
+                    for (names, ty) in self.parameter_groups(result)? {
+                        for name in names.into_iter().flatten() {
+                            body.push(Statement::VarDecl {
+                                name: name.clone(),
+                                value: self.zero_value(ty, &meta)?,
+                                type_hint: CastType::Any,
+                                meta: meta.clone(),
+                            });
+                            self.named_results.push(name);
+                        }
                     }
                 }
                 let body_node = node.child_by_field_name("body").unwrap();
-                let body = self.visit_block(body_node)?;
+                body.extend(self.visit_block(body_node)?);
                 self.functions.insert(
                     name,
                     ast::Function { params, body, meta, ..Default::default() },
@@ -216,7 +240,17 @@ impl<'a> Visitor<'a> {
                         exprs.into_iter().next()
                     }
                     Some(child) => Some(self.visit_expression(child)?),
-                    None => None,
+                    None => match self.named_results.as_slice() {
+                        [] => None,
+                        [name] => Some(Expression::Var {
+                            name: name.clone(),
+                            meta: meta.clone(),
+                        }),
+                        names => anyhow::bail!(
+                            "go: `return` of {} values is not supported",
+                            names.len()
+                        ),
+                    },
                 };
                 Ok(vec![Statement::Return { value, meta }])
             }
@@ -244,6 +278,38 @@ impl<'a> Visitor<'a> {
                 "go: `{other}` is not supported by the Crush Go walker (it would otherwise be silently dropped)"
             ),
         }
+    }
+
+    /// A parameter list as (names, type) groups: `a, b int` is one group of
+    /// two. A name is `None` when it is `_` or missing.
+    fn parameter_groups<'t>(&self, list: Node<'t>) -> Result<Vec<(Vec<Option<String>>, Node<'t>)>> {
+        let mut groups = Vec::new();
+        for param in list.named_children(&mut list.walk()) {
+            match param.kind() {
+                "comment" => continue,
+                "parameter_declaration" => {}
+                _ => anyhow::bail!(
+                    "go: parameter `{}` is not supported by the Crush Go walker",
+                    self.base.text(param)?
+                ),
+            }
+            let ty = param
+                .child_by_field_name("type")
+                .ok_or_else(|| anyhow::anyhow!("go: a parameter with no type"))?;
+            let mut names = param
+                .children_by_field_name("name", &mut param.walk())
+                .filter(|n| n.kind() == "identifier")
+                .map(|n| {
+                    let name = self.base.text(n)?;
+                    Ok((name != "_").then(|| name.to_string()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if names.is_empty() {
+                names.push(None);
+            }
+            groups.push((names, ty));
+        }
+        Ok(groups)
     }
 
     /// What `var x T` holds before anything is stored in it.
@@ -550,6 +616,38 @@ func main() {
         assert_eq!(run("var p []int\nfmt.Println(p == nil)").unwrap(), "true");
         let err = run("var a [3]int").unwrap_err().to_string();
         assert!(err.contains("`[3]int`"), "{err}");
+    }
+
+    // Expected values are what `go run` prints.
+    #[test]
+    fn function_signatures() {
+        let run = |src: &str| crate::sdk::run_go(&format!("package main\n{src}\n"));
+        // `a, b int` declared `a` alone.
+        assert_eq!(
+            run("func f(a, b int, s string) int { return a - b + len(s) }\nfunc main() { fmt.Println(f(9, 2, \"xy\")) }")
+                .unwrap(),
+            "9"
+        );
+        assert_eq!(
+            run("func f(_ int, _, b int) int { return b }\nfunc g(int, string) int { return 1 }\nfunc main() { fmt.Println(f(1, 2, 3) + g(4, \"\")) }")
+                .unwrap(),
+            "4"
+        );
+        // A bare `return` returned null.
+        assert_eq!(
+            run("func f(x int) (r int) {\n r = x + 1\n return\n}\nfunc g(x int) (r int, ) {\n if x > 0 { return 5 }\n return\n}\nfunc h() { return }\nfunc main() { h(); fmt.Println(f(1) * 100 + g(1) * 10 + g(0)) }")
+                .unwrap(),
+            "250"
+        );
+        for (src, message) in [
+            ("func f(xs ...int) int { return 1 }", "`xs ...int`"),
+            ("func f() (a, b int) { return }", "`return` of 2 values"),
+        ] {
+            let err = run(&format!("{src}\nfunc main() {{}}"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(message), "{err}");
+        }
     }
 
     /// Parse `src` as Go and run the walker.
