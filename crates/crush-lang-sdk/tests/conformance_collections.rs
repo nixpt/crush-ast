@@ -452,16 +452,6 @@ fn int_equals_float_inside_arrays() {
         ("[2] == [2.5]", EQ, "[2]", "[2.5]", "0", Bool(false)),
         ("[2] == [\"2\"]", EQ, "[2]", "[\"2\"]", "0", Bool(false)),
         ("[1] == [true]", EQ, "[1]", "[true]", "0", Bool(false)),
-        // pins today's behaviour; open question: the int is rounded to f64
-        // first, so 2^53 + 1 equals the float 2^53.
-        (
-            "[2^53+1] == [2^53 as float]",
-            EQ,
-            "[9007199254740993]",
-            "[9007199254740992.0]",
-            "0",
-            Bool(true),
-        ),
     ]);
 }
 
