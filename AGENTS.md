@@ -82,10 +82,11 @@ Releases: the version is bumped at merge time by the maintainers' merge
 tooling, not by CI. Every merged PR is a patch bump (+0.0.1) with a tag
 `vX.Y.Z` and a CHANGELOG entry; a release is a merge cut as a minor (or major)
 bump, tagged `vX.Y.0`. Only a `vX.Y.0` tag builds the release artifacts
-(`artifacts.yml`: Linux binaries + crush-web pkg + `SHA256SUMS`) and publishes
-to crates.io (`publish.yml`, Trusted Publishing; a crate never published before
-needs a manual first `cargo publish`); patch tags build and publish nothing.
-Both workflows keep `workflow_dispatch` for a re-run. Never hand-edit the
+(`artifacts.yml`: Linux binaries + crush-web pkg + `SHA256SUMS`); patch tags
+build nothing. No tag publishes to crates.io: a maintainer runs `publish.yml`
+by hand for a `vX.Y.0` tag (Trusted Publishing; a crate never published before
+needs a manual first `cargo publish`). `artifacts.yml` keeps
+`workflow_dispatch` for a re-run. See `docs/RELEASE.md`. Never hand-edit the
 version in `Cargo.toml`.
 
 ## Architecture map

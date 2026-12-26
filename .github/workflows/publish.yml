@@ -2,12 +2,13 @@ name: publish
 
 # Publish the workspace's crates to crates.io from a release tag.
 #
-# When it runs (captain, 2026-12-21): only for release tags vX.Y.0, never
-# for patch tags. merge-bump --bump minor/major pushes tag vX.Y.0 (with a real
-# user's credentials, so the push starts this workflow) and the crates are
-# published from that tag. merge-bump's +0.0.1 patch tags publish nothing.
-# workflow_dispatch stays for a re-run (tag input) and for verify_auth.
-# crates.io versions are permanent: a minor/major merge is a publish.
+# When it runs: only when a maintainer starts it by hand (workflow_dispatch)
+# with a release tag vX.Y.0. Pushing a tag does NOT publish: the tag builds the
+# release artifacts (artifacts.yml), and publishing to crates.io is a separate,
+# deliberate step after the tag and its artifacts have been checked:
+#   gh workflow run publish.yml --ref main -f tag=vX.Y.0
+# Patch tags (+0.0.1) are refused. crates.io versions are permanent.
+# verify_auth=true only proves the Trusted Publishing exchange (no publish).
 #
 # What gets published: every publishable workspace crate that is already on
 # crates.io, dependencies first, skipping versions already there (so a re-run
@@ -25,12 +26,11 @@ name: publish
 #      publish-update only, for this repo's crates).
 
 on:
-  push:
-    tags: ["v*.*.0"]
+  # No push trigger: a tag never publishes by itself.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (vX.Y.0)"
+        description: "Release tag to publish (vX.Y.0); required unless verify_auth"
         type: string
         required: false
       verify_auth:
@@ -51,8 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
-      # the tag to publish: the dispatch input, else the pushed tag
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      # the tag to publish: the dispatch input (empty is refused below)
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - name: refuse anything but a release tag
         if: inputs.verify_auth != true
