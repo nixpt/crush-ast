@@ -494,6 +494,78 @@ mod tests {
     }
 
     #[test]
+    fn string_ops_take_inline_strings_like_arena_strings() {
+        // `a + b` leaves an inline `RuntimeValue::String`, a literal an arena
+        // object. `len("a" + "b")` was a TypeMismatch because the op only
+        // matched the second form.
+        let strings = ["12", "", "string", "int", "float", "bool"];
+        let push = |s: &str| {
+            let idx = strings.iter().position(|t| *t == s).unwrap();
+            FastInstr::new(FastOp::PushStr, idx as u64, 0)
+        };
+        let cast = |to: &str| {
+            let idx = strings.iter().position(|t| *t == to).unwrap();
+            FastInstr::new(FastOp::Cast, idx as u64, 0)
+        };
+        // Every operand is the string "12", as a literal or as `"12" + ""`.
+        let run = |inline: bool, operands: usize, op: &[FastInstr]| {
+            let mut code = Vec::new();
+            for _ in 0..operands {
+                code.push(push("12"));
+                if inline {
+                    code.extend([push(""), FastInstr::simple(FastOp::Add)]);
+                }
+            }
+            code.extend(op.iter().cloned());
+            code.push(FastInstr::simple(FastOp::Halt));
+            let mut program = make_simple_program(code);
+            program.symbols.strings = strings.map(String::from).to_vec();
+            let mut vm = make_vm(program);
+            match vm.run(10_000) {
+                FastYield::Finished(Some(v)) => {
+                    crate::io_print::runtime_value_to_text(&v, &vm.arena)
+                }
+                other => format!("{other:?}"),
+            }
+        };
+        let op = FastInstr::simple;
+        for (operands, ops, expected) in [
+            (1, vec![op(FastOp::Len)], "2"),
+            (1, vec![op(FastOp::TypeOf)], "string"),
+            (1, vec![cast("int")], "12"),
+            (1, vec![cast("float")], "12.0"),
+            (1, vec![cast("string")], "12"),
+            (1, vec![cast("bool")], "true"),
+            (1, vec![op(FastOp::StrToUpper)], "12"),
+            (1, vec![op(FastOp::StrToLower)], "12"),
+            (1, vec![op(FastOp::StrTrim)], "12"),
+            (2, vec![op(FastOp::StrContains)], "true"),
+            (2, vec![op(FastOp::StrStartsWith)], "true"),
+            (2, vec![op(FastOp::StrEndsWith)], "true"),
+            (2, vec![op(FastOp::StrSplit)], "[, ]"),
+            (3, vec![op(FastOp::StrReplace)], "12"),
+            // delimiter "12", elements "12" and "12"
+            (
+                3,
+                vec![
+                    op(FastOp::Rot),
+                    op(FastOp::Rot),
+                    FastInstr::new(FastOp::MakeList, 2, 0),
+                    op(FastOp::Swap),
+                    op(FastOp::StrJoin),
+                ],
+                "121212",
+            ),
+            (2, vec![FastInstr::new(FastOp::MakeMap, 1, 0)], "{12: 12}"),
+        ] {
+            assert_eq!(run(false, operands, &ops), expected, "literal: {ops:?}");
+            assert_eq!(run(true, operands, &ops), expected, "inline: {ops:?}");
+        }
+        let sim = [op(FastOp::StrSim)];
+        assert_eq!(run(true, 2, &sim), run(false, 2, &sim), "StrSim");
+    }
+
+    #[test]
     fn index_reads_raise_the_cvm1_errors() {
         // #445: an out-of-range, non-Int or non-container read used to push
         // Null. It now raises the CVM1 engines' error, with their wording.
