@@ -56,10 +56,23 @@ pub fn build_site_capsule(
     version: &str,
     entry: &str,
 ) -> anyhow::Result<(EcapManifest, Vec<EcapSection>)> {
+    collect_site(assets_dir, name, version, entry, None)
+}
+
+/// [`build_site_capsule`] without the file `output`: rebuilding a capsule
+/// kept in its own assets directory must not bundle the previous one.
+fn collect_site(
+    assets_dir: &Path,
+    name: &str,
+    version: &str,
+    entry: &str,
+    output: Option<&Path>,
+) -> anyhow::Result<(EcapManifest, Vec<EcapSection>)> {
     if !assets_dir.is_dir() {
         anyhow::bail!("assets directory not found: {}", assets_dir.display());
     }
 
+    let output = output.and_then(|p| p.canonicalize().ok());
     let mut manifest = EcapManifest::new(name, version);
     let mut sections: Vec<EcapSection> = Vec::new();
 
@@ -73,6 +86,9 @@ pub fn build_site_capsule(
             .to_string_lossy()
             .replace('\\', "/");
         if is_ignored(&rel) || rel == SITE_META_SECTION {
+            continue;
+        }
+        if output.is_some() && dent.path().canonicalize().ok() == output {
             continue;
         }
         let data = std::fs::read(dent.path())?;
@@ -138,7 +154,8 @@ pub fn write_site_capsule(
     sign: Option<&Path>,
     did: Option<&str>,
 ) -> anyhow::Result<usize> {
-    let (mut manifest, mut sections) = build_site_capsule(assets_dir, name, version, entry)?;
+    let (mut manifest, mut sections) =
+        collect_site(assets_dir, name, version, entry, Some(output))?;
     let count = sections.len();
 
     let meta = meta_section(entry, count)?;
@@ -258,6 +275,18 @@ mod tests {
             std::fs::read(extract_dir.join("css/site.css")).unwrap(),
             b"h1{color:red}"
         );
+    }
+
+    #[test]
+    fn rebuilding_inside_the_assets_dir_leaves_the_old_capsule_out() {
+        let dir = tempfile::tempdir().unwrap();
+        write_sample_site(dir.path());
+        let out = dir.path().join("site.ecap");
+        for _ in 0..2 {
+            let n = write_site_capsule(dir.path(), "s", "1.0.0", "index.html", &out, None, None)
+                .unwrap();
+            assert_eq!(n, 3);
+        }
     }
 
     #[test]
