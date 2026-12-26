@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- crush-vm: `PolyglotRequest::grants` carries the capabilities the program holds for the run, and `polyglot_access` derives from them what a confined `@lang` block may touch (#696). No built-in executor uses it yet.
+- crush-vm `sandboxed-polyglot` blocks and crush-pkg script capsules whose toolchain buckets resolves are refused when `bwrap` is not on `PATH`, also in builds against crates.io `crush-buckets` 0.1.0, which would run them unsandboxed.
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)

@@ -2129,7 +2129,13 @@ impl PortableVm {
                         },
                         None => {
                             let outputs = crate::lang_exec::declared_outputs(&spec);
+                            let grants = crate::lang_exec::effective_grants(
+                                self.host_caps.as_ref(),
+                                |name| self.declared_caps.contains(name),
+                                &self.quotas,
+                            );
                             let request = crate::lang_exec::PolyglotRequest {
+                                grants: &grants,
                                 lang,
                                 code: code_str,
                                 vars: &env_vars,

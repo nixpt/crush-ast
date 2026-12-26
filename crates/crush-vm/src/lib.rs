@@ -68,7 +68,8 @@ pub use host::{
 };
 pub use io_read::InputSource;
 pub use lang_exec::{
-    PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor, polyglot_executor_fn,
+    PolyglotAccess, PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor,
+    polyglot_access, polyglot_executor_fn,
 };
 pub use portable_vm::{Frame, LangExecutor, PortableVm, VmYield, value_to_text};
 #[cfg(feature = "transcript")]
