@@ -5,6 +5,7 @@
 //! forth to `Value`.
 
 use super::types::FastError;
+use crate::io_print::runtime_value_to_text;
 use crate::memory::{Arena, Object};
 use crate::value::RuntimeValue;
 
@@ -74,7 +75,12 @@ pub fn add_rtv(
     arena: &Arena,
 ) -> Result<RuntimeValue, FastError> {
     if is_string(a, arena) || is_string(b, arena) {
-        let s = format!("{}{}", rtv_as_text(a, arena), rtv_as_text(b, arena));
+        // The text `io.print` shows, as on CVM1.
+        let s = format!(
+            "{}{}",
+            runtime_value_to_text(a, arena),
+            runtime_value_to_text(b, arena)
+        );
         return Ok(RuntimeValue::String(s));
     }
     require_numeric(a, b)?;
@@ -178,7 +184,7 @@ where
 }
 
 /// The string a value holds, inline or in the arena.
-fn rtv_str<'a>(v: &'a RuntimeValue, arena: &'a Arena) -> Option<&'a str> {
+pub(super) fn rtv_str<'a>(v: &'a RuntimeValue, arena: &'a Arena) -> Option<&'a str> {
     match v {
         RuntimeValue::String(s) => Some(s),
         RuntimeValue::Ref(idx) => match arena.get(*idx) {
@@ -205,20 +211,6 @@ where
         return Ok(RuntimeValue::Bool(cmp(x.cmp(y) as i8 as f64, 0.0)));
     }
     compare_rtv(a, b, cmp)
-}
-
-fn rtv_as_text(v: &RuntimeValue, arena: &Arena) -> String {
-    match v {
-        RuntimeValue::String(s) => s.clone(),
-        RuntimeValue::Int(i) => i.to_string(),
-        RuntimeValue::Float(f) => f.to_string(),
-        RuntimeValue::Bool(b) => b.to_string(),
-        RuntimeValue::Null => "null".to_string(),
-        RuntimeValue::Ref(idx) => match arena.get(*idx) {
-            Some(Object::Str(s)) => s.clone(),
-            _ => format!("@{idx}"),
-        },
-    }
 }
 
 #[cfg(test)]

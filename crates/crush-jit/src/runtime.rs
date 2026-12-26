@@ -32,6 +32,8 @@
 
 use crate::value::{JitValue, TAG_FALSE, TAG_NULL};
 use crush_vm::fastvm::similarity::calculate_similarity;
+use crush_vm::float_text::crush_float_to_text;
+use crush_vm::io_print::runtime_value_to_text;
 use crush_vm::memory::{Arena, Object};
 use crush_vm::value::RuntimeValue;
 use std::ffi::c_void;
@@ -238,13 +240,6 @@ fn jit_val_to_string(v: JitValue, arena: &Arena) -> Option<String> {
         return Some(s.clone());
     }
     None
-}
-
-/// Fallback: convert a non-string JitValue to its text representation.
-/// Used by `OP_ADD_STR` when `jit_val_to_string` returns `None` (e.g. int,
-/// float, bool, null, or non-string ref). Delegates to `Display`.
-fn jit_value_to_text(v: JitValue) -> String {
-    v.to_string()
 }
 
 /// Helper: convert a Vec<JitValue> to Vec<RuntimeValue>.
@@ -924,7 +919,7 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                     let s = if let Some(v) = val.to_int() {
                         v.to_string()
                     } else if let Some(v) = val.to_float() {
-                        v.to_string()
+                        crush_float_to_text(v)
                     } else if let Some(b) = val.to_bool() {
                         b.to_string()
                     } else if val.is_null() {
@@ -1402,10 +1397,8 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                         return;
                     }
                 };
-                let text_a =
-                    jit_val_to_string(a_val, arena).unwrap_or_else(|| jit_value_to_text(a_val));
-                let text_b =
-                    jit_val_to_string(b_val, arena).unwrap_or_else(|| jit_value_to_text(b_val));
+                let text_a = runtime_value_to_text(&jit_to_rtv(a_val), arena);
+                let text_b = runtime_value_to_text(&jit_to_rtv(b_val), arena);
                 let result = format!("{}{}", text_a, text_b);
                 let ptr = arena.alloc(Object::Str(result));
                 ctx.push(JitValue::from_ref(ptr));

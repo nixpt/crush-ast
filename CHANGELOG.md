@@ -14,6 +14,79 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - crush-vm: `PolyglotRequest::grants` carries the capabilities the program holds for the run, and `polyglot_access` derives from them what a confined `@lang` block may touch (#696). No built-in executor uses it yet.
 - crush-vm `sandboxed-polyglot` blocks and crush-pkg script capsules whose toolchain buckets resolves are refused when `bwrap` is not on `PATH`, also in builds against crates.io `crush-buckets` 0.1.0, which would run them unsandboxed.
 
+## [0.15.15] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
+- fix(python): a scope:python body knows every name it assigns (#719)
+- fix(python): a hoisted declaration binds nothing at run time (#719)
+- fix(python): declare block-assigned names in their function scope (#719)
+
+
+
+## [0.15.14] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-713-py-comprehension-scope (merge-bump, before the version bump)
+- fix(python): keep a comprehension's assigned name in the statement's own scope (#713)
+
+
+
+## [0.15.13] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
+- test(fastvm): spawn and watchdog take joined strings too
+- refactor(fastvm): rtv_str stays inside the fastvm module
+- fix(fastvm,jit): joining a float or an array to a string gives its printed text
+
+
+
+## [0.15.12] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)
+- fix(fastvm): string ops accept joined strings, not only literals
+
+
+
+## [0.15.11] - 2026-12-26
+
+- Merge origin/main into fix/fs-cp-onto-itself (merge-bump, before the version bump)
+- fix(sdk): fs.cp onto the same file is refused and no longer empties it
+
+
+
+## [0.15.10] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-string-similarity (merge-bump, before the version bump)
+- fix(fastvm): string similarity of equal strings is 1, not 0
+
+
+
+## [0.15.9] - 2026-12-26
+
+- Merge origin/main into fix/bytes-from-hex-sign (merge-bump, before the version bump)
+- fix(sdk): bytes.from_hex refuses a sign in a hex pair
+
+
+
+## [0.15.8] - 2026-12-26
+
+- Merge origin/main into fix/collections-len-chars (merge-bump, before the version bump)
+- fix(sdk): collections.len of a string counts characters, like len
+
+
+
+## [0.15.7] - 2026-12-26
+
+- Merge origin/main into fix/path-normalize-dotdot (merge-bump, before the version bump)
+- fix(sdk): path.normalize keeps the root and leading `..` (CRUSH-185)
+
+
+
+## [0.15.6] - 2026-12-26
+
+- fix(sdk): collections.sort_by no longer panics on mixed or missing keys
+
+
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
