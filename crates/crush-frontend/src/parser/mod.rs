@@ -683,7 +683,7 @@ impl Parser {
                         if let Some(ann) = pending_fn_annotations.take() {
                             func.annotations = Some(ann);
                         }
-                        functions.insert(name, func);
+                        self.define_function(&mut functions, name, func);
                     }
                     Err(_) => {
                         pending_fn_annotations = None;
@@ -705,7 +705,7 @@ impl Parser {
                         if let Some(ann) = pending_fn_annotations.take() {
                             func.annotations = Some(ann);
                         }
-                        functions.insert(name, func);
+                        self.define_function(&mut functions, name, func);
                     }
                     Err(_) => {
                         pending_fn_annotations = None;
@@ -738,7 +738,7 @@ impl Parser {
                         // V1 (#519): `pub` is recorded, not dropped.
                         func.meta
                             .insert("pub".to_string(), serde_json::Value::Bool(true));
-                        functions.insert(name, func);
+                        self.define_function(&mut functions, name, func);
                     }
                     Err(_) => {
                         pending_fn_annotations = None;
@@ -768,7 +768,7 @@ impl Parser {
                         }
                         func.meta
                             .insert("pub".to_string(), serde_json::Value::Bool(true));
-                        functions.insert(name, func);
+                        self.define_function(&mut functions, name, func);
                     }
                     Err(_) => {
                         pending_fn_annotations = None;
@@ -930,6 +930,30 @@ impl Parser {
         })
     }
 
+    /// Record a parsed `fn`. A second one with the same name used to replace
+    /// the first with no message.
+    fn define_function(
+        &mut self,
+        functions: &mut HashMap<String, Function>,
+        name: String,
+        func: Function,
+    ) {
+        if let Some(first) = functions.get(&name) {
+            let at = |f: &Function, key: &str| {
+                f.meta.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize
+            };
+            self.errors.push(ParseError::UnexpectedToken {
+                line: at(&func, "line"),
+                col: at(&func, "col"),
+                msg: format!(
+                    "function `{name}` is already defined at line {}",
+                    at(first, "line")
+                ),
+            });
+        }
+        functions.insert(name, func);
+    }
+
     /// Parse a function definition with error recovery
     fn parse_function(&mut self, is_async: bool) -> Result<(String, Function), ()> {
         // Stamp the function node with the location of the `fn` keyword —
@@ -1064,9 +1088,10 @@ impl Parser {
 
     /// Parse function parameters with error recovery
     fn parse_parameters(&mut self) -> Result<Vec<Parameter>, ()> {
-        let mut params = Vec::new();
+        let mut params: Vec<Parameter> = Vec::new();
 
         while !matches!(self.peek(), Token::RParen(_)) {
+            let (line, col) = self.get_location(self.peek());
             let name = match self.peek() {
                 Token::Ident(n, _) => {
                     let name = n.clone();
@@ -1083,6 +1108,14 @@ impl Parser {
                 CastType::Any
             };
 
+            // `_` is the name for "not used", so it may repeat.
+            if name != "_" && params.iter().any(|p| p.name == name) {
+                self.errors.push(ParseError::UnexpectedToken {
+                    line,
+                    col,
+                    msg: format!("parameter `{name}` is given twice"),
+                });
+            }
             params.push(Parameter { name, type_hint });
 
             if matches!(self.peek(), Token::Comma(_)) {
