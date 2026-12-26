@@ -10,6 +10,8 @@ use std::sync::Arc;
 #[cfg(feature = "stdlib")]
 use std::sync::Mutex;
 
+use crate::exec_sandbox::ExecPolicy;
+use crush_vm::os_sandbox::ExecSpec;
 use crush_vm::vm::Value;
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
 
@@ -50,6 +52,9 @@ pub struct HostCapsBuilder {
     #[cfg(feature = "stdlib")]
     stdlib: bool,
     fs_root: Option<String>,
+    /// CRUSH-737: how child processes are confined.
+    os_sandbox: crush_vm::os_sandbox::Mode,
+    allow_unsandboxed_exec: bool,
     /// Where the files are (`fs_memory`); the host's disk when unset.
     fs_backend: Option<Arc<dyn crate::fs_backend::FsBackend>>,
     env_vars: HashMap<String, String>,
@@ -307,6 +312,21 @@ impl HostCapsBuilder {
         self
     }
 
+    /// Which OS sandbox `process.exec` and `task.start` children run in.
+    /// The default picks one and refuses to start a child when none is
+    /// available, as in a build without the backends.
+    pub fn os_sandbox(mut self, mode: crush_vm::os_sandbox::Mode) -> Self {
+        self.os_sandbox = mode;
+        self
+    }
+
+    /// Let child processes run unconfined when no sandbox backend is
+    /// available, or when the mode is `Off`.
+    pub fn allow_unsandboxed_exec(mut self, allow: bool) -> Self {
+        self.allow_unsandboxed_exec = allow;
+        self
+    }
+
     /// Build the [`HostCaps`] registry.
     /// **CRUSH-32**: register the `ai_native.*` capability surface. All 10
     /// gates (`ai_native.query`, `ai_native.synthesize`,
@@ -396,6 +416,24 @@ impl HostCapsBuilder {
                 }
             }
         }
+        let exec_policy = {
+            let mut env: Vec<(String, String)> = self
+                .env_vars
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            env.sort();
+            ExecPolicy {
+                mode: self.os_sandbox,
+                allow_unsandboxed: self.allow_unsandboxed_exec,
+                // An in-memory filesystem is nothing a child can see.
+                fs_root: match self.fs_backend {
+                    Some(_) => None,
+                    None => Some(self.fs_root.as_deref().unwrap_or(".").into()),
+                },
+                env,
+            }
+        };
         if self.env {
             caps.register(Box::new(EnvAllCap {
                 overrides: self.env_vars.clone(),
@@ -420,7 +458,7 @@ impl HostCapsBuilder {
             crate::bus::register(&mut caps);
         }
         if self.task {
-            crate::task::register(&mut caps);
+            crate::task::register_with(&mut caps, exec_policy.clone());
         }
         #[cfg(feature = "term")]
         if self.term {
@@ -430,7 +468,7 @@ impl HostCapsBuilder {
             crate::akg::register(&mut caps);
         }
         if self.process {
-            caps.register(Box::new(ProcessExecCap));
+            caps.register(Box::new(SandboxedProcessExecCap(exec_policy)));
             caps.register(Box::new(SysPidCap));
         }
         if self.crypto {
@@ -1867,34 +1905,21 @@ sleep_cap!(AsyncSleepCap, "async.sleep");
 /// turns it into `HostCapError::Timeout` so the VM names the limit.
 const EXEC_TIMEOUT_MARK: &str = "wall-clock limit expired";
 
-/// Run `cmd`, killing it if the VM run's remaining wall-clock budget
-/// (`crush_vm::wall`, CRUSH-186) runs out. Outside a VM run there is no
-/// budget and this is a plain blocking `output()`.
+/// Run `spec` under `policy`, killing it if the VM run's remaining wall-clock
+/// budget (`crush_vm::wall`, CRUSH-186) runs out. Outside a VM run there is no
+/// budget and this blocks until the child exits.
 fn exec_with_wall_limit(
-    cmd: &str,
-    args: &[String],
-    cwd: Option<&str>,
+    policy: &ExecPolicy,
+    spec: &ExecSpec,
     env: &[(String, String)],
-) -> Result<std::process::Output, String> {
+) -> Result<std::process::Output, ExecFailure> {
     use std::io::Read;
-    use std::process::Stdio;
-    let err = |e: std::io::Error| format!("process.exec {cmd}: {e}");
-    let mut command = std::process::Command::new(cmd);
-    command.args(args);
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    for (k, v) in env {
-        command.env(k, v);
-    }
-    let Some(budget) = crush_vm::wall::remaining() else {
-        return command.output().map_err(err);
-    };
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let cmd = &spec.program;
+    let err = |e: std::io::Error| ExecFailure::Failed(format!("process.exec {cmd}: {e}"));
+    let budget = crush_vm::wall::remaining();
+    let mut child = policy
+        .spawn(spec, env)
+        .map_err(|why| ExecFailure::Refused(format!("process.exec {cmd}: {why}")))?
         .map_err(err)?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
@@ -1905,27 +1930,22 @@ fn exec_with_wall_limit(
             buf
         })
     };
-    let out = drain(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let errp = drain(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let deadline = std::time::Instant::now() + budget;
+    let out = drain(child.take_stdout());
+    let errp = drain(child.take_stderr());
+    let deadline = budget.map(|b| std::time::Instant::now() + b);
     let status = loop {
+        let Some(deadline) = deadline else {
+            break child.wait().map_err(err)?;
+        };
         if let Some(status) = child.try_wait().map_err(err)? {
             break status;
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("{EXEC_TIMEOUT_MARK}: process.exec {cmd} killed"));
+            return Err(ExecFailure::Failed(format!(
+                "{EXEC_TIMEOUT_MARK}: process.exec {cmd} killed"
+            )));
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
@@ -1936,9 +1956,40 @@ fn exec_with_wall_limit(
     })
 }
 
+/// Why `process.exec` has no child output.
+enum ExecFailure {
+    /// Nothing may be started: the run fails.
+    Refused(String),
+    /// This command failed: reported in the result map.
+    Failed(String),
+}
+
+/// `process.exec` with the default sandbox policy (see
+/// [`HostCapsBuilder::os_sandbox`]); a registry built by [`HostCapsBuilder`]
+/// carries the embedder's own.
 pub struct ProcessExecCap;
 
 impl HostCap for ProcessExecCap {
+    fn spec(&self) -> HostCapSpec {
+        SandboxedProcessExecCap(ExecPolicy::default()).spec()
+    }
+
+    fn call_with_deadline(
+        &self,
+        args: Vec<Value>,
+        deadline_ms: u64,
+    ) -> Result<Option<Value>, crush_vm::host::HostCapError> {
+        SandboxedProcessExecCap(ExecPolicy::default()).call_with_deadline(args, deadline_ms)
+    }
+
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        SandboxedProcessExecCap(ExecPolicy::default()).call(args)
+    }
+}
+
+struct SandboxedProcessExecCap(ExecPolicy);
+
+impl HostCap for SandboxedProcessExecCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
             name: "process.exec".to_string(),
@@ -2015,16 +2066,21 @@ impl HostCap for ProcessExecCap {
             }
         }
 
-        let (exit_code, stdout, stderr) =
-            match exec_with_wall_limit(&cmd, &exec_args, cwd.as_deref(), &env) {
-                Ok(output) => (
-                    i64::from(output.status.code().unwrap_or(-1)),
-                    String::from_utf8_lossy(&output.stdout).into_owned(),
-                    String::from_utf8_lossy(&output.stderr).into_owned(),
-                ),
-                Err(e) if e.contains(EXEC_TIMEOUT_MARK) => return Err(e),
-                Err(e) => (-1, String::new(), e),
-            };
+        let spec = ExecSpec {
+            program: cmd,
+            args: exec_args,
+            cwd: cwd.map(Into::into),
+        };
+        let (exit_code, stdout, stderr) = match exec_with_wall_limit(&self.0, &spec, &env) {
+            Ok(output) => (
+                i64::from(output.status.code().unwrap_or(-1)),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ),
+            Err(ExecFailure::Refused(e)) => return Err(e),
+            Err(ExecFailure::Failed(e)) if e.contains(EXEC_TIMEOUT_MARK) => return Err(e),
+            Err(ExecFailure::Failed(e)) => (-1, String::new(), e),
+        };
 
         // Key order (exit_code, stdout, stderr) is insertion-ordered, so the
         // printed form is deterministic.
@@ -2579,6 +2635,8 @@ io.print(await b)
             .env(true)
             .crypto(true)
             .process(true)
+            .os_sandbox(crush_vm::os_sandbox::Mode::Off)
+            .allow_unsandboxed_exec(true)
             .build();
 
         // fs.read_bytes + streaming fs.open/write_chunk/seek/read_chunk/close
@@ -2762,6 +2820,14 @@ io.print(await b)
         [sched, (portable.to_string(), t.elapsed())]
     }
 
+    fn unsandboxed_process_caps() -> crush_vm::HostCaps {
+        HostCapsBuilder::new()
+            .process(true)
+            .os_sandbox(crush_vm::os_sandbox::Mode::Off)
+            .allow_unsandboxed_exec(true)
+            .build()
+    }
+
     #[test]
     fn wall_limit_stops_while_true() {
         let caps = HostCapsBuilder::new().build();
@@ -2775,7 +2841,7 @@ io.print(await b)
 
     #[test]
     fn wall_limit_kills_blocking_process_exec() {
-        let caps = HostCapsBuilder::new().process(true).build();
+        let caps = unsandboxed_process_caps();
         let src = "fn main() {\n    process.exec(\"sleep\", [\"2\"])\n}\n";
         for (msg, took) in run_both_with_wall(src, 200, &caps) {
             assert!(
@@ -2794,7 +2860,7 @@ io.print(await b)
     #[test]
     fn wall_budget_is_shared_not_per_call() {
         // Two 150ms sleeps against a 200ms budget: each alone fits the limit, together they don't.
-        let caps = HostCapsBuilder::new().process(true).build();
+        let caps = unsandboxed_process_caps();
         let src = "fn main() {\n    process.exec(\"sleep\", [\"0.15\"])\n    process.exec(\"sleep\", [\"0.15\"])\n}\n";
         for (msg, _) in run_both_with_wall(src, 200, &caps) {
             assert!(msg.contains("wall-clock"), "{msg}");
@@ -2814,9 +2880,18 @@ io.print(await b)
         assert_eq!(portable.output.trim(), "2097152");
     }
 
+    /// The result shape, not containment: no dependence on the host's sandbox.
+    fn unconfined_exec() -> SandboxedProcessExecCap {
+        SandboxedProcessExecCap(ExecPolicy {
+            mode: crush_vm::os_sandbox::Mode::Off,
+            allow_unsandboxed: true,
+            ..Default::default()
+        })
+    }
+
     #[test]
     fn process_exec_returns_result_map() {
-        let cap = ProcessExecCap;
+        let cap = unconfined_exec();
         let result = cap
             .call(vec![
                 Value::Str("echo".to_string()),
@@ -2841,7 +2916,7 @@ io.print(await b)
 
     #[test]
     fn process_exec_missing_command_is_a_result_not_an_error() {
-        let cap = ProcessExecCap;
+        let cap = unconfined_exec();
         let result = cap
             .call(vec![
                 Value::Str("definitely-not-a-command-crush-242".to_string()),

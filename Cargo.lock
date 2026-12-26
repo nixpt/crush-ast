@@ -1509,7 +1509,7 @@ dependencies = [
  "ureq",
  "url",
  "xz2",
- "zandbox",
+ "zandbox 0.1.0",
 ]
 
 [[package]]
@@ -2067,6 +2067,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 1.0.69",
+ "zandbox 0.2.0",
 ]
 
 [[package]]
@@ -8730,6 +8731,17 @@ name = "zandbox"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e75aa9fa1a8a66b865c8f030bfbf55b60ac8482615e8e94272abf3fe2b99406f"
+dependencies = [
+ "caps",
+ "libc",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "zandbox"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc8fee92ae2fae0188be20f75481978253e7121d61a07acccf04d5546d415692"
 dependencies = [
  "caps",
  "libc",

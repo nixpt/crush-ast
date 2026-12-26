@@ -4,7 +4,8 @@
 //! `tests/scripting/cases/<name>.sh` and `<name>.crush` do the same job. Each pair
 //! runs in its own fresh copy of `tests/scripting/fixture/`, with the same stdin and
 //! the same arguments (`one "two words"`); stdout and the exit status are compared.
-//! The Crush side runs under `crush-run run --fs --fs-root . --process --env --time`.
+//! The Crush side runs under `crush-run run --fs --fs-root . --process --env --time`
+//! (`process.exec` unsandboxed: `--os-sandbox=off --allow-unsandboxed-exec`).
 //!
 //! Known gaps are listed below with the ticket that tracks each. The test fails if an
 //! unlisted case differs, and also if a listed one starts matching, so the list
@@ -100,6 +101,9 @@ fn crush_scripts_do_what_the_bash_scripts_do() {
                 "--fs-root",
                 ".",
                 "--process",
+                // Language parity with bash, not containment (tests/exec_sandbox.rs).
+                "--os-sandbox=off",
+                "--allow-unsandboxed-exec",
                 "--env",
                 "--time",
             ])

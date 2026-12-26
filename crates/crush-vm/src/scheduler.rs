@@ -677,6 +677,11 @@ fn run_from(
         .iter()
         .map(|s| s.as_str())
         .collect();
+    // CRUSH-737: what a host capability may confine a child process to.
+    let _grants_guard = crate::run_grants::enter(
+        crate::lang_exec::effective_grants(host_caps, |name| declared.contains(name), quotas)
+            .into(),
+    );
 
     let func_entry: HashMap<&str, usize> = program
         .manifest
@@ -3091,9 +3096,7 @@ fn dispatch_cap(
             }
             "make_range" => crate::make_range::make_range_values(&args).map(Some),
             "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
-            | "map_get" => {
-                crate::receiver_builtins::call_cap(cap, &args).map(Some)
-            }
+            | "map_get" => crate::receiver_builtins::call_cap(cap, &args).map(Some),
             _ => Err(VmError::UnknownCap(cap.to_string())),
         };
     }

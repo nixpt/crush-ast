@@ -154,6 +154,9 @@ pub struct PortableVm {
     host_caps: Option<HostCaps>,
     /// Declared capabilities (from manifest.permissions).
     declared_caps: std::collections::HashSet<String>,
+    /// What [`crate::run_grants`] reports during a host call; derived on first
+    /// use and dropped when the capabilities or quotas change.
+    run_grants: Option<std::sync::Arc<[String]>>,
     /// Function entry points (name -> instruction offset).
     func_entry: std::collections::HashMap<String, usize>,
     /// Call stack frames.
@@ -302,6 +305,7 @@ impl PortableVm {
             quotas: Quotas::default(),
             host_caps: None,
             declared_caps,
+            run_grants: None,
             func_entry,
             call_stack,
             stack: Vec::new(),
@@ -354,11 +358,13 @@ impl PortableVm {
 
     /// Set execution quotas.
     pub fn set_quotas(&mut self, quotas: Quotas) {
+        self.run_grants = None;
         self.quotas = quotas;
     }
 
     /// Register host capabilities.
     pub fn set_host_caps(&mut self, host_caps: HostCaps) {
+        self.run_grants = None;
         self.host_caps = Some(host_caps);
     }
 
@@ -2612,9 +2618,7 @@ impl PortableVm {
                 }
                 "make_range" => crate::make_range::make_range_values(&args).map(Some),
                 "arr_slice" | "append" | "push" | "pop" | "arr_set" | "arr_get" | "has_key"
-                | "map_get" => {
-                    crate::receiver_builtins::call_cap(cap, &args).map(Some)
-                }
+                | "map_get" => crate::receiver_builtins::call_cap(cap, &args).map(Some),
                 _ => Err(VmError::UnknownCap(cap.to_string())),
             };
         }
@@ -2640,6 +2644,15 @@ impl PortableVm {
                     got: args.len(),
                 });
             }
+            let grants = self.run_grants.get_or_insert_with(|| {
+                crate::lang_exec::effective_grants(
+                    Some(host),
+                    |name| self.declared_caps.contains(name),
+                    &self.quotas,
+                )
+                .into()
+            });
+            let _grants_guard = crate::run_grants::enter(grants.clone());
             // PortableVm intentionally uses the synchronous `call_with_deadline`
             // fallback rather than `HostCap::start_async`: it is single-threaded
             // and runs on targets such as `wasm32-unknown-unknown` without an OS
