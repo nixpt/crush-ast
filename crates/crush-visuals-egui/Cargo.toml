@@ -9,4 +9,4 @@ rust-version = "1.95.0"
 description  = "Self-contained HTML/SVG renderer for crush-visuals graphs (the interactive Mind Map behind `crush-visuals serve`); no GUI toolkit needed."
 
 [dependencies]
-crush-visuals-core = { path = "../crush-visuals-core", version = "0.15.5" }
+crush-visuals-core = { path = "../crush-visuals-core", version = "0.15.14" }
