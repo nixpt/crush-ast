@@ -11,6 +11,19 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.7] - 2026-12-26
+
+- Merge origin/main into fix/path-normalize-dotdot (merge-bump, before the version bump)
+- fix(sdk): path.normalize keeps the root and leading `..` (CRUSH-185)
+
+
+
+## [0.15.6] - 2026-12-26
+
+- fix(sdk): collections.sort_by no longer panics on mixed or missing keys
+
+
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
