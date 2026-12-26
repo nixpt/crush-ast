@@ -186,3 +186,19 @@ fn cast_expression_fails_loudly() {
     let e = lower_err("int main() { double d = 7.9; int q = (int)d / 2; return q; }");
     assert!(e.contains("C cast expression is not supported yet"), "{e}");
 }
+
+#[test]
+fn static_local_fails_loudly() {
+    // It lowered as a plain local: a counter returned 1 on every call.
+    let e =
+        lower_err("int next() { static int n = 0; n++; return n; } int main() { return next(); }");
+    assert!(e.contains("C `static` local variable"), "{e}");
+    // At file scope `static` only limits linkage.
+    assert!(
+        c_to_cast(
+            "static int f() { return 1; } int main() { return f(); }",
+            "t.c"
+        )
+        .is_ok()
+    );
+}
