@@ -22,7 +22,7 @@
 //!   the expression there; it is refused outside brackets;
 //! - `true`, `false`, `null`, `break` and `continue` parse as identifiers.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use crush_cast::{self as ast, CastType, Expression, Statement};
 use crush_walker_core::BaseWalker;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +35,10 @@ type Meta = HashMap<String, serde_json::Value>;
 const FUNCTION: &str = "__kotlin_f_";
 /// The helper behind `IntArray(n)`.
 const NEW_ARRAY: &str = "__kotlin_new_array";
+/// The helpers behind `a[i]` and `a[i] = v`. The VM takes an index from the end
+/// when it is negative, so Kotlin's bounds check has to be spelled out.
+const LOAD: &str = "__kotlin_load";
+const STORE: &str = "__kotlin_store";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scalar {
@@ -409,6 +413,8 @@ struct Lowerer<'a, 't> {
     ret: Type,
     temps: usize,
     uses_new_array: bool,
+    uses_load: bool,
+    uses_store: bool,
 }
 
 pub(crate) fn lower(tree: &Tree, source: &[u8], file_name: &str) -> Result<ast::Program> {
@@ -428,6 +434,8 @@ pub(crate) fn lower(tree: &Tree, source: &[u8], file_name: &str) -> Result<ast::
         ret: Type::Unit,
         temps: 0,
         uses_new_array: false,
+        uses_load: false,
+        uses_store: false,
     };
 
     // Signatures first: a function may call one declared below it.
@@ -440,15 +448,23 @@ pub(crate) fn lower(tree: &Tree, source: &[u8], file_name: &str) -> Result<ast::
         }
     }
     if !lowerer.declared.contains_key("main") {
-        bail!("kotlin: no `fun main()` in {file_name}");
+        return Err(at(root, format!("no `fun main()` in {file_name}")));
     }
     for name in order {
         lowerer.function(&name)?;
     }
-    if lowerer.uses_new_array {
-        lowerer
-            .functions
-            .insert(NEW_ARRAY.to_string(), new_array_helper());
+    for (used, name, helper) in [
+        (
+            lowerer.uses_new_array,
+            NEW_ARRAY,
+            new_array_helper as fn() -> ast::Function,
+        ),
+        (lowerer.uses_load, LOAD, load_helper),
+        (lowerer.uses_store, STORE, store_helper),
+    ] {
+        if used {
+            lowerer.functions.insert(name.to_string(), helper());
+        }
     }
     Ok(ast::Program {
         cast_version: crush_cast::CAST_VERSION.to_string(),
@@ -941,10 +957,7 @@ impl<'a, 't> Lowerer<'a, 't> {
                         let value = values.pop().expect("three");
                         let index = values.pop().expect("three");
                         let array = values.pop().expect("three");
-                        out.push(Statement::ExprStmt {
-                            expr: call("__crush_setindex__", vec![array, index, value], &meta),
-                            meta,
-                        });
+                        out.push(self.store(array, index, value, meta));
                         return Ok(out);
                     }
                     Some(_) => {
@@ -960,28 +973,37 @@ impl<'a, 't> Lowerer<'a, 't> {
                     }
                 };
                 let op = op.expect("compound");
-                let current = Val::new(
-                    Expression::Index {
-                        target: Box::new(array.clone()),
-                        index: Box::new(index.clone()),
-                        meta: meta.clone(),
-                    },
-                    element,
-                );
+                let current = Val::new(self.load(array.clone(), index.clone(), &meta), element);
                 let right = self.step_or(node, value, element, &meta)?;
                 let result = self.operate(node, op, current, right, &meta)?;
                 let result = expect(node, result, element)?;
                 out.extend(result.pre);
-                out.push(Statement::ExprStmt {
-                    expr: call("__crush_setindex__", vec![array, index, result.expr], &meta),
-                    meta,
-                });
+                out.push(self.store(array, index, result.expr, meta));
                 Ok(out)
             }
             _ => Err(unsupported(
                 target,
                 format!("assigning to `{}`", self.text(target)?),
             )),
+        }
+    }
+
+    fn load(&mut self, array: Expression, index: Expression, meta: &Meta) -> Expression {
+        self.uses_load = true;
+        call(LOAD, vec![array, index], meta)
+    }
+
+    fn store(
+        &mut self,
+        array: Expression,
+        index: Expression,
+        value: Expression,
+        meta: Meta,
+    ) -> Statement {
+        self.uses_store = true;
+        Statement::ExprStmt {
+            expr: call(STORE, vec![array, index, value], &meta),
+            meta,
         }
     }
 
@@ -1253,11 +1275,7 @@ impl<'a, 't> Lowerer<'a, 't> {
                 let (pre, mut values) = self.sequence(vec![array, index], &meta);
                 let index = values.pop().expect("two");
                 let array = values.pop().expect("two");
-                let expr = Expression::Index {
-                    target: Box::new(array),
-                    index: Box::new(index),
-                    meta,
-                };
+                let expr = self.load(array, index, &meta);
                 Ok((
                     prefixes,
                     Val {
@@ -1897,6 +1915,64 @@ impl<'a, 't> Lowerer<'a, 't> {
             },
         })
     }
+}
+
+/// `throw ArrayIndexOutOfBoundsException` unless `0 <= __i < len(__a)`.
+fn bounds_check() -> Statement {
+    let m = Meta::new();
+    let length = || capability("len", vec![var("__a", &m)], &m);
+    let prefix = str_lit("java.lang.ArrayIndexOutOfBoundsException: Index ", &m);
+    let message = binary("+", prefix, var("__i", &m), &m);
+    let message = binary("+", message, str_lit(" out of bounds for length ", &m), &m);
+    let message = binary("+", message, length(), &m);
+    let outside = binary(
+        "||",
+        binary("<", var("__i", &m), int_lit(0, &m), &m),
+        binary(">=", var("__i", &m), length(), &m),
+        &m,
+    );
+    let throw = Statement::Throw {
+        value: message,
+        meta: Meta::new(),
+    };
+    if_stmt(outside, vec![throw], None, &m)
+}
+
+fn helper(params: &[&str], body: Vec<Statement>) -> ast::Function {
+    ast::Function {
+        params: params
+            .iter()
+            .map(|p| (p.to_string(), CastType::Any))
+            .collect(),
+        body,
+        ..Default::default()
+    }
+}
+
+/// `__kotlin_load(a, i)`: `a[i]`.
+fn load_helper() -> ast::Function {
+    let m = Meta::new();
+    let element = Expression::Index {
+        target: Box::new(var("__a", &m)),
+        index: Box::new(var("__i", &m)),
+        meta: Meta::new(),
+    };
+    let ret = Statement::Return {
+        value: Some(element),
+        meta: Meta::new(),
+    };
+    helper(&["__a", "__i"], vec![bounds_check(), ret])
+}
+
+/// `__kotlin_store(a, i, v)`: `a[i] = v`.
+fn store_helper() -> ast::Function {
+    let m = Meta::new();
+    let args = vec![var("__a", &m), var("__i", &m), var("__v", &m)];
+    let store = Statement::ExprStmt {
+        expr: call("__crush_setindex__", args, &m),
+        meta: Meta::new(),
+    };
+    helper(&["__a", "__i", "__v"], vec![bounds_check(), store])
 }
 
 /// `__kotlin_new_array(n, zero)`: an array of `n` copies of `zero`.

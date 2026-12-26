@@ -293,6 +293,49 @@ fn an_operator_starting_a_line() {
 }
 
 #[test]
+fn an_index_out_of_bounds_fails_on_read_and_write() {
+    let array = "val a = intArrayOf(1, 2, 3); val i = 0";
+    for (body, index) in [
+        ("println(a[i - 1])", -1),
+        ("println(a[3])", 3),
+        ("a[i - 1] = 9", -1),
+        ("a[3] = 9", 3),
+        ("a[i - 3] += 1", -3),
+        ("a[i - 1]++", -1),
+    ] {
+        let source = source("", &format!("{array}\n{body}"));
+        let error = run(walk_kotlin(&source).unwrap()).unwrap_err().to_string();
+        let expected = format!("Index {index} out of bounds for length 3");
+        assert!(error.contains(&expected), "{body}: {error}");
+    }
+}
+
+/// The bounds of `a[i] = v` are checked after `v`, and of `a[i] += v` before:
+/// here `v` fails with an index of its own, so the error says which came first.
+#[test]
+fn the_bounds_check_is_ordered_as_in_kotlin() {
+    for (body, index) in [("a[-1] = f(a)", 7), ("a[-1] += f(a)", -1)] {
+        let source = source(
+            "fun f(b: IntArray): Int = b[7]",
+            &format!("val a = IntArray(1)\n{body}"),
+        );
+        let error = run(walk_kotlin(&source).unwrap()).unwrap_err().to_string();
+        let expected = format!("Index {index} out of bounds");
+        assert!(error.contains(&expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn increment_and_decrement_come_from_the_operator() {
+    let out = kotlin(
+        "fun at(s: String): Int = 0",
+        "var x = 5; x /* ++ */ --; println(x); x /* -- */ ++; println(x)\n\
+         val a = intArrayOf(5); a[at(\"++\")]--; println(a[0]); a[at(\"--\")]++; println(a[0])",
+    );
+    assert_eq!(out, "4\n5\n4\n5\n");
+}
+
+#[test]
 fn outside_the_subset_is_a_loud_error_with_a_line() {
     for (body, what) in [
         ("when (1) { else -> println() }", "`when`"),
@@ -419,6 +462,7 @@ fn declarations_outside_the_subset_are_refused() {
         assert!(error.contains(what), "{declaration}: {error}");
         assert!(error.contains("line "), "{declaration}: {error}");
     }
-    assert!(walk_kotlin("fun other() {}").is_err());
+    let error = walk_kotlin("fun other() {}").unwrap_err().to_string();
+    assert!(error.contains("line 1: no `fun main()`"), "{error}");
     assert!(walk_kotlin("fun main(args: Array<String>) {}").is_err());
 }

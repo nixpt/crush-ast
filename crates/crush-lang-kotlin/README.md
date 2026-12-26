@@ -40,6 +40,8 @@ Anything else is a compile error naming the construct and the line.
   brackets: Kotlin ends the expression at the line break there, and the grammar
   does not. Put the operator at the end of the line above.
 - Shadowing a visible name is refused.
-- A failing array access or a division by zero raises the VM's error, not a JVM
-  exception. That includes `1.0 / 0`, which is `Infinity` on the JVM. Very large and very small `Double`s print as the VM
-  prints them, which may differ from the JVM.
+- An array index below 0 or at or past the size is a runtime error naming the
+  index, as on the JVM.
+- Division by zero raises the VM's error, not a JVM exception. That includes
+  `1.0 / 0`, which is `Infinity` on the JVM. Very large and very small `Double`s
+  print as the VM prints them, which may differ from the JVM.
