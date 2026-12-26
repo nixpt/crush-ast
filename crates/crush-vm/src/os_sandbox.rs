@@ -2,7 +2,7 @@
 //!
 //! [`Backend`] starts a command confined to a [`Profile`] derived from the
 //! program's grants with [`polyglot_access`](crate::polyglot_access). The two
-//! backends, zandbox and bwrap (through buckets), are compiled on Linux with the
+//! backends, zandbox and bwrap, are compiled on Linux with the
 //! `os-sandbox` feature; [`select`] picks one and fails closed.
 
 use std::io::{self, Read};
@@ -12,6 +12,8 @@ use std::str::FromStr;
 
 #[cfg(all(feature = "os-sandbox", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "os-sandbox", target_os = "linux"))]
+mod sockets;
 
 /// The command-line flag that picks a backend, named in refusals.
 pub const MODE_FLAG: &str = "--os-sandbox";

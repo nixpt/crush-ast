@@ -30,7 +30,7 @@ fn argv_text(argv) {
 
 fn main() {
   let failures = []
-  let base = ["run", "--fs", "--process", "--os-sandbox=off", "--allow-unsandboxed-exec", "--fs-root", ".", "tools/errand/src/errand.crush", "--"]
+  let base = ["run", "--fs", "--process", "--fs-root", ".", "tools/errand/src/errand.crush", "--"]
 
   // list: every task, with its grants
   let listing = process.exec("crush-run", base + ["list"])

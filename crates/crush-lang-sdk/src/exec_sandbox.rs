@@ -28,13 +28,8 @@ impl ExecPolicy {
         spec: &ExecSpec,
         env: &[(String, String)],
     ) -> Result<io::Result<Box<dyn Child>>, String> {
-        // A build without the backends keeps the plain spawn unless a backend
-        // or `off` was asked for by name.
-        let backend = if !os_sandbox::COMPILED_IN && self.mode == Mode::Auto {
-            None
-        } else {
-            os_sandbox::select(self.mode, self.allow_unsandboxed, os_sandbox::backends())?
-        };
+        let backend =
+            os_sandbox::select(self.mode, self.allow_unsandboxed, os_sandbox::backends())?;
         Ok(match backend {
             Some(backend) => {
                 let profile = Profile::from_grants(
@@ -75,4 +70,24 @@ pub struct SandboxArgs {
     /// available (or with --os-sandbox=off).
     #[arg(long = "allow-unsandboxed-exec")]
     pub allow_unsandboxed_exec: bool,
+}
+
+#[cfg(all(test, not(all(feature = "os-sandbox", target_os = "linux"))))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_without_backends_refuses_unless_allowed() {
+        let spec = ExecSpec {
+            program: "true".into(),
+            ..Default::default()
+        };
+        let err = ExecPolicy::default().spawn(&spec, &[]).err().unwrap();
+        assert!(err.contains(os_sandbox::ALLOW_FLAG), "{err}");
+        let allowed = ExecPolicy {
+            allow_unsandboxed: true,
+            ..Default::default()
+        };
+        assert!(allowed.spawn(&spec, &[]).is_ok());
+    }
 }

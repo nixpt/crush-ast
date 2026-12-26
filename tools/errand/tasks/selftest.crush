@@ -26,7 +26,7 @@ fn main() {
   let suites = ["tickets_tests.crush", "dejavue_tests.crush", "conformance_tests.crush", "launcher_tests.crush"]
   let failed = 0
   for s in suites {
-    let argv = ["run", "--fs", "--process", "--os-sandbox=off", "--allow-unsandboxed-exec", "--fs-root", ".", "-L", "tools/errand/src", "-L", "tools/errand/tasks", "tools/errand/tests/" + s]
+    let argv = ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "-L", "tools/errand/tasks", "tools/errand/tests/" + s]
     let r = process.exec("crush-run", argv)
     forward(r)
     if r["exit_code"] != 0 {

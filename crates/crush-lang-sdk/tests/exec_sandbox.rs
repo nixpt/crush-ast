@@ -47,6 +47,9 @@ fn backends() -> Vec<&'static str> {
             eprintln!("SKIP {flag}: {}", stderr.trim());
         }
     }
+    if ran.is_empty() {
+        eprintln!("SKIP: NO SANDBOX BACKEND ON THIS HOST, containment is NOT tested");
+    }
     ran
 }
 
@@ -179,6 +182,142 @@ fn a_child_sees_only_path_and_what_it_is_passed() {
 }
 
 #[test]
+fn a_child_gets_no_host_variables() {
+    let source = r#"fn main() {
+  let r = process.exec("env", [], {"env": {"PASSED": "yes"}})
+  io.print(str.trim(r.stdout))
+}
+"#;
+    for backend in backends() {
+        let dir = tempfile::tempdir().unwrap();
+        let envs = [("LANG", "C"), ("LC_ALL", "C"), ("TERM", "xterm")];
+        let (stdout, stderr) = text(&run(dir.path(), &["--process", backend], source, &envs));
+        let mut names: Vec<&str> = stdout
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+            .filter(|k| *k != "PWD")
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["PASSED", "PATH"], "{backend}: {stderr}");
+    }
+}
+
+#[test]
+fn the_childs_path_does_not_pick_the_sandbox_program() {
+    use std::os::unix::fs::PermissionsExt;
+    for backend in backends() {
+        let t = tree();
+        let marker = t.outside.join("ran-on-host");
+        let fake = t.root.join("bwrap");
+        std::fs::write(&fake, format!("#!/bin/sh\n: > {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let source = format!(
+            "fn main() {{\n  let r = process.exec(\"true\", [], \
+             {{\"env\": {{\"PATH\": \"{}:/usr/bin:/bin\"}}}})\n  io.print(r.exit_code)\n}}\n",
+            t.root.display()
+        );
+        let (stdout, stderr) = text(&run(&t.root, &["--process", backend], &source, &[]));
+        assert!(!marker.exists(), "{backend}: ran outside the sandbox");
+        assert_eq!(stdout, "0\n", "{backend}: {stderr}");
+    }
+}
+
+/// `LD_DEBUG_OUTPUT` makes every dynamic loader that sees it write a file, so a
+/// file outside the granted scope means a host process got the child's variables.
+#[test]
+fn loader_variables_reach_only_the_confined_child() {
+    for backend in backends() {
+        let t = tree();
+        let source = format!(
+            r#"fn main() {{
+  let r = process.exec("sh", ["-c", "echo $LD_DEBUG"], {{"env": {{"LD_DEBUG": "files", "LD_DEBUG_OUTPUT": "{}"}}}})
+  io.print(str.trim(r.stdout))
+}}
+"#,
+            t.outside.join("ld").display()
+        );
+        let (stdout, stderr) = text(&run(&t.root, &["--process", backend], &source, &[]));
+        let written: Vec<_> = std::fs::read_dir(&t.outside)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().starts_with("ld."))
+            .collect();
+        assert!(written.is_empty(), "{backend}: {written:?}");
+        // The child's own loader writes to stdout around the echo.
+        assert!(stdout.contains("files\n"), "{backend}: {stdout}{stderr}");
+    }
+}
+
+/// A net grant is a grant of IP sockets, not of the host's local ones.
+#[test]
+fn a_child_with_a_net_grant_has_ip_sockets_and_no_local_ones() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
+
+    let t = tree();
+    let path = t.outside.join("stream.sock");
+    let by_path = UnixListener::bind(&path).unwrap();
+    let name = format!("crush-737-{}", std::process::id());
+    let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    let by_name = UnixListener::bind_addr(&addr).unwrap();
+    by_path.set_nonblocking(true).unwrap();
+    by_name.set_nonblocking(true).unwrap();
+    let datagram_path = t.outside.join("datagram.sock");
+    let datagram = UnixDatagram::bind(&datagram_path).unwrap();
+    datagram.set_nonblocking(true).unwrap();
+
+    let probe = format!(
+        r#"import socket as s
+def t(label, f):
+    try:
+        f()
+        print(label, 'ok')
+    except PermissionError:
+        print(label, 'refused')
+t('path', lambda: s.socket(s.AF_UNIX).connect('{path}'))
+t('name', lambda: s.socket(s.AF_UNIX).connect(chr(0) + '{name}'))
+t('datagram', lambda: s.socketpair(s.AF_UNIX, s.SOCK_DGRAM)[0].sendto(b'x', '{datagram}'))
+t('pair', lambda: s.socketpair())
+t('inet', lambda: s.socket(s.AF_INET))
+t('inet6', lambda: s.socket(s.AF_INET6))
+"#,
+        path = path.display(),
+        datagram = datagram_path.display(),
+    );
+    std::fs::write(t.root.join("probe.py"), probe).unwrap();
+    // The dead branch declares `net.http_get`, which is the grant.
+    let source = r#"fn main() {
+  if str.len("") > 0 {
+    let x = net.http_get("http://127.0.0.1:1")
+  }
+  let s = fs.exists("probe.py")
+  let r = process.exec("python3", ["probe.py"])
+  io.print(str.trim(r.stdout))
+  io.print(r.stderr)
+}
+"#;
+    for backend in backends() {
+        let flags = [
+            "--process",
+            "--net",
+            "--fs-read-only",
+            "--fs-root",
+            ".",
+            backend,
+        ];
+        let (stdout, stderr) = text(&run(&t.root, &flags, source, &[]));
+        assert_eq!(
+            stdout.trim_end(),
+            "path refused\nname refused\ndatagram refused\npair ok\ninet ok\ninet6 ok",
+            "{backend}: {stderr}"
+        );
+        assert!(by_path.accept().is_err(), "{backend}: path reached");
+        assert!(by_name.accept().is_err(), "{backend}: name reached");
+        assert!(datagram.recv(&mut [0; 1]).is_err(), "{backend}: sent");
+    }
+}
+
+#[test]
 fn the_wall_clock_deadline_takes_the_whole_tree() {
     for backend in backends() {
         let t = tree();
@@ -233,6 +372,7 @@ fn with_no_backend_the_spawn_is_refused_unless_allowed() {
 #[test]
 fn scheduler_and_portable_vm_confine_the_child_alike() {
     if backends().is_empty() {
+        eprintln!("SKIP scheduler_and_portable_vm_confine_the_child_alike: no backend");
         return;
     }
     let t = tree();

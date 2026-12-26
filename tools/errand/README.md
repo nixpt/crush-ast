@@ -10,9 +10,9 @@ pin `0.13.0`).
 From the repo root, with a crush 0.13.0 `crush-run` on `PATH`:
 
 ```sh
-crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- list
-crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- run <task>
-crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- ci
+crush-run run --fs --process tools/errand/src/errand.crush -- list
+crush-run run --fs --process tools/errand/src/errand.crush -- run <task>
+crush-run run --fs --process tools/errand/src/errand.crush -- ci
 ```
 
 `list` prints the tasks and their grants; `run` executes one; `ci` runs
@@ -84,7 +84,7 @@ until P3.
 
 ```sh
 cargo build -p crush-lang-sdk --bin crush-run        # the runner under test
-crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- \
+crush-run run --fs --process tools/errand/src/errand.crush -- \
   run conformance -- --runner target/debug/crush-run
 # one file, with the per-file lines on stderr:
 ... run conformance -- --runner target/debug/crush-run --verbose examples/crush/fibonacci.crush

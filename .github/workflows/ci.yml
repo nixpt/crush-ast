@@ -395,7 +395,7 @@ jobs:
           version: "0.13.0"
           sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
       - name: errand ci
-        run: crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- ci
+        run: crush-run run --fs --process tools/errand/src/errand.crush -- ci
 
   # ── Conformance corpus on a runner built from the PR (errand, P2) ─────────
   # The harness is the pinned release (setup-crush, same pin as `hygiene`);
@@ -422,7 +422,7 @@ jobs:
           version: "0.13.0"
           sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
       - name: errand conformance
-        run: crush-run run --fs --process --os-sandbox=off --allow-unsandboxed-exec tools/errand/src/errand.crush -- run conformance -- --runner target/debug/crush-run
+        run: crush-run run --fs --process tools/errand/src/errand.crush -- run conformance -- --runner target/debug/crush-run
 
   # ── All language SDK tests ────────────────────────────────────────────────
   test-languages:

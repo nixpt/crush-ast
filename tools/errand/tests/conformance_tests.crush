@@ -30,7 +30,7 @@ fn fx(name) {
 
 // Run the task over `extra` task args; returns the process.exec result.
 fn run_task(extra) {
-  let argv = ["run", "--fs", "--process", "--os-sandbox=off", "--allow-unsandboxed-exec", "--fs-root", ".", "-L", "tools/errand/src", "--max-steps", "unlimited", "tools/errand/tasks/conformance.crush", "--", "--runner", "crush-run"]
+  let argv = ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "--max-steps", "unlimited", "tools/errand/tasks/conformance.crush", "--", "--runner", "crush-run"]
   for a in extra {
     argv.push(a)
   }
@@ -151,15 +151,15 @@ fn main() {
   // ---- usage and runner errors ----
   let bad = run_task(["--bogus"])
   expect_eq(failures, "unknown option exit", bad["exit_code"], 2)
-  let norun = process.exec("crush-run", ["run", "--fs", "--process", "--os-sandbox=off", "--allow-unsandboxed-exec", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "tools/errand/no-such-runner", fx("pass.crush")])
+  let norun = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "tools/errand/no-such-runner", fx("pass.crush")])
   expect_eq(failures, "missing runner exit", norun["exit_code"], 2)
   expect_true(failures, "missing runner message", str.contains(norun["stderr"], "cannot start the runner under test"))
 
   // a runner that dies silently is a harness error, never an xfail/expect-error pass
-  let dead = process.exec("crush-run", ["run", "--fs", "--process", "--os-sandbox=off", "--allow-unsandboxed-exec", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "false", fx("xfail_fails.crush")])
+  let dead = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "false", fx("xfail_fails.crush")])
   expect_eq(failures, "crashing runner exit", dead["exit_code"], 2)
   expect_true(failures, "crashing runner message", str.contains(dead["stdout"], "runner under test is broken") && str.contains(dead["stdout"], "xpass") == false)
-  let dead2 = process.exec("crush-run", ["run", "--fs", "--process", "--os-sandbox=off", "--allow-unsandboxed-exec", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "false", fx("expected_error.crush")])
+  let dead2 = process.exec("crush-run", ["run", "--fs", "--process", "--fs-root", ".", "-L", "tools/errand/src", "tools/errand/tasks/conformance.crush", "--", "--runner", "false", fx("expected_error.crush")])
   expect_eq(failures, "crashing runner vs expect-error exit", dead2["exit_code"], 2)
 
   if collections.len(failures) > 0 {

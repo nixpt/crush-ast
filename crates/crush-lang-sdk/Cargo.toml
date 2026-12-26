@@ -62,7 +62,8 @@ term = ["dep:crossterm"]
 db = ["dep:rusqlite"]
 graphics = []
 # CRUSH-737: run `process.exec` / `task.start` children in an OS sandbox
-# (zandbox or bwrap), failing closed. Linux only; a no-op elsewhere.
+# (zandbox or bwrap), failing closed. The backends are Linux only; without them
+# those children are refused unless unsandboxed exec is allowed.
 os-sandbox = ["crush-vm/os-sandbox"]
 # Pure-computation stdcaps (str/math/conv/collections/json/path/regex/...).
 # On by default (CRUSH-113, decision C-1): they confer no authority, so the

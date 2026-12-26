@@ -313,8 +313,8 @@ impl HostCapsBuilder {
     }
 
     /// Which OS sandbox `process.exec` and `task.start` children run in.
-    /// With the `os-sandbox` feature, the default picks one and refuses to
-    /// start a child when none is available.
+    /// The default picks one and refuses to start a child when none is
+    /// available, as in a build without the backends.
     pub fn os_sandbox(mut self, mode: crush_vm::os_sandbox::Mode) -> Self {
         self.os_sandbox = mode;
         self
