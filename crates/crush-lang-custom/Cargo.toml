@@ -13,6 +13,6 @@ name = "crush_lang_custom"
 [dependencies]
 crush-cast = { workspace = true }
 crush-walker-core = { workspace = true }
-crush-caison = { path = "../crush-caison", version = "0.15.8" }
+crush-caison = { path = "../crush-caison", version = "0.15.9" }
 anyhow = { workspace = true }
 regex = "1.10"
