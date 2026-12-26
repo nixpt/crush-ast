@@ -1540,11 +1540,7 @@ impl HostCap for TcpTlsAcceptCap {
     }
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
-        self.accept_inner(&args, None).map_err(|e| match e {
-            HostCapError::Message(m) | HostCapError::TimedOut { message: m, .. } => m,
-            HostCapError::Timeout => "tcp.tls_accept: timed out".into(),
-            HostCapError::Exit(c) => format!("tcp.tls_accept: exit {c}"),
-        })
+        to_call_result(self.accept_inner(&args, None), "tcp.tls_accept")
     }
 
     fn call_with_deadline(

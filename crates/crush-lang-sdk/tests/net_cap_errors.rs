@@ -15,7 +15,11 @@ use crush_vm::vm::VmError;
 use crush_vm::{PortableVm, Quotas, RuntimeValue};
 
 fn caps() -> HostCaps {
-    HostCapsBuilder::new().net(true).tcp(true).build()
+    HostCapsBuilder::new()
+        .net(true)
+        .net_max_response_bytes(4096)
+        .tcp(true)
+        .build()
 }
 
 type Run = fn(&str, HostCaps) -> Result<String, VmError>;
@@ -29,6 +33,8 @@ fn portable(source: &str, caps: HostCaps) -> Result<String, VmError> {
     let prog = crush_lang_sdk::compile::compile_crush_source(source).expect("compile");
     let mut vm = PortableVm::new(prog);
     vm.set_host_caps(caps);
+    // PortableVm also gates `net.*` as privileged.
+    vm.set_privileged_allowed(true);
     vm.run().map(|r| r.output)
 }
 
@@ -44,7 +50,11 @@ fn assert_caught(body: &str, cap: &str, cause: &str) {
     for (engine, run) in ENGINES {
         let out = run(&in_try(body), caps())
             .unwrap_or_else(|e| panic!("{engine}: `{body}` was not caught: {e}"));
-        assert!(out.starts_with(&format!("{cap}: ")), "{engine}: {out}");
+        // A caught fault prints as `error(<message>)`.
+        assert!(
+            out.starts_with(&format!("error({cap}: ")),
+            "{engine}: {out}"
+        );
         assert!(out.contains(cause), "{engine}: {out}");
     }
 }
