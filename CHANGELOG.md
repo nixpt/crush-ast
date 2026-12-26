@@ -11,6 +11,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.13] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
+- test(fastvm): spawn and watchdog take joined strings too
+- refactor(fastvm): rtv_str stays inside the fastvm module
+- fix(fastvm,jit): joining a float or an array to a string gives its printed text
+
+
+
 ## [0.15.12] - 2026-12-26
 
 - Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)

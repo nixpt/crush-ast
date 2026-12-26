@@ -9,7 +9,7 @@ rust-version = "1.95.0"
 description  = "Bridge between crush-debugger's VmDriver events and the crush-visuals ExecutionTrace / VisualGraph formats."
 
 [dependencies]
-crush-visuals-core = { path = "../crush-visuals-core", version = "0.15.12" }
+crush-visuals-core = { path = "../crush-visuals-core", version = "0.15.13" }
 crush-debugger     = { workspace = true }
 serde_json         = { workspace = true }
 uuid               = { workspace = true }

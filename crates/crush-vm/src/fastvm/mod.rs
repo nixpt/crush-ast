@@ -557,6 +557,23 @@ mod tests {
                 "121212",
             ),
             (2, vec![FastInstr::new(FastOp::MakeMap, 1, 0)], "{12: 12}"),
+            (
+                1,
+                vec![op(FastOp::Spawn)],
+                r#"Request(Spawn { func: "12" })"#,
+            ),
+            // task 7, deadline 5, action "12"
+            (
+                1,
+                vec![
+                    FastInstr::new(FastOp::PushInt, 7, 0),
+                    op(FastOp::Swap),
+                    FastInstr::new(FastOp::PushInt, 5, 0),
+                    op(FastOp::Swap),
+                    op(FastOp::Watchdog),
+                ],
+                r#"Request(Watchdog { task_id: 7, deadline: 5, action: "12" })"#,
+            ),
         ] {
             assert_eq!(run(false, operands, &ops), expected, "literal: {ops:?}");
             assert_eq!(run(true, operands, &ops), expected, "inline: {ops:?}");
