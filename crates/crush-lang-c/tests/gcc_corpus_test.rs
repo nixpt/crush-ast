@@ -186,3 +186,21 @@ fn cast_expression_fails_loudly() {
     let e = lower_err("int main() { double d = 7.9; int q = (int)d / 2; return q; }");
     assert!(e.contains("C cast expression is not supported yet"), "{e}");
 }
+
+#[test]
+fn compound_assignment_to_a_target_with_side_effects_fails_loudly() {
+    // `a[i++] += 1` ran `i++` twice: once for the read, once for the write.
+    for target in ["a[i++]", "a[next()]", "a[i = 1]"] {
+        let e = lower_err(&format!(
+            "int next() {{ return 0; }} int main() {{ int a[2] = {{1, 2}}; int i = 0; {target} += 1; return 0; }}"
+        ));
+        assert!(e.contains(&format!("`+=` on `{target}`")), "{e}");
+    }
+    // A plain assignment evaluates its target once, and a safe target may be
+    // read twice.
+    let out = run_crush(
+        "int main() { int a[3] = {1, 2, 3}; int i = 0; a[i++] = 7; a[i + 1] += 4; printf(\"%d %d %d %d\\n\", i, a[0], a[1], a[2]); return 0; }",
+    )
+    .unwrap();
+    assert_eq!(out, "1 7 2 7\n");
+}

@@ -173,6 +173,7 @@ impl<'a> Visitor<'a> {
                     let right_expr = self.visit_expression(right_node)?;
 
                     if left_node.kind() == "field_expression" {
+                        self.refuse_target_run_twice(left_node, &op_str)?;
                         let target_node = left_node.child_by_field_name("argument").unwrap();
                         let target = self.visit_expression(target_node)?;
                         let field = self
@@ -665,6 +666,19 @@ impl<'a> Visitor<'a> {
         }
     }
 
+    /// `a[i++] += 1` reads and writes the element, and the target is lowered
+    /// into both, so a side effect in it would run twice.
+    fn refuse_target_run_twice(&self, target: Node, op: &str) -> Result<()> {
+        if op != "=" && has_side_effect(target) {
+            anyhow::bail!(
+                "`{op}` on `{}` is not supported yet (line {}): its side effect would run twice; put the index in a variable first",
+                self.base.text(target)?,
+                target.start_position().row + 1
+            );
+        }
+        Ok(())
+    }
+
     /// `x = v`, `x += v`, `a[i] = v`: the store alone, which yields null.
     fn visit_assignment(&mut self, node: Node) -> Result<Expression> {
         let meta = self.base.create_meta(node, "c", self.file_name);
@@ -680,6 +694,7 @@ impl<'a> Visitor<'a> {
         let op_str = op_owned.as_str();
         // `a[i] = v` / `a[i] += v`
         if left_node.kind() == "subscript_expression" {
+            self.refuse_target_run_twice(left_node, op_str)?;
             let target =
                 self.visit_expression(left_node.child_by_field_name("argument").unwrap())?;
             let index =
@@ -1201,6 +1216,16 @@ impl<'a> Visitor<'a> {
             self.base.text(node)
         }
     }
+}
+
+/// Whether evaluating `node` can change something: a call, `++`/`--` or `=`.
+fn has_side_effect(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "call_expression" | "update_expression" | "assignment_expression"
+    ) || node
+        .named_children(&mut node.walk())
+        .any(has_side_effect)
 }
 
 /// `cond ? 1 : 0` — C truth values are ints.
