@@ -1584,8 +1584,8 @@ fn emit_one(
 
         MakeList => emit_helper_call(b, ctx, OP_MAKE_LIST, instr.arg as i64, _ptr_ty, helper_sig),
         MakeMap => emit_helper_call(b, ctx, OP_MAKE_MAP, instr.arg as i64, _ptr_ty, helper_sig),
-        Index => emit_helper_call(b, ctx, OP_INDEX, 0, _ptr_ty, helper_sig),
-        Len => emit_helper_call(b, ctx, OP_LEN, 0, _ptr_ty, helper_sig),
+        Index => emit_helper_call_checked(b, ctx, OP_INDEX, 0, _ptr_ty, helper_sig),
+        Len => emit_helper_call_checked(b, ctx, OP_LEN, 0, _ptr_ty, helper_sig),
         TypeOf => emit_helper_call(b, ctx, OP_TYPEOF, 0, _ptr_ty, helper_sig),
         NewArray => emit_helper_call(b, ctx, OP_NEW_ARRAY, instr.arg as i64, _ptr_ty, helper_sig), // M2 Phase 6: infallible
         ArrayPush => emit_helper_call(b, ctx, OP_ARRAY_PUSH, 0, _ptr_ty, helper_sig),
@@ -1598,7 +1598,7 @@ fn emit_one(
             let packed = ((instr.arg2 as i64) << 32) | (instr.arg as i64 & 0xffff_ffff);
             emit_helper_call_checked(b, ctx, OP_CALL_ARRAY_MEMBER, packed, _ptr_ty, helper_sig)
         }
-        ArrSet => emit_helper_call(b, ctx, OP_ARR_SET, 0, _ptr_ty, helper_sig),
+        ArrSet => emit_helper_call_checked(b, ctx, OP_ARR_SET, 0, _ptr_ty, helper_sig),
 
         StrContains => emit_helper_call(b, ctx, OP_STR_CONTAINS, 0, _ptr_ty, helper_sig),
         StrStartsWith => emit_helper_call(b, ctx, OP_STR_STARTS_WITH, 0, _ptr_ty, helper_sig),
