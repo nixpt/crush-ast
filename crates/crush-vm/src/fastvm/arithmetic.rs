@@ -7,6 +7,7 @@
 use super::types::FastError;
 use crate::memory::{Arena, Object};
 use crate::value::RuntimeValue;
+use crate::value::int_cmp_float;
 
 #[inline]
 fn is_float(v: &RuntimeValue) -> bool {
@@ -172,6 +173,19 @@ where
     // Issue #620: compare two Ints in exact i64, never through lossy f64.
     if let (RuntimeValue::Int(x), RuntimeValue::Int(y)) = (a, b) {
         return Ok(RuntimeValue::Bool(cmp(x.cmp(y) as i8 as f64, 0.0)));
+    }
+    // An int against a float is exact too: the ordering goes to the predicate
+    // as above, and NaN (unordered) as a NaN, which makes all four false.
+    let mixed = match (a, b) {
+        (RuntimeValue::Int(x), RuntimeValue::Float(y)) => Some(int_cmp_float(*x, *y)),
+        (RuntimeValue::Float(x), RuntimeValue::Int(y)) => {
+            Some(int_cmp_float(*y, *x).map(std::cmp::Ordering::reverse))
+        }
+        _ => None,
+    };
+    if let Some(ordering) = mixed {
+        let key = ordering.map_or(f64::NAN, |o| o as i8 as f64);
+        return Ok(RuntimeValue::Bool(cmp(key, 0.0)));
     }
     require_numeric(a, b)?;
     Ok(RuntimeValue::Bool(cmp(to_f64(a), to_f64(b))))

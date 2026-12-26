@@ -178,12 +178,13 @@ impl<'a> NumericValue<'a> {
             (NumericValue::Float(a), NumericValue::Float(b)) => {
                 a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
             }
-            (NumericValue::Int(a), NumericValue::Float(b)) => (*a as f64)
-                .partial_cmp(b)
-                .unwrap_or(std::cmp::Ordering::Equal),
-            (NumericValue::Float(a), NumericValue::Int(b)) => a
-                .partial_cmp(&(*b as f64))
-                .unwrap_or(std::cmp::Ordering::Equal),
+            // Exact across the types; NaN as in the float/float arm.
+            (NumericValue::Int(a), NumericValue::Float(b)) => {
+                int_cmp_float(*a, *b).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            (NumericValue::Float(a), NumericValue::Int(b)) => {
+                int_cmp_float(*b, *a).map_or(std::cmp::Ordering::Equal, std::cmp::Ordering::reverse)
+            }
         }
     }
 }
@@ -247,9 +248,10 @@ impl std::fmt::Display for RuntimeValue {
 
 // From impls removed as they require Arena for complex types.
 
-pub use crate::int_eq_core::int_eq_float;
+pub use crate::int_eq_core::{int_cmp_float, int_eq_float};
 
-/// Source of [`int_eq_float`] (std only), embedded verbatim by Rust AOT.
+/// Source of [`int_eq_float`] and [`int_cmp_float`] (std only), embedded
+/// verbatim by Rust AOT.
 pub const INT_EQ_FLOAT_SOURCE: &str = include_str!("int_eq_core.rs");
 
 /// Canonical structural equality for the `RuntimeValue` + `Arena`
@@ -403,6 +405,67 @@ mod eq_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn int_cmp_float_is_exact() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        const P53: i64 = 1 << 53;
+        const P63: f64 = 9_223_372_036_854_775_808.0;
+        for (i, f, want) in [
+            (P53 + 1, P53 as f64, Some(Greater)),
+            (P53, P53 as f64, Some(Equal)),
+            (-P53 - 1, -(P53 as f64), Some(Less)),
+            (i64::MAX, P63, Some(Less)),
+            (i64::MIN, -P63, Some(Equal)),
+            (i64::MIN + 1, -P63, Some(Greater)),
+            (i64::MIN, P63, Some(Less)),
+            (3, 3.5, Some(Less)),
+            (4, 3.5, Some(Greater)),
+            (-3, -3.5, Some(Greater)),
+            (-3, -2.5, Some(Less)),
+            (0, -0.0, Some(Equal)),
+            (0, f64::MIN_POSITIVE, Some(Less)),
+            (0, -f64::MIN_POSITIVE, Some(Greater)),
+            (0, f64::NAN, None),
+            (i64::MAX, -f64::NAN, None),
+            (i64::MAX, f64::INFINITY, Some(Less)),
+            (i64::MIN, f64::NEG_INFINITY, Some(Greater)),
+            (i64::MAX, 1e300, Some(Less)),
+            (i64::MIN, -1e300, Some(Greater)),
+        ] {
+            assert_eq!(int_cmp_float(i, f), want, "{i} <=> {f:?}");
+        }
+    }
+
+    /// Against exact i128 arithmetic, over every power of two and its
+    /// neighbours on both sides; also agrees with `int_eq_float`.
+    #[test]
+    fn int_cmp_float_matches_exact_conversion() {
+        let values: Vec<i64> = (0..63u32)
+            .flat_map(|s| [-1i64, 0, 1].map(|d| [(1i64 << s) + d, -(1i64 << s) + d]))
+            .flatten()
+            .chain([i64::MIN, i64::MAX])
+            .collect();
+        for &i in &values {
+            for &j in &values {
+                // Every such float is a whole number, so i128 holds it exactly.
+                let f = j as f64;
+                let want = (i as i128).cmp(&(f as i128));
+                assert_eq!(int_cmp_float(i, f), Some(want), "{i} <=> {f:?}");
+                assert_eq!(int_eq_float(i, f), want.is_eq(), "{i} == {f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_compare_is_exact_across_types() {
+        use std::cmp::Ordering::{Greater, Less};
+        let (i, f) = ((1i64 << 53) + 1, (1i64 << 53) as f64);
+        let int = NumericValue::Int(&i);
+        let float = NumericValue::Float(&f);
+        assert_eq!(int.compare(float), Greater);
+        assert_eq!(float.compare(int), Less);
     }
 
     use super::*;

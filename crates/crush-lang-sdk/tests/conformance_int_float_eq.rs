@@ -96,10 +96,3 @@ fn equality_inside_arrays_is_exact() {
     wrong.extend(check("[2^53+1]==[2.0^53]", "[a] == [b]", P53_1, F53, false));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
-
-/// `<` / `>` still compare through `f64`: this change is `==` / `!=` only.
-#[test]
-fn ordering_is_unchanged() {
-    let wrong = check("2^53+1>2.0^53", "a > b", P53_1, F53, false);
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
