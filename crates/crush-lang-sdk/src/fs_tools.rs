@@ -133,6 +133,16 @@ impl HostCap for FsToolCap {
                 arity(name, &args, 2, 3)?;
                 let src = fs.resolve(&args[0])?;
                 let dst = fs.resolve(&args[1])?;
+                // Opening the destination empties it, so the source must be
+                // another file. `copy_file` catches a hard link to it.
+                if src == dst && !fs.is_dir(&src) {
+                    return Err(format!(
+                        "{name} {} -> {}: {}",
+                        fs.display(&src),
+                        fs.display(&dst),
+                        crate::fs_backend::SAME_FILE
+                    ));
+                }
                 if fs.is_dir(&src) {
                     if !flag(&args, 2) {
                         return Err(format!(
@@ -748,6 +758,22 @@ mod tests {
                 .contains("refusing")
         );
         assert!(sb.root().join("sub").is_dir());
+    }
+
+    /// `fs.cp("a.txt", "a.txt")` used to empty the file: the destination was
+    /// truncated before the source was read.
+    #[cfg(unix)]
+    #[test]
+    fn cp_onto_itself_is_refused_and_keeps_the_file() {
+        let sb = Sandbox::new();
+        let a = sb.root().join("a.txt");
+        std::fs::hard_link(&a, sb.root().join("hard.txt")).unwrap();
+        std::os::unix::fs::symlink("a.txt", sb.root().join("soft.txt")).unwrap();
+        for dst in ["a.txt", "./a.txt", "hard.txt", "soft.txt"] {
+            let err = sb.call("fs.cp", &["a.txt", dst]).expect_err(dst);
+            assert!(err.contains("are the same file"), "{dst}: {err}");
+            assert_eq!(std::fs::read_to_string(&a).unwrap(), "alpha", "{dst}");
+        }
     }
 
     #[test]
