@@ -3137,6 +3137,9 @@ pub(crate) fn map_host_cap_result(
             timeout_ms,
             message,
         }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+        Err(crate::host::HostCapError::Network { message }) => {
+            Err(VmError::cap_network(cap, message))
+        }
         Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
     }
 }

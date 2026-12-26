@@ -11,6 +11,18 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+### Changed
+
+- Behaviour change (#808): a failure of the network itself under `net.*` /
+  `tcp.*` (connection refused or reset, broken pipe, DNS resolution, TLS
+  handshake, a response cut short) can now be caught by `try`, like a timeout.
+  Uncaught, it still ends the run with the same `<call>: <cause>` message. A
+  missing grant, a sandbox denial, a bad argument and an HTTP error status from
+  the verbs that fail on one stay fatal.
+- API: new variants `HostCapError::Network`, `VmError::CapNetwork` and
+  `FastError::CapNetwork`. Exhaustive matches on these enums need a new arm
+  (minor release).
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
