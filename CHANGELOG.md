@@ -11,6 +11,63 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.13] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
+- test(fastvm): spawn and watchdog take joined strings too
+- refactor(fastvm): rtv_str stays inside the fastvm module
+- fix(fastvm,jit): joining a float or an array to a string gives its printed text
+
+
+
+## [0.15.12] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)
+- fix(fastvm): string ops accept joined strings, not only literals
+
+
+
+## [0.15.11] - 2026-12-26
+
+- Merge origin/main into fix/fs-cp-onto-itself (merge-bump, before the version bump)
+- fix(sdk): fs.cp onto the same file is refused and no longer empties it
+
+
+
+## [0.15.10] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-string-similarity (merge-bump, before the version bump)
+- fix(fastvm): string similarity of equal strings is 1, not 0
+
+
+
+## [0.15.9] - 2026-12-26
+
+- Merge origin/main into fix/bytes-from-hex-sign (merge-bump, before the version bump)
+- fix(sdk): bytes.from_hex refuses a sign in a hex pair
+
+
+
+## [0.15.8] - 2026-12-26
+
+- Merge origin/main into fix/collections-len-chars (merge-bump, before the version bump)
+- fix(sdk): collections.len of a string counts characters, like len
+
+
+
+## [0.15.7] - 2026-12-26
+
+- Merge origin/main into fix/path-normalize-dotdot (merge-bump, before the version bump)
+- fix(sdk): path.normalize keeps the root and leading `..` (CRUSH-185)
+
+
+
+## [0.15.6] - 2026-12-26
+
+- fix(sdk): collections.sort_by no longer panics on mixed or missing keys
+
+
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

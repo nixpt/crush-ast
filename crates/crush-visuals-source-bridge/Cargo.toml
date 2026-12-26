@@ -9,7 +9,7 @@ rust-version = "1.95.0"
 description  = "Turns Crush source into a crush-visuals VisualGraph through crush-frontend and the CAST tree, for the AST Mind Map and Dataflow views."
 
 [dependencies]
-crush-visuals-core = { path = "../crush-visuals-core", version = "0.15.5" }
+crush-visuals-core = { path = "../crush-visuals-core", version = "0.15.13" }
 # The bridge walks the CAST tree in `build_graph`, so it names crush-cast
 # directly. Living in this workspace, a new CAST variant breaks this crate's
 # build in the same PR that adds it, instead of months later downstream.
