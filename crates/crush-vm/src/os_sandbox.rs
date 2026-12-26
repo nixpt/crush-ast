@@ -4,6 +4,10 @@
 //! program's grants with [`polyglot_access`](crate::polyglot_access). The two
 //! backends, zandbox and bwrap, are compiled on Linux with the
 //! `os-sandbox` feature; [`select`] picks one and fails closed.
+//!
+//! Limits: a child with a net grant shares the host's network, so it can
+//! reach services listening on the host's loopback address. There is no
+//! network namespace yet. Local (`AF_UNIX`) sockets are refused.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
