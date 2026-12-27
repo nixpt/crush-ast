@@ -138,6 +138,17 @@ fn is_repeatable(expr: &py_ast::Expr) -> bool {
     }
 }
 
+/// Whether an expression is a bool whatever its operands hold.
+fn is_bool(expr: &py_ast::Expr) -> bool {
+    match expr {
+        py_ast::Expr::Compare(_) => true,
+        py_ast::Expr::UnaryOp(e) => matches!(e.op, py_ast::UnaryOp::Not),
+        py_ast::Expr::BoolOp(e) => e.values.iter().all(is_bool),
+        py_ast::Expr::Constant(e) => matches!(e.value, py_ast::Constant::Bool(_)),
+        _ => false,
+    }
+}
+
 /// Store `value` in `name`, then evaluate `then`: `x := v` is `store_then(x, v, x)`.
 fn store_then(
     name: String,
@@ -170,23 +181,47 @@ pub fn lower_expr(expr: &py_ast::Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Exp
     let meta = ctx.meta_at(offset);
     match expr {
         py_ast::Expr::BoolOp(py_ast::ExprBoolOp { op, values, .. }) => {
-            let mut iter = values.iter();
-            let first = iter
-                .next()
+            let is_and = matches!(op, py_ast::BoolOp::And);
+            if values.iter().all(is_bool) {
+                let operator = if is_and { "and" } else { "or" };
+                let mut operands = values.iter().map(|value| lower_expr(value, ctx));
+                let first = operands
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("empty bool op"))??;
+                return operands.try_fold(first, |left, right| {
+                    Ok(Expression::BinaryOp {
+                        operator: operator.to_string(),
+                        left: Box::new(left),
+                        right: Box::new(right?),
+                        meta: meta.clone(),
+                    })
+                });
+            }
+            // `a or b` is `t if (t := a) else b`, and `a and b` is
+            // `b if (t := a) else t`: the value is an operand, not a bool.
+            let (last, rest) = values
+                .split_last()
                 .ok_or_else(|| anyhow::anyhow!("empty bool op"))?;
-            let mut result = lower_expr(first, ctx)?;
-            for val in iter {
-                let right = lower_expr(val, ctx)?;
-                let operator = match op {
-                    py_ast::BoolOp::And => "and",
-                    py_ast::BoolOp::Or => "or",
-                };
-                result = Expression::BinaryOp {
-                    operator: operator.to_string(),
-                    left: Box::new(result),
-                    right: Box::new(right),
+            let mut result = lower_expr(last, ctx)?;
+            // `t` is read before anything else can run, so one name does for
+            // the whole expression.
+            let name = format!("__crush_py_operand_{offset}");
+            for value in rest.iter().rev() {
+                let operand = || Expression::Var {
+                    name: name.clone(),
                     meta: meta.clone(),
                 };
+                let (then, otherwise) = if is_and {
+                    (result, operand())
+                } else {
+                    (operand(), result)
+                };
+                let choose = Expression::Call {
+                    function: "__crush_ternary__".to_string(),
+                    args: vec![operand(), then, otherwise],
+                    meta: meta.clone(),
+                };
+                result = store_then(name.clone(), lower_expr(value, ctx)?, choose, meta.clone());
             }
             Ok(result)
         }

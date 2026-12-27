@@ -40,20 +40,18 @@ fn power_matches_cpython() {
     assert_eq!(out, "8\n6.25\n");
 }
 
-/// `or` yields an operand in Python, but lowers to a bool here. A value that
-/// might not be a bool must be refused, never silently turned into one.
+/// `and` and `or` yield an operand, whatever the checker knows of its type.
 #[test]
-fn or_with_a_value_of_unknown_type_is_not_silently_a_bool() {
-    match run_cli_route("def f(a):\n    return a or 5\nprint(f(0))\n") {
-        Ok(out) => assert_eq!(out, "5\n"),
-        Err(e) => assert!(e.to_string().contains("Logical operator or"), "{e}"),
-    }
-}
-
-#[test]
-fn or_with_int_operands_is_refused() {
-    let err = run_cli_route("print(0 or 5)\n").expect_err("must not print a bool");
-    assert!(err.to_string().contains("Logical operator or"), "{err}");
+fn and_or_yield_an_operand() {
+    let out = run_cli_route(
+        "def f(a):\n    return a or 5\n\
+         def g(a, b):\n    if a and b:\n        return \"both\"\n    return a and b\n\
+         print(f(0), f(7), f(\"\"))\n\
+         print(0 or 5, 1 and \"y\")\n\
+         print(g(1, \"x\"), g(0, \"x\"), g(1, []))\n",
+    )
+    .unwrap();
+    assert_eq!(out, "5 7 5\n5 y\nboth 0 []\n");
 }
 
 /// CRUSH-372 on the CLI route: every link of a comparison chain counts, and
