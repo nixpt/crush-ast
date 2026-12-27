@@ -7,8 +7,6 @@ eval 1
 eval 0
 0
 5 3 6
-end 7
-2 -1 -1
 True 5 5
 both
 0 [9, 1]

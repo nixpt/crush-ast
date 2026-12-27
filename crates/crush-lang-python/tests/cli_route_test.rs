@@ -54,6 +54,20 @@ fn and_or_yield_an_operand() {
     assert_eq!(out, "5 7 5\n5 y\nboth 0 []\n");
 }
 
+/// The same inside closures, which the AOT backends that share the corpus
+/// refuse.
+#[test]
+fn and_or_yield_an_operand_in_closures() {
+    let out = run_cli_route(
+        "def outer(a):\n    def inner(b):\n        return a or b or \"end\"\n    return inner(0)\n\
+         pick = lambda a, b: a and b or -1\n\
+         print(outer(0), outer(7))\n\
+         print(pick(1, 2), pick(1, 0), pick(0, 2))\n",
+    )
+    .unwrap();
+    assert_eq!(out, "end 7\n2 -1 -1\n");
+}
+
 /// CRUSH-372 on the CLI route: every link of a comparison chain counts, and
 /// the chain short-circuits, so a later operand isn't evaluated once a link
 /// is false.
