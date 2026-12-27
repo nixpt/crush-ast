@@ -398,6 +398,12 @@ impl<'a> Visitor<'a> {
 
                 let func_name = self.base.text(func_node)?;
 
+                match func_name {
+                    "fmt.Println" | "println" => args = print::spaced(args, &meta),
+                    "fmt.Print" => return print::print_operands(args, meta),
+                    _ => {}
+                }
+
                 // Use centralized capability mapping
                 if let Some(cap_name) = crush_walker_core::map_to_capability("go", func_name) {
                     return Ok(Expression::CapabilityCall {
@@ -619,4 +625,5 @@ impl LanguageAdapter for GoAdapter {
         ))
     }
 }
+mod print;
 pub mod sdk;
