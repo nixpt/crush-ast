@@ -882,11 +882,9 @@ fn build_comprehension_loop(
 /// This is the "smuggle statements into expression position" mechanism:
 /// it returns the statements that must run *before* the expression they're
 /// paired with, and callers (`lower_stmt.rs`'s Assign/Expr/Return arms) are
-/// responsible for splicing them back into the statement stream — via a
-/// `Statement::If(true) { hoisted..., actual }` block, since that's an
-/// existing CAST primitive that already compiles and runs (Crush's VM has
-/// no lexical block scoping, so this only groups statements — it doesn't
-/// need to be a *scope*).
+/// responsible for splicing them back into the statement stream, ahead of the
+/// statement that uses the value (`lower_stmt.rs`'s `wrap_hoisted` and
+/// `lower_block`), in the same scope as that statement.
 ///
 /// Recurses through `Call` arguments so comprehensions nested arbitrarily
 /// deep inside call arguments still hoist (`foo(bar([x for x in y]))`).
@@ -1135,4 +1133,3 @@ mod comprehension_lowering_tests {
         assert!(err.to_string().contains("generator"));
     }
 }
-
