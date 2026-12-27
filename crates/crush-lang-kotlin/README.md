@@ -45,3 +45,6 @@ Anything else is a compile error naming the construct and the line.
 - Division by zero raises the VM's error, not a JVM exception. That includes
   `1.0 / 0`, which is `Infinity` on the JVM. Very large and very small `Double`s
   print as the VM prints them, which may differ from the JVM.
+- Call arguments, and the array and index of an indexed read such as
+  `g()[f("i")]`, are evaluated right to left today (Crush issue #830), so side
+  effects in two arguments run in reverse order; the fix comes after 0.16.0.
