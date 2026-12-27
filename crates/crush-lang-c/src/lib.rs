@@ -4,6 +4,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
+mod scope;
 pub mod sdk;
 use crush_walker_core::{BaseWalker, Walker};
 
@@ -32,7 +33,10 @@ impl Walker for CWalker {
         let mut main_body = Vec::new();
 
         let mut visitor = Visitor {
-            base: BaseWalker::new(source),
+            base: BaseWalker::with_renames(
+                source,
+                scope::resolve(root_node, std::str::from_utf8(source)?),
+            ),
             functions: &mut functions,
             file_name: &self.file_name,
         };
