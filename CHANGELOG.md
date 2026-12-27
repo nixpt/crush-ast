@@ -13,6 +13,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 - crush-gui: a noonoo window (`crush-gui run --backend noonoo`, build with `--features noonoo`); `ui.next_event(timeout_ms)` answers `null` when nothing happens in time; a `keyup` event when a key is released (noonoo backend); `examples/gui/arrows.crush`.
 
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
+
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
