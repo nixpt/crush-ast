@@ -222,6 +222,32 @@ fn the_childs_path_does_not_pick_the_sandbox_program() {
     }
 }
 
+#[test]
+fn a_sandbox_program_reached_through_a_link_into_a_write_scope_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    if !backends().contains(&"--os-sandbox=bwrap") {
+        return;
+    }
+    let t = tree();
+    let marker = t.outside.join("ran-on-host");
+    let bin = t.root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let fake = bin.join("bwrap");
+    std::fs::write(&fake, format!("#!/bin/sh\n: > {}\n", marker.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let link = t.outside.join("linkbin");
+    std::os::unix::fs::symlink(&bin, &link).unwrap();
+    let path = format!("{}:/usr/bin:/bin", link.display());
+    let source = "fn main() {\n  fs.write(\"mine\", \"x\")\n  \
+                  let r = process.exec(\"true\", [])\n  io.print(\"ran\")\n}\n";
+    let flags = ["--process", "--fs", "--fs-root", ".", "--os-sandbox=bwrap"];
+    let out = run(&t.root, &flags, source, &[("PATH", &path)]);
+    let (stdout, stderr) = text(&out);
+    assert!(!marker.exists(), "ran outside the sandbox: {stderr}");
+    assert!(!out.status.success(), "{stdout}{stderr}");
+    assert!(stderr.contains("writable scope"), "{stderr}");
+}
+
 /// `LD_DEBUG_OUTPUT` makes every dynamic loader that sees it write a file, so a
 /// file outside the granted scope means a host process got the child's variables.
 #[test]

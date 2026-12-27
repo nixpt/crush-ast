@@ -276,6 +276,10 @@ impl Backend for Bwrap {
         "bwrap"
     }
 
+    fn admits(&self, profile: &Profile) -> Result<(), String> {
+        outside_write_scopes(bwrap_path()?, &profile.write)
+    }
+
     fn available(&self) -> Result<(), String> {
         static PROBE: OnceLock<Result<(), String>> = OnceLock::new();
         PROBE.get_or_init(|| probe(&Bwrap)).clone()
@@ -287,10 +291,9 @@ impl Backend for Bwrap {
         profile: &Profile,
         env: &[(String, String)],
     ) -> io::Result<Box<dyn Child>> {
+        // Before `installed_bwrap`, which runs it.
+        self.admits(profile).map_err(denied)?;
         let bwrap = installed_bwrap().map_err(denied)?;
-        if profile.write.iter().any(|w| bwrap.path.starts_with(w)) {
-            return Err(denied("bwrap is inside a writable scope".into()));
-        }
         let cwd = resolve(spec, profile, env)?;
 
         // Options go through a descriptor, so variables are not on a command
@@ -349,23 +352,54 @@ impl Backend for Bwrap {
     }
 }
 
-/// The `bwrap` of the host's `PATH`, found once: nothing a program sets later
-/// picks another.
 struct Installed {
     path: PathBuf,
+    /// An older bwrap has no `--disable-userns` and leaves nested user
+    /// namespaces open to the child.
     disable_userns: bool,
+}
+
+/// The `bwrap` of the host's `PATH` with every link resolved, found once:
+/// nothing a program sets later picks another. Nothing is run here.
+fn bwrap_path() -> Result<&'static Path, String> {
+    static FOUND: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let missing = || "bwrap not found on PATH".to_string();
+            let path = std::env::var_os("PATH").ok_or_else(missing)?;
+            // A relative entry would depend on the working directory.
+            let found = std::env::split_paths(&path)
+                .filter(|d| d.is_absolute())
+                .map(|d| d.join("bwrap"))
+                .find(|p| p.is_file())
+                .ok_or_else(missing)?;
+            found
+                .canonicalize()
+                .map_err(|e| format!("cannot resolve bwrap: {e}"))
+        })
+        .as_deref()
+        .map_err(Clone::clone)
+}
+
+/// Refuse a resolved `path` the program may write, or one of whose ancestors it
+/// may: `starts_with` matches whole leading components, so it covers both.
+fn outside_write_scopes(path: &Path, scopes: &[PathBuf]) -> Result<(), String> {
+    for scope in scopes {
+        let scope = scope
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve a writable scope: {e}"))?;
+        if path.starts_with(&scope) {
+            return Err("bwrap is inside a writable scope".into());
+        }
+    }
+    Ok(())
 }
 
 fn installed_bwrap() -> Result<&'static Installed, String> {
     static FOUND: OnceLock<Option<Installed>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            let path = std::env::var_os("PATH")?;
-            // A relative entry would depend on the working directory.
-            let path = std::env::split_paths(&path)
-                .filter(|d| d.is_absolute())
-                .map(|d| d.join("bwrap"))
-                .find(|p| p.is_file())?;
+            let path = bwrap_path().ok()?.to_path_buf();
             let help = Command::new(&path)
                 .arg("--help")
                 .env_clear()

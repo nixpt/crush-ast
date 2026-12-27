@@ -152,6 +152,11 @@ impl Child for std::process::Child {
 /// One way to confine a child.
 pub trait Backend: Sync {
     fn name(&self) -> &'static str;
+    /// Why this backend must not be used for `profile`. Ask before
+    /// [`available`](Backend::available), which may start host programs.
+    fn admits(&self, _profile: &Profile) -> Result<(), String> {
+        Ok(())
+    }
     /// Whether this host can run it; the reason when it cannot.
     fn available(&self) -> Result<(), String>;
     /// Start `spec` confined to `profile`, with stdin closed and stdout and
@@ -182,6 +187,7 @@ pub fn select<'a>(
     mode: Mode,
     allow_unsandboxed: bool,
     backends: &[&'a dyn Backend],
+    profile: &Profile,
 ) -> Result<Option<&'a dyn Backend>, String> {
     let mut why = Vec::new();
     let wanted = match mode {
@@ -198,7 +204,7 @@ pub fn select<'a>(
             if name.is_some_and(|n| n != backend.name()) {
                 continue;
             }
-            match backend.available() {
+            match backend.admits(profile).and_then(|()| backend.available()) {
                 Ok(()) => return Ok(Some(*backend)),
                 Err(e) => why.push(format!("{}: {e}", backend.name())),
             }
@@ -245,7 +251,36 @@ mod tests {
 
     fn pick(mode: Mode, allow: bool, z: bool, b: bool) -> Result<Option<&'static str>, String> {
         let (z, b) = (Fake("zandbox", z), Fake("bwrap", b));
-        select(mode, allow, &[&z, &b]).map(|s| s.map(|s| s.name()))
+        select(mode, allow, &[&z, &b], &Profile::default()).map(|s| s.map(|s| s.name()))
+    }
+
+    struct Refused;
+    impl Backend for Refused {
+        fn name(&self) -> &'static str {
+            "bwrap"
+        }
+        fn admits(&self, _: &Profile) -> Result<(), String> {
+            Err("not admitted".into())
+        }
+        fn available(&self) -> Result<(), String> {
+            unreachable!("probed a backend that refused the profile")
+        }
+        fn spawn(
+            &self,
+            _: &ExecSpec,
+            _: &Profile,
+            _: &[(String, String)],
+        ) -> io::Result<Box<dyn Child>> {
+            unreachable!("selection only")
+        }
+    }
+
+    #[test]
+    fn a_backend_that_does_not_admit_the_profile_is_never_probed() {
+        let err = select(Mode::Bwrap, false, &[&Refused], &Profile::default())
+            .err()
+            .unwrap();
+        assert!(err.contains("not admitted"), "{err}");
     }
 
     #[test]

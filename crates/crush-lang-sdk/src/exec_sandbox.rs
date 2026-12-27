@@ -28,17 +28,19 @@ impl ExecPolicy {
         spec: &ExecSpec,
         env: &[(String, String)],
     ) -> Result<io::Result<Box<dyn Child>>, String> {
-        let backend =
-            os_sandbox::select(self.mode, self.allow_unsandboxed, os_sandbox::backends())?;
+        let profile = Profile::from_grants(
+            &crush_vm::run_grants::current(),
+            self.fs_root.as_deref(),
+            &self.env,
+        );
+        let backend = os_sandbox::select(
+            self.mode,
+            self.allow_unsandboxed,
+            os_sandbox::backends(),
+            &profile,
+        )?;
         Ok(match backend {
-            Some(backend) => {
-                let profile = Profile::from_grants(
-                    &crush_vm::run_grants::current(),
-                    self.fs_root.as_deref(),
-                    &self.env,
-                );
-                backend.spawn(spec, &profile, &profile.child_env(env))
-            }
+            Some(backend) => backend.spawn(spec, &profile, &profile.child_env(env)),
             None => unconfined(spec, env),
         })
     }
