@@ -1591,6 +1591,7 @@ dependencies = [
  "arniko",
  "arniko-bliss",
  "clap",
+ "crush-frontend",
  "crush-lang-sdk",
  "crush-vm",
  "parking_lot",

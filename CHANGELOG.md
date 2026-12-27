@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- crush-gui: `crush-gui run app.crush` resolves `import` like `crush-run` (the program's directory, then `CRUSH_PATH`); before, any program with an import was refused.
+
 ## [0.15.16] - 2026-12-27
 
 - Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
