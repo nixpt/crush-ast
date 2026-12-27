@@ -13,6 +13,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 - tools: add `vm-bench` (not published), a capsule-level speed benchmark across the interpreter, portable, FastVM, JIT and AOT engines. It compares stdout byte for byte across them (exit 1 on a mismatch) and has a baseline-vs-branch mode. See `tools/vm-bench/README.md`.
 
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
+
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
