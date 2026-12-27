@@ -388,8 +388,6 @@ fn bwrap_path() -> Option<Result<&'static Path, String>> {
 
 /// Refuse a resolved `path` the program may write, or one of whose ancestors it
 /// may: `starts_with` matches whole leading components, so it covers both.
-/// Only this program's scopes are known: a later program without the write
-/// scope still trusts a `PATH` bwrap that an earlier one overwrote.
 fn outside_write_scopes(path: &Path, scopes: &[PathBuf]) -> Result<(), String> {
     for scope in scopes {
         let scope = scope
