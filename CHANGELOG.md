@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+### Breaking (embedders)
+
+- CAST is 0.2.0; a reader refuses a CAST file with a newer minor (0.x carries no compatibility promise).
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)

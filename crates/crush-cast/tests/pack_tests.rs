@@ -167,3 +167,43 @@ fn format_sniffs_by_extension() {
     assert_eq!(Format::from_path(Path::new("a.cast.json")), Format::Json);
     assert_eq!(Format::from_path(Path::new("a")), Format::Json);
 }
+
+fn load_as(version: &str, format: Format) -> Result<Program, PackError> {
+    let mut program = incompatible_program();
+    program.cast_version = version.to_string();
+    let bytes = program.serialize(format).expect("encode");
+    Program::deserialize(&bytes, format)
+}
+
+/// Same major, minor no greater than the reader's: loads. Patch is ignored.
+#[test]
+fn version_gate_accepts_this_minor_and_older() {
+    for format in [Format::Json, Format::Binary] {
+        for version in ["0.1.0", "0.1", "0.2.0", "0.2", "0.2.9"] {
+            if let Err(e) = load_as(version, format) {
+                panic!("{version} ({format:?}) should load: {e}");
+            }
+        }
+    }
+}
+
+/// A newer minor, another major or a malformed version is refused, and the
+/// error names both versions.
+#[test]
+fn version_gate_refuses_newer_minor_and_other_major() {
+    for format in [Format::Json, Format::Binary] {
+        for version in [
+            "0.3.0", "0.3", "1.0", "1.0.0", "0", "0.x", "0.2.x", "0.2.0.1",
+        ] {
+            let Err(err @ PackError::Version(_)) = load_as(version, format) else {
+                panic!("{version} ({format:?}) should be refused by the version gate");
+            };
+            let message = err.to_string();
+            assert!(
+                message.contains(&format!("found {version}"))
+                    && message.contains(crush_cast::CAST_VERSION),
+                "{message}"
+            );
+        }
+    }
+}

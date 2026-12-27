@@ -8,7 +8,7 @@ A CAST program is the top-level container:
 
 ```json
 {
-  "cast_version": "0.1.0",
+  "cast_version": "0.2.0",
   "entry": "main",
   "lang": null,
   "functions": {
@@ -1161,4 +1161,4 @@ ant crush cast unpack main.castb
 ant crush cast unpack main.castb -o main.cast.json
 ```
 
-**Version gate:** every load path (JSON and binary) checks `cast_version` against the supported `crush_cast::CAST_VERSION` (currently `0.1`) on the **major** component and fails closed on a mismatch or unparseable version — modeled on the CASM VER-02 gate, reported through the unified `crush_errors::VersionMismatch` shape (boundary = `cast`).
+**Version gate:** every load path (JSON and binary) checks `cast_version` against the supported `crush_cast::CAST_VERSION` (currently `0.2.0`): the **major** must match and the **minor** must be no greater than the reader's. A newer minor, another major or an unparseable version fails closed, reported through the unified `crush_errors::VersionMismatch` shape (boundary = `cast`).
