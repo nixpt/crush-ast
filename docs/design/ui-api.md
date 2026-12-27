@@ -25,7 +25,7 @@ All nine capabilities are in one namespace, granted together by `--ui`.
 | call | returns | notes |
 |---|---|---|
 | `ui.render(markup)` | — | Replace the whole page with `markup` (HTML). Arniko's stylesheet is loaded; its component classes (`arniko-btn`, `arniko-card`, …) work in your own markup. |
-| `ui.next_event([timeout_ms])` | event map, or `null` | With no argument (or a negative one) blocks until the next event. With `timeout_ms` waits at most that long and answers `null` if nothing happened (`0` polls), so a game or an animation keeps its own pace. After the window is closed it returns `close` every time. |
+| `ui.next_event([timeout_ms])` | event map, or `null` | With no argument (or a negative or infinite one) blocks until the next event. With `timeout_ms` waits at most that long and answers `null` if nothing happened (`0` polls), so a game or an animation keeps its own pace. After the window is closed it returns `close` every time. |
 | `ui.title(s)` | — | Window title. Read once, when the window opens (on the first `ui.render`), so call it first. |
 | `ui.escape(s)` | string | HTML-escape `s`. Use it on any text you interpolate into markup. |
 | `ui.button(id, label[, variant])` | markup | `variant`: `default` `destructive` `outline` `secondary` `ghost` `accent`. |

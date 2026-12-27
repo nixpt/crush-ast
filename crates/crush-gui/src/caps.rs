@@ -88,7 +88,10 @@ fn timeout_ms(args: &[Value]) -> Result<Option<u64>, String> {
     match args.first() {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Int(ms)) => Ok(u64::try_from(*ms).ok()),
-        Some(Value::Float(ms)) if ms.is_finite() => Ok((*ms >= 0.0).then_some(*ms as u64)),
+        // A negative number or infinity blocks; NaN falls through to the error.
+        Some(Value::Float(ms)) if !ms.is_nan() => {
+            Ok((ms.is_finite() && *ms >= 0.0).then_some(*ms as u64))
+        }
         Some(other) => Err(format!(
             "ui.next_event: timeout_ms must be a number of milliseconds, got {}",
             value_as_text(other)
@@ -231,4 +234,24 @@ pub fn register(caps: &mut HostCaps, backend: Arc<dyn UiBackend>) {
             ))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_ms_reads_numbers_and_blocks_on_the_rest() {
+        assert_eq!(timeout_ms(&[]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Null]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Int(16)]), Ok(Some(16)));
+        assert_eq!(timeout_ms(&[Value::Int(0)]), Ok(Some(0)));
+        assert_eq!(timeout_ms(&[Value::Int(-1)]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Float(2.5)]), Ok(Some(2)));
+        assert_eq!(timeout_ms(&[Value::Float(-0.5)]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Float(f64::INFINITY)]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Float(f64::NEG_INFINITY)]), Ok(None));
+        assert!(timeout_ms(&[Value::Float(f64::NAN)]).is_err());
+        assert!(timeout_ms(&[Value::Str("16".into())]).is_err());
+    }
 }

@@ -7,18 +7,22 @@
 # it goes down and a `keyup` when it comes up (the noonoo backend reports
 # both). Escape quits.
 
-# The field, the box and one step, in pixels. Functions, because a
+# The field, the box and one step, in pixels. The box is placed with
+# position: absolute (a margin-top would collapse through the field and move
+# the whole field down), and the field leaves room for the status line in
+# the 800x600 window.
+# Functions, because a
 # top-level let is not visible inside a function.
 fn field_w() { return 760; }
-fn field_h() { return 520; }
+fn field_h() { return 480; }
 fn box_size() { return 60; }
 
 fn page(x, y, moves) {
     let W = field_w();
     let H = field_h();
     let SIZE = box_size();
-    let html = "<div style=\"width: " + W + "px; height: " + H + "px; background: #10131c; padding: 0\">";
-    html = html + "<div id=\"box\" style=\"width: " + SIZE + "px; height: " + SIZE + "px; margin-left: " + x + "px; margin-top: " + y + "px; background: #f2a541; border-radius: 8px\"></div>";
+    let html = "<div id=\"field\" style=\"width: " + W + "px; height: " + H + "px; background: #10131c; position: relative\">";
+    html = html + "<div id=\"box\" style=\"width: " + SIZE + "px; height: " + SIZE + "px; position: absolute; left: " + x + "px; top: " + y + "px; background: #f2a541; border-radius: 8px\"></div>";
     html = html + "</div>";
     html = html + "<p id=\"status\">x " + x + ", y " + y + " · " + moves + " steps · arrows move, Escape quits</p>";
     return html;

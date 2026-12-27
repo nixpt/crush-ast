@@ -94,6 +94,7 @@ fn arrows_move_the_box_while_held_and_stop_on_release() {
     };
 
     let start = box_at(&mut window);
+    let field = window.element_rect("field").expect("the field is drawn");
 
     hold(
         &mut window,
@@ -121,6 +122,23 @@ fn arrows_move_the_box_while_held_and_stop_on_release() {
     let down = box_at(&mut window);
     assert!(down.1 > right.1 + 10.0, "held down: {right:?} -> {down:?}");
     assert_eq!(down.0, right.0, "down only");
+
+    // The box moves inside the field; the field itself stays put (a margin on
+    // the box would collapse through it and push the whole field down), and
+    // the status line fits in the window.
+    let field_now = window.element_rect("field").expect("the field is drawn");
+    assert_eq!(
+        (field_now.x, field_now.y),
+        (field.x, field.y),
+        "the field moved"
+    );
+    let status = window
+        .element_rect("status")
+        .expect("the status line is drawn");
+    assert!(
+        status.y + status.height <= 600.0,
+        "status line below the fold: {status:?}"
+    );
 
     key(
         &mut window,
