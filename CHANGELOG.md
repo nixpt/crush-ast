@@ -19,6 +19,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
   `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
   importing file's function.
+- Behaviour change (#815): a `match` binding or `catch` variable named like a struct is that local in
+  its arm or handler. `struct P { x: Int }` with `print(match 5 { P => P })` prints `5`; it used to
+  print `<kind P>`. The arm compiles to `load` where it was `load_kind`.
 
 ## [0.15.5] - 2026-12-21
 
