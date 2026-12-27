@@ -5,9 +5,25 @@
 
 use std::collections::BTreeSet;
 use std::process::Command;
+use std::sync::Arc;
 
 use crush_aot::{AotCompiler, codegen, codegen_c};
+use crush_vm::fastvm::{FastVM, FastYield, Hal};
 use crush_vm::{Quotas, VmError};
+
+#[derive(Debug)]
+struct NoHal;
+impl Hal for NoHal {}
+
+fn on_fastvm(program: &casm::Program) -> String {
+    let lowered = crush_vm::fastvm::lower_program(program).expect("lower");
+    let print = Arc::new(crush_vm::io_print::PrintCap::new());
+    let caps: Vec<Arc<dyn crush_vm::fastvm::Capability>> = vec![print.clone()];
+    match FastVM::new(lowered, caps, Arc::new(NoHal)).run(1_000_000) {
+        FastYield::Finished(_) => print.output(),
+        other => panic!("FastVM: {other:?}"),
+    }
+}
 
 /// `(capability, argc)`.
 const ARMS: &[(&str, usize)] = &[
@@ -238,12 +254,17 @@ fn run_native(so: &std::path::Path) -> String {
 }
 
 #[test]
-fn declared_sample_prints_the_same_on_the_scheduler_and_aot() {
+fn declared_sample_prints_the_same_on_the_vms_and_aot() {
     const WANT: &str = "97\n233\ndone\n";
     let program = crush_frontend::compile_crush_source(SAMPLE).expect("compile");
     let vm = vm_program(&program);
     let quotas = Quotas::default();
     assert_eq!(crush_vm::run(&vm, &quotas).expect("scheduler").output, WANT);
+    // FastVM's capabilities come from the host, and `crush-vm` has one only for
+    // `io.print`, so `str.ord` and `conv.*` have no FastVM run to compare with.
+    let print = crush_frontend::compile_crush_source(r#"fn main() { io.print("done"); }"#)
+        .expect("compile");
+    assert_eq!(on_fastvm(&print), "done\n");
 
     let aot = AotCompiler::new();
     let so = aot.compile_casm(&program, "cap_parity_r").expect("Rust");
