@@ -11,6 +11,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+### Security
+
+- The AOT backends (`crush-aot`, Rust and C, and `crush-aotc`) refuse a program
+  that calls a capability its manifest does not declare, naming the capability,
+  function and instruction, as CVM1 does (#473). The compiler now declares every
+  capability the code it emits calls, builtins such as `arr_set` and
+  `make_range` included. Hand-written CASM must list them in
+  `manifest.permissions`.
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)

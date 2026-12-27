@@ -10,6 +10,7 @@ pub fn gen_rust_source(program: &casm::Program) -> Result<String, crate::Unsuppo
     crate::refuse_cosm(program, "Rust")?;
     crate::refuse_green_task(program, "Rust")?;
     crate::refuse_host_ops(program, "Rust")?;
+    crate::refuse_undeclared_caps(program, "Rust")?;
     crate::method_support::check_rust_result(program)?;
     let mut out = String::new();
 
