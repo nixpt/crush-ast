@@ -41,3 +41,6 @@ which prints and concatenates as `null`.
 - Very large and very small `double` values print without an exponent.
 - `int += long` and other compound assignments that would narrow are refused;
   Java casts silently.
+- Call arguments, and the array and index of an indexed read such as
+  `g()[f("i")]`, are evaluated right to left today (Crush issue #830), so side
+  effects in two arguments run in reverse order; the fix comes after 0.16.0.
