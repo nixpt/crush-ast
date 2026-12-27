@@ -11,6 +11,18 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
+  the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
+  per file: an imported module's calls stay the builtin unless that module has its own.
+- fix(frontend): a local or parameter holding a function is called through its value even when
+  another file has a function of that name; `let start = f; start(5)` in a module no longer calls
+  the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
+  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
+  importing file's function.
+- Behaviour change (#815): a `match` binding or `catch` variable named like a struct is that local in
+  its arm or handler. `struct P { x: Int }` with `print(match 5 { P => P })` prints `5`; it used to
+  print `<kind P>`. The arm compiles to `load` where it was `load_kind`.
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
@@ -83,17 +95,6 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(sdk): collections.sort_by no longer panics on mixed or missing keys
 
 
-- fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
-  the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
-  per file: an imported module's calls stay the builtin unless that module has its own.
-- fix(frontend): a local or parameter holding a function is called through its value even when
-  another file has a function of that name; `let start = f; start(5)` in a module no longer calls
-  the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
-  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
-  importing file's function.
-- Behaviour change (#815): a `match` binding or `catch` variable named like a struct is that local in
-  its arm or handler. `struct P { x: Int }` with `print(match 5 { P => P })` prints `5`; it used to
-  print `<kind P>`. The arm compiles to `load` where it was `load_kind`.
 
 ## [0.15.5] - 2026-12-21
 
