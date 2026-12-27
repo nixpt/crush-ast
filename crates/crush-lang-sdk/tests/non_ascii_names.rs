@@ -44,9 +44,37 @@ fn methods_and_their_type() {
     );
 }
 
+/// Words whose letters are joined by a combining mark: the virama in Nepali
+/// and Bengali, the nukta in Hindi.
+#[test]
+fn names_with_combining_marks() {
+    assert_prints("let नमस्ते = 1\nprint(नमस्ते)\n", "1\n");
+    assert_prints(
+        "karya जोड्नु(पहिलो, दोस्रो) { return पहिलो + दोस्रो }\nprint(जोड्नु(2, 3))\n",
+        "5\n",
+    );
+    assert_prints(
+        "struct विद्यार्थी { उम्र: int }\n\
+         impl विद्यार्थी { fn वृद्धि(self) { return self.उम्र + 1 } }\n\
+         let क = विद्यार्थी { उम्र: 9 }\nprint(क.वृद्धि())\n",
+        "10\n",
+    );
+    assert_prints("let বন্ধু = 2\nlet लड़का = 3\nprint(বন্ধু + लड़का)\n", "5\n");
+}
+
+#[test]
+fn a_name_cannot_start_with_a_combining_mark() {
+    for source in ["let \u{94d}क = 1\n", "let \u{301}a = 1\n"] {
+        assert!(
+            crush_frontend::compile_crush_source(source).is_err(),
+            "{source:?}"
+        );
+    }
+}
+
 #[test]
 fn a_name_that_is_not_an_identifier_is_still_refused() {
-    for name in ["2加", "加-一", "加😀", ".加"] {
+    for name in ["2加", "加-一", "加😀", ".加", "\u{94d}क"] {
         let err = assemble(&format!(".func {name}\nHALT\n"), None, None)
             .expect_err(name)
             .to_string();
