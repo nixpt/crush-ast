@@ -3650,55 +3650,13 @@ mod tests {
 
         // Float / mixed / null / bool comparisons through the slow-path fallback
         let cmp_cases = vec![
-            (
-                FastOp::PushFloat,
-                1.5_f64.to_bits(),
-                FastOp::PushFloat,
-                2.5_f64.to_bits(),
-                FastOp::Lt,
-            ),
-            (
-                FastOp::PushFloat,
-                1.5_f64.to_bits(),
-                FastOp::PushFloat,
-                1.5_f64.to_bits(),
-                FastOp::Eq,
-            ),
-            (
-                FastOp::PushFloat,
-                f64::NAN.to_bits(),
-                FastOp::PushFloat,
-                f64::NAN.to_bits(),
-                FastOp::Eq,
-            ),
-            (
-                FastOp::PushFloat,
-                f64::NAN.to_bits(),
-                FastOp::PushFloat,
-                f64::NAN.to_bits(),
-                FastOp::Ne,
-            ),
-            (
-                FastOp::PushInt,
-                2,
-                FastOp::PushFloat,
-                2.0_f64.to_bits(),
-                FastOp::Eq,
-            ),
-            (
-                FastOp::PushInt,
-                2,
-                FastOp::PushFloat,
-                2.5_f64.to_bits(),
-                FastOp::Lt,
-            ),
-            (
-                FastOp::PushFloat,
-                2.5_f64.to_bits(),
-                FastOp::PushInt,
-                2,
-                FastOp::Gt,
-            ),
+            (FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::Lt),
+            (FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::Eq),
+            (FastOp::PushFloat, f64::NAN.to_bits(), FastOp::PushFloat, f64::NAN.to_bits(), FastOp::Eq),
+            (FastOp::PushFloat, f64::NAN.to_bits(), FastOp::PushFloat, f64::NAN.to_bits(), FastOp::Ne),
+            (FastOp::PushInt, 2, FastOp::PushFloat, 2.0_f64.to_bits(), FastOp::Eq),
+            (FastOp::PushInt, 2, FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::Lt),
+            (FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::PushInt, 2, FastOp::Gt),
             (FastOp::PushNull, 0, FastOp::PushNull, 0, FastOp::Eq),
             (FastOp::PushBool, 1, FastOp::PushBool, 0, FastOp::Ne),
         ];
@@ -3738,14 +3696,7 @@ mod tests {
             Some(&crush_vm::memory::Object::Str("abcd".to_string()))
         );
 
-        for cmp in [
-            FastOp::Eq,
-            FastOp::Ne,
-            FastOp::Lt,
-            FastOp::Le,
-            FastOp::Gt,
-            FastOp::Ge,
-        ] {
+        for cmp in [FastOp::Eq, FastOp::Ne, FastOp::Lt, FastOp::Le, FastOp::Gt, FastOp::Ge] {
             let mut s_cmp = make_prog(vec![
                 (FastOp::PushStr, 0, 0),
                 (FastOp::PushStr, 1, 0),
