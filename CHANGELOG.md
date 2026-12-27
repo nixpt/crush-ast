@@ -12,6 +12,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [Unreleased]
 
 - crush-gui: a noonoo window (`crush-gui run --backend noonoo`, build with `--features noonoo`); `ui.next_event(timeout_ms)` answers `null` when nothing happens in time; a `keyup` event when a key is released (noonoo backend); `examples/gui/arrows.crush`.
+- crush-gui: `examples/gui/files.crush`, a small app with a toolbar filter, a list walked with ArrowUp/ArrowDown, and a dialog that asks before Delete (Enter confirms, Escape keeps); tested headless (`tests/files.rs`) and in a noonoo window (`tests/files_noonoo.rs`).
 
 ## [0.15.16] - 2026-12-27
 
