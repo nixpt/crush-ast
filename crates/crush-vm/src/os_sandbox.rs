@@ -153,7 +153,8 @@ impl Child for std::process::Child {
 pub trait Backend: Sync {
     fn name(&self) -> &'static str;
     /// Why this backend must not be used for `profile`. Ask before
-    /// [`available`](Backend::available), which may start host programs.
+    /// [`available`](Backend::available), which may start host programs. A
+    /// refusal is final, unlike a backend this host does not have.
     fn admits(&self, _profile: &Profile) -> Result<(), String> {
         Ok(())
     }
@@ -182,7 +183,8 @@ pub fn backends() -> &'static [&'static dyn Backend] {
 }
 
 /// The backend for `mode` among `backends`, or `None` to run unconfined, which
-/// only `allow_unsandboxed` permits. The error names both flags.
+/// only `allow_unsandboxed` permits, and that error names both flags. A backend
+/// that does not [admit](Backend::admits) `profile` is an error either way.
 pub fn select<'a>(
     mode: Mode,
     allow_unsandboxed: bool,
@@ -204,7 +206,14 @@ pub fn select<'a>(
             if name.is_some_and(|n| n != backend.name()) {
                 continue;
             }
-            match backend.admits(profile).and_then(|()| backend.available()) {
+            // Never a reason to fall back, to another backend or to none.
+            if let Err(e) = backend.admits(profile) {
+                return Err(format!(
+                    "refusing to start a process: {}: {e}",
+                    backend.name()
+                ));
+            }
+            match backend.available() {
                 Ok(()) => return Ok(Some(*backend)),
                 Err(e) => why.push(format!("{}: {e}", backend.name())),
             }
@@ -276,11 +285,19 @@ mod tests {
     }
 
     #[test]
-    fn a_backend_that_does_not_admit_the_profile_is_never_probed() {
-        let err = select(Mode::Bwrap, false, &[&Refused], &Profile::default())
-            .err()
-            .unwrap();
-        assert!(err.contains("not admitted"), "{err}");
+    fn a_backend_that_does_not_admit_the_profile_is_never_probed_or_passed_over() {
+        let other = Fake("zandbox", true);
+        let unavailable = Fake("zandbox", false);
+        let sets: [&[&dyn Backend]; 3] =
+            [&[&Refused], &[&Refused, &other], &[&unavailable, &Refused]];
+        for allow in [false, true] {
+            for backends in sets {
+                let err = select(Mode::Auto, allow, backends, &Profile::default())
+                    .err()
+                    .expect("a refusal is final");
+                assert!(err.contains("bwrap: not admitted"), "{err}");
+            }
+        }
     }
 
     #[test]
