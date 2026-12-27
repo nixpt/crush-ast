@@ -1,0 +1,16 @@
+// Array growth, indexing and summing.
+fn main() {
+    let xs = [];
+    let i = 0;
+    while i < 20000 {
+        xs.push(i % 97);
+        i = i + 1;
+    }
+    let total = 0;
+    let j = 0;
+    while j < len(xs) {
+        total = total + xs[j];
+        j = j + 1;
+    }
+    print(total);
+}
