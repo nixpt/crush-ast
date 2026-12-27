@@ -11,7 +11,7 @@ pub mod value;
 use crate::compiler::{CompileError, JitCompiler, JitProgram};
 use crate::runtime::{JitContext, jit_runtime_helper};
 use crate::value::JitValue;
-use crush_vm::fastvm::{Capability, FastVM, FastYield, Hal, LoweredProgram};
+use crush_vm::fastvm::{Capability, FastError, FastVM, FastYield, Hal, LoweredProgram};
 use crush_vm::memory::Arena;
 use crush_vm::value::RuntimeValue;
 use std::cell::RefCell;
@@ -56,6 +56,16 @@ impl JitEngine {
                 "JIT context out of range (stack, call or handler index)".to_string(),
             ))
         })
+    }
+
+    /// The error a stopped run returns. A refused capability call is FastVM's
+    /// own `InvalidCapability`; every other flag is an `ExecutionError`.
+    fn run_error(ctx: &JitContext) -> FastError {
+        if ctx.error == crate::runtime::ERR_INVALID_CAP {
+            FastError::InvalidCapability(crate::runtime::invalid_cap_index())
+        } else {
+            FastError::ExecutionError(Self::error_message(ctx))
+        }
     }
 
     fn error_message(ctx: &JitContext) -> String {
@@ -239,9 +249,7 @@ impl JitEngine {
         }
 
         if ctx.error != 0 {
-            use crush_vm::fastvm::FastError;
-            let msg = Self::error_message(ctx);
-            return Ok(FastYield::Error(FastError::ExecutionError(msg)));
+            return Ok(FastYield::Error(Self::run_error(ctx)));
         }
 
         if ctx.budget == 0 {
@@ -321,9 +329,7 @@ impl JitEngine {
         }
 
         if ctx.error != 0 {
-            use crush_vm::fastvm::FastError;
-            let msg = Self::error_message(ctx);
-            return Ok(FastYield::Error(FastError::ExecutionError(msg)));
+            return Ok(FastYield::Error(Self::run_error(ctx)));
         }
 
         if ctx.budget == 0 {
@@ -1607,9 +1613,8 @@ mod tests {
         let result = run_jit(&prog);
         assert!(
             matches!(
-                &result,
-                FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
-                    if m.contains("Invalid capability index: 0")
+                result,
+                FastYield::Error(crush_vm::fastvm::FastError::InvalidCapability(0))
             ),
             "CapCall without caps should fail closed, got {:?}",
             result
@@ -3645,13 +3650,55 @@ mod tests {
 
         // Float / mixed / null / bool comparisons through the slow-path fallback
         let cmp_cases = vec![
-            (FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::Lt),
-            (FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::PushFloat, 1.5_f64.to_bits(), FastOp::Eq),
-            (FastOp::PushFloat, f64::NAN.to_bits(), FastOp::PushFloat, f64::NAN.to_bits(), FastOp::Eq),
-            (FastOp::PushFloat, f64::NAN.to_bits(), FastOp::PushFloat, f64::NAN.to_bits(), FastOp::Ne),
-            (FastOp::PushInt, 2, FastOp::PushFloat, 2.0_f64.to_bits(), FastOp::Eq),
-            (FastOp::PushInt, 2, FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::Lt),
-            (FastOp::PushFloat, 2.5_f64.to_bits(), FastOp::PushInt, 2, FastOp::Gt),
+            (
+                FastOp::PushFloat,
+                1.5_f64.to_bits(),
+                FastOp::PushFloat,
+                2.5_f64.to_bits(),
+                FastOp::Lt,
+            ),
+            (
+                FastOp::PushFloat,
+                1.5_f64.to_bits(),
+                FastOp::PushFloat,
+                1.5_f64.to_bits(),
+                FastOp::Eq,
+            ),
+            (
+                FastOp::PushFloat,
+                f64::NAN.to_bits(),
+                FastOp::PushFloat,
+                f64::NAN.to_bits(),
+                FastOp::Eq,
+            ),
+            (
+                FastOp::PushFloat,
+                f64::NAN.to_bits(),
+                FastOp::PushFloat,
+                f64::NAN.to_bits(),
+                FastOp::Ne,
+            ),
+            (
+                FastOp::PushInt,
+                2,
+                FastOp::PushFloat,
+                2.0_f64.to_bits(),
+                FastOp::Eq,
+            ),
+            (
+                FastOp::PushInt,
+                2,
+                FastOp::PushFloat,
+                2.5_f64.to_bits(),
+                FastOp::Lt,
+            ),
+            (
+                FastOp::PushFloat,
+                2.5_f64.to_bits(),
+                FastOp::PushInt,
+                2,
+                FastOp::Gt,
+            ),
             (FastOp::PushNull, 0, FastOp::PushNull, 0, FastOp::Eq),
             (FastOp::PushBool, 1, FastOp::PushBool, 0, FastOp::Ne),
         ];
@@ -3691,7 +3738,14 @@ mod tests {
             Some(&crush_vm::memory::Object::Str("abcd".to_string()))
         );
 
-        for cmp in [FastOp::Eq, FastOp::Ne, FastOp::Lt, FastOp::Le, FastOp::Gt, FastOp::Ge] {
+        for cmp in [
+            FastOp::Eq,
+            FastOp::Ne,
+            FastOp::Lt,
+            FastOp::Le,
+            FastOp::Gt,
+            FastOp::Ge,
+        ] {
             let mut s_cmp = make_prog(vec![
                 (FastOp::PushStr, 0, 0),
                 (FastOp::PushStr, 1, 0),

@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(jit): a capability call with no capability at its index returns `FastError::InvalidCapability`, the same error FastVM returns, not `ExecutionError` with the same text (#472, #436). Hosts that matched the JIT's `ExecutionError` for this case need to match `InvalidCapability`.
+
 ## [0.15.16] - 2026-12-27
 
 - Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
