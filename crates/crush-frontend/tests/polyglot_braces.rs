@@ -135,3 +135,32 @@ fn workspace_polyglot_braces_crush_fixture_parses_cleanly() {
         "expected at least 4 polyglot blocks in fixture, got {lang_blocks}"
     );
 }
+
+/// `#` inside a shell `${…}` is the length or prefix operator, or plain text.
+/// Read as a comment it hid the closing brace, and the file ended early.
+#[test]
+fn shell_hash_inside_an_expansion_is_not_a_comment() {
+    for lang in ["bash", "sh", "zsh"] {
+        for line in [
+            "echo ${#x}",
+            "echo ${#x} ${#} ${#a[@]}",
+            "echo ${x#a} ${x##*/} ${x/#a/b}",
+            "echo ${x:-a #b}",
+            "echo ${x:-${#y}} ${y:-${x} #z}",
+            "f() { echo ${#1}; }",
+        ] {
+            let src = format!("@{lang} {{\n{line}\n}}\nprint(1)\n");
+            let (_, code) = first_lang_block(&src);
+            assert_eq!(code.trim(), line, "@{lang}");
+        }
+    }
+}
+
+/// After the expansion closes, `#` starts a comment again, so a brace or an
+/// apostrophe in it stays inert.
+#[test]
+fn shell_comment_after_an_expansion_is_still_a_comment() {
+    let body = "echo ${#x} # don't { panic\n{ echo a; } # }\necho b";
+    let (_, code) = first_lang_block(&format!("@bash {{\n{body}\n}}\nprint(1)\n"));
+    assert_eq!(code.trim(), body);
+}
