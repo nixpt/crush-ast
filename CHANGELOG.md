@@ -11,6 +11,17 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.23] - 2026-12-28
+
+- Merge origin/main into agent/panini/CRUSH-807-local-callee (merge-bump, before the version bump)
+- Merge #758's re-head (main v0.15.21) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main v0.15.16) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main f7a5848d) into agent/panini/CRUSH-807-local-callee
+- fix(frontend): refuse spawning a module's builtin probe (#807)
+- fix(frontend): a local holding a function is never taken by another file's function (#807)
+
+
+
 ## [0.15.22] - 2026-12-28
 
 - Merge origin/main (v0.15.21) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
