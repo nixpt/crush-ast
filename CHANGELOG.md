@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.20] - 2026-12-28
+
+- Merge origin/main into fix/web-eprint (merge-bump, before the version bump)
+- feat(crush-web): results carry io.eprint's text as stderr
+
+
+
 ## [0.15.19] - 2026-12-28
 
 - Merge origin/main into fix/wasm32-index-wrap (merge-bump, before the version bump)
