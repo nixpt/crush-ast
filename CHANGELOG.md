@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
 ## [0.15.48] - 2026-12-28
 
 - Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
