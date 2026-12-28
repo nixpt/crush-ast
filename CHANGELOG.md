@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.32] - 2026-12-28
+
+- Merge origin/main into fix/c-switch-default (merge-bump, before the version bump)
+- fix(c): switch picks the right case wherever default is written
+
+
+
 ## [0.15.31] - 2026-12-28
 
 - Merge origin/main into fix/return-bitnot (merge-bump, before the version bump)
