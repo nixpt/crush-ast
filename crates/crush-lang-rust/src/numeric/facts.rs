@@ -226,6 +226,7 @@ fn inspect(
     casts: &mut bool,
     narrow: &mut bool,
     methods: &mut bool,
+    nots: &mut bool,
     sig_i64: bool,
 ) {
     fn wide(v: &Value, pointer: bool) -> bool {
@@ -259,6 +260,9 @@ fn inspect(
         Value::Object(o) => {
             if o.get("name").and_then(Value::as_str) == Some("__crush_rust_numeric_method__") {
                 *methods = true;
+            }
+            if o.get("operator").and_then(Value::as_str) == Some("!") {
+                *nots = true;
             }
             // An i64 `<<` must reach the wrapping kernel, but an i64 hint
             // alone must not activate the whole proof domain (its length and
@@ -329,12 +333,12 @@ fn inspect(
                 writes.insert(target.into());
             }
             for v in o.values() {
-                inspect(v, writes, casts, narrow, methods, sig_i64);
+                inspect(v, writes, casts, narrow, methods, nots, sig_i64);
             }
         }
         Value::Array(a) => {
             for v in a {
-                inspect(v, writes, casts, narrow, methods, sig_i64);
+                inspect(v, writes, casts, narrow, methods, nots, sig_i64);
             }
         }
         _ => {}
@@ -345,6 +349,8 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
     let mut casts_active = false;
     let mut narrow_active = false;
     let mut methods = false;
+    // A `!` needs its operand's type, but not the proofs `active` demands.
+    let mut nots = false;
     let mut writes = HashMap::new();
     for (name, f) in &program.functions {
         let mut set = HashSet::new();
@@ -360,6 +366,7 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
             &mut casts_active,
             &mut narrow_active,
             &mut methods,
+            &mut nots,
             sig_i64,
         );
         inspect(
@@ -368,6 +375,7 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
             &mut casts_active,
             &mut narrow_active,
             &mut methods,
+            &mut nots,
             sig_i64,
         );
         writes.insert(name.clone(), set);
@@ -375,7 +383,7 @@ pub(crate) fn check(program: &mut Program) -> anyhow::Result<()> {
     // Keep the legacy arithmetic inventory unchanged when no dynamic cast
     // needs this proof domain. Literal casts were already evaluated exactly.
     let active = casts_active || narrow_active;
-    if !active && !methods {
+    if !active && !methods && !nots {
         return Ok(());
     }
     let signatures: HashMap<_, _> = program
@@ -438,6 +446,15 @@ fn narrow_width(ty: &Ty) -> Option<Integer> {
     }
 }
 
+/// The width `!x` flips its bits in; an unsuffixed literal is Rust's i32.
+fn complement_width(ty: &Ty) -> Option<Integer> {
+    match ty {
+        Ty::Int(i) if !i.bounded() => Some(*i),
+        Ty::LiteralInt => Integer::parse("i32").ok(),
+        _ => None,
+    }
+}
+
 struct Check<'a> {
     signatures: &'a HashMap<String, Signature>,
     summaries: &'a HashMap<String, Fact>,
@@ -460,6 +477,8 @@ struct Check<'a> {
     /// its fact is computed and consumed right after the node's walk: the
     /// rewrite replaces the node once its operands have been visited.
     pending_wrap: Option<(Integer, Meta)>,
+    /// A `!` on an integer, rewritten like `pending_wrap`.
+    pending_not: Option<(Integer, Meta)>,
     /// A binary node whose *operation itself* overflows the guest i64 (i64
     /// `<<`, u32 `*`): rewritten into the shared `rust.num` kernel, which
     /// computes in i128/u64. Consumed like `pending_wrap`.
@@ -488,6 +507,7 @@ impl<'a> Check<'a> {
             final_pass: false,
             method_domain: false,
             pending_wrap: None,
+            pending_not: None,
             pending_rustnum: None,
         }
     }
@@ -779,6 +799,22 @@ impl<'a> Check<'a> {
                     }
                 } else if operator == "!" && fact.ty == Ty::Bool {
                     fact
+                } else if operator == "!"
+                    && let Some(i) = complement_width(&fact.ty)
+                {
+                    // Rust's `!` on an integer flips its bits; the guest's
+                    // `!` is a truth test. `x ^ mask` stays in the width.
+                    self.pending_not = Some((i, meta.clone()));
+                    Fact {
+                        ty: Ty::Int(i),
+                        range: Some(i.bounds()),
+                        exact: fact.exact,
+                    }
+                } else if operator == "!" && matches!(fact.ty, Ty::Int(_)) {
+                    return Err(error(
+                        meta,
+                        "`!` on a u64/usize is not supported yet: its complement does not fit the guest's 64-bit signed Int",
+                    ));
                 } else {
                     if self.strict && fact.ty.bounded() {
                         return Err(error(
@@ -1618,6 +1654,22 @@ impl<'a> Check<'a> {
                         meta: Meta::new(),
                     },
                 ],
+                meta,
+            };
+        }
+        if let Some((i, meta)) = self.pending_not.take() {
+            let E::UnaryOp { operand, .. } =
+                std::mem::replace(e, E::NullLiteral { meta: Meta::new() })
+            else {
+                unreachable!("only a `!` node is marked");
+            };
+            *e = E::BinaryOp {
+                operator: "^".to_string(),
+                left: operand,
+                right: Box::new(E::IntLiteral {
+                    value: if i.signed { -1 } else { (1i64 << i.bits) - 1 },
+                    meta: Meta::from([("rust_numeric_suffix".into(), json!(i.name))]),
+                }),
                 meta,
             };
         }
