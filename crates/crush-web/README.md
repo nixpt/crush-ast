@@ -12,19 +12,23 @@ by `crush-run`/`crush-diff`, not a separate reimplementation.
 import init, { execute, execute_with, Session, run_blob, check } from "./pkg/crush_web.js";
 await init();
 
-execute(source);            // { output, steps, halted, exit_code? } or throws; io.read sees EOF
+execute(source);            // { output, stderr, steps, halted, exit_code? } or throws; io.read sees EOF
 execute_with(source, { stdin: "10\nh\ns\n0\n", max_steps: 1_000_000, args: ["a"] });
-                            // { ok, output, error?, exit_code?, steps } — never throws for
+                            // { ok, output, stderr, error?, exit_code?, steps } — never throws for
                             // compile/runtime errors; output before an error is kept
 
 const s = new Session(source, { max_steps: 1_000_000 });
-let r = s.run();            // { status, output, error?, exit_code?, steps }
+let r = s.run();            // { status, output, stderr, error?, exit_code?, steps }
 while (r.status === "need_input") {
   term.write(r.output);
   r = s.provide(await nextLine());   // or s.close() to send EOF
 }
 term.write(r.output);       // status is "done" or "error"
 ```
+
+`output` is what the program printed with `print` / `io.print` / `io.write`;
+`stderr` is what it wrote with `io.eprint` (`""` when nothing). They are separate
+streams, so the order between a line of one and a line of the other is not kept.
 
 ### Capabilities
 
@@ -85,8 +89,8 @@ untouched). `provide(line)` queues the line (no trailing newline needed; a
 Nothing is re-executed and nothing printed is lost. `close()` sends EOF: the
 pending and every later read returns `""`.
 
-- `output` in a `Session` report is only what that call printed; append it.
-  `transcript()` returns everything so far.
+- `output` and `stderr` in a `Session` report are only what that call wrote;
+  append them. `transcript()` returns all the `output` so far, without `stderr`.
 - `steps` is cumulative, and `max_steps` (default 1,000,000) is a budget for
   the whole session, not per call.
 - A compile error is reported by the first `run()` as `status: "error"`; it
