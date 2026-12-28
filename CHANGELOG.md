@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.34] - 2026-12-28
+
+- Merge origin/main into fix/c-static-local (merge-bump, before the version bump)
+- fix(c): a static local is refused, not treated as a plain local
+
+
+
 ## [0.15.33] - 2026-12-28
 
 - Merge origin/main into fix/c-go-int-literals (merge-bump, before the version bump)
