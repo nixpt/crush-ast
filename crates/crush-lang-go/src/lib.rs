@@ -1,3 +1,5 @@
+mod scope;
+
 use anyhow::Result;
 use crush_cast::{self as ast, CastType, Expression, Statement};
 use crush_walker_core::{BaseWalker, Walker};
@@ -20,7 +22,10 @@ impl Walker for GoWalker {
         let mut main_body = Vec::new();
 
         let mut visitor = Visitor {
-            base: BaseWalker::new(source),
+            base: BaseWalker::with_renames(
+                source,
+                scope::resolve(root_node, std::str::from_utf8(source)?),
+            ),
             functions: &mut functions,
             file_name: &self.file_name,
         };
