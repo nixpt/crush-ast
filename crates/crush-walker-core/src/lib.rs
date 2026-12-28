@@ -55,6 +55,9 @@
 pub mod adapter;
 /// Keep a user function named `main` apart from the module body (CRUSH-560).
 pub mod entry;
+/// Block scope for walkers whose language has it.
+#[cfg(feature = "tree-sitter")]
+pub mod scopes;
 /// Shared bash/zsh → CAST lowering (CRUSH-202).
 pub mod shell;
 
@@ -449,15 +452,28 @@ pub trait Walker {
 #[cfg(feature = "tree-sitter")]
 pub struct BaseWalker<'a> {
     pub source: &'a [u8],
+    renames: scopes::Renames,
 }
 
 #[cfg(feature = "tree-sitter")]
 impl<'a> BaseWalker<'a> {
     pub fn new(source: &'a [u8]) -> Self {
-        Self { source }
+        Self {
+            source,
+            renames: scopes::Renames::default(),
+        }
     }
 
+    /// Give the identifiers in `renames` their storage names.
+    pub fn with_renames(source: &'a [u8], renames: scopes::Renames) -> Self {
+        Self { source, renames }
+    }
+
+    /// The node's source text, or an identifier's storage name if it has one.
     pub fn text(&self, node: Node) -> Result<&str> {
+        if let Some(storage) = self.renames.get(node) {
+            return Ok(storage);
+        }
         node.utf8_text(self.source).map_err(|e| anyhow::anyhow!(e))
     }
 
