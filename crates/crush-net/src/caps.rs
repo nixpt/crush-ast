@@ -22,6 +22,17 @@
 use rustls::pki_types::ServerName;
 #[cfg(feature = "tls")]
 use std::sync::OnceLock;
+
+/// The rustls crypto provider for every TLS config in this crate: *ring*, the
+/// only provider the `tls` feature enables. rustls 0.23.48 deprecated it (it has
+/// no post-quantum key exchange); `ClientConfig::builder()` picked this same
+/// provider implicitly, so naming it keeps the handshake unchanged. Moving to a
+/// provider with post-quantum groups is a separate decision.
+#[cfg(feature = "tls")]
+#[allow(deprecated)]
+pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -1172,7 +1183,9 @@ impl TcpTlsWrapCap {
                 .add(r.clone())
                 .map_err(|e| format!("extra trust anchor: {e}"))?;
         }
-        let config = rustls::ClientConfig::builder()
+        let config = rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("protocol versions: {e}"))?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let server_name =
@@ -1283,8 +1296,7 @@ impl TcpTlsAcceptCap {
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
             .map_err(|e| HostCapError::Message(format!("tcp.tls_accept: invalid key PEM: {e}")))?;
 
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
+        let config = rustls::ServerConfig::builder_with_provider(tls_provider())
             .with_safe_default_protocol_versions()
             .map_err(|e| HostCapError::Message(format!("tcp.tls_accept: protocol versions: {e}")))?
             .with_no_client_auth()
