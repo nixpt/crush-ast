@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.36] - 2026-12-28
+
+- Merge origin/main into fix/go-string-escapes (merge-bump, before the version bump)
+- fix(go): string escapes are decoded
+
+
+
 ## [0.15.35] - 2026-12-28
 
 - Merge origin/main into fix/go-assignment (merge-bump, before the version bump)
