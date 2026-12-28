@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.41] - 2026-12-28
+
+- Merge origin/main into fix/floormod-overflow (merge-bump, before the version bump)
+- fix(vm,aot): floor division and modulo match CPython at the edges
+
+
+
 ## [0.15.40] - 2026-12-28
 
 - Merge origin/main into fix/js-compound-target-once (merge-bump, before the version bump)
