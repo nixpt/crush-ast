@@ -156,7 +156,9 @@ while (r.status === "need_lang" || r.status === "need_input") {
 `provide_lang` gives the block's output exactly as an executor returns it,
 with the result-sentinel line its marshaling prints, so outputs, `->` values
 and errors are the same as with `set_lang_executor`. The grant is checked
-before the pause, and an ungranted block is refused before anything runs.
+before the pause. With no block waiting, `provide_lang` and `fail_lang` change
+nothing: a finished session reports how it finished, and a session waiting for
+input stays `need_input`, with `error` saying no block is waiting. An ungranted block is refused before anything runs.
 `execute_with` can't pause, so it reports an error for a deferred block.
 
 ### Lowered polyglot blocks (no interpreter)

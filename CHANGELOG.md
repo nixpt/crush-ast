@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.21] - 2026-12-28
+
+- Merge origin/main into fix/web-stray-provide-lang (merge-bump, before the version bump)
+- fix(crush-web): a stray provide_lang doesn't end the session
+
+
+
 ## [0.15.20] - 2026-12-28
 
 - Merge origin/main into fix/web-eprint (merge-bump, before the version bump)

@@ -561,6 +561,7 @@ impl Session {
 
     /// The pending `@lang` block (`need_lang`) ran: `stdout` is everything it
     /// printed (with the result-sentinel line its marshaling prints). Continue.
+    /// With no block waiting nothing changes; see [`Session::lang_report`].
     #[wasm_bindgen(js_name = provide_lang)]
     pub fn provide_lang(&mut self, stdout: &str) -> Result<JsValue, JsValue> {
         to_js(&self.lang_report(Ok(stdout.to_string())))
@@ -634,12 +635,19 @@ impl Session {
         }
     }
 
-    /// [`Session::provide_lang`] / [`Session::fail_lang`].
+    /// [`Session::provide_lang`] / [`Session::fail_lang`]. With no block
+    /// waiting, the call changes nothing: a finished session reports how it
+    /// finished, and any other says so in `error` and can still be continued.
     pub fn lang_report(&mut self, result: Result<String, String>) -> Report {
-        if self.status != Some(Status::NeedLang) {
-            self.status = Some(Status::Error);
-            self.error = Some("no @lang block is waiting to run".to_string());
-            return self.terminal_report();
+        match self.status {
+            Some(Status::NeedLang) => {}
+            Some(Status::Done | Status::Error) => return self.terminal_report(),
+            Some(Status::NeedInput) | None => {
+                return Report {
+                    error: Some("no @lang block is waiting to run".to_string()),
+                    ..self.terminal_report()
+                };
+            }
         }
         if let Some(vm) = self.vm.as_mut() {
             vm.provide_lang_result(result);
