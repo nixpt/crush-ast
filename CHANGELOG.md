@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.24] - 2026-12-28
+
+- Merge origin/main into fix/c-assignment-value (merge-bump, before the version bump)
+- fix(c): an assignment used as a value yields the stored value
+
+
+
 ## [0.15.23] - 2026-12-28
 
 - Merge origin/main into agent/panini/CRUSH-807-local-callee (merge-bump, before the version bump)
