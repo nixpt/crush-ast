@@ -57,6 +57,15 @@ build without it:
 wasm-pack build --target web -- --no-default-features --features panic-hook
 ```
 
+### Nesting limit
+
+Source nested more than 256 levels deep (parentheses, arrays, calls, blocks) is
+a compile error here, `maximum nesting depth (256) exceeded`; native allows
+2048. A browser module's stack is small, and overrunning it would leave the
+module unusable until the page reloads. `build.rs` links an 8 MiB stack to give
+that limit room, so a build that bypasses it (`RUSTFLAGS` with its own
+`-zstack-size`) should keep at least that much.
+
 ### `io.read` in the browser
 
 A browser has no stdin, so where `io.read` gets its lines depends on the entry

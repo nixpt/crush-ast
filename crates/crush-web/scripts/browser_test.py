@@ -104,6 +104,14 @@ def main(site):
                 f"fs.stat modified {modified} is not the browser clock "
                 f"({fs_run['before'] // 1000}..{fs_run['after'] // 1000})"
             )
+    # Source nested too deeply is refused, and the module survives it.
+    for i, case in enumerate(data["deep"]):
+        if case.get("thrown") or case["ok"] or "maximum nesting depth" not in case["error"]:
+            failures.append(f"deeply nested source {i} was not refused: {case}")
+        if case["after"].get("output") != "1\n":
+            failures.append(f"the module is unusable after deeply nested source {i}: {case['after']}")
+    if data["nested"].get("output") != "1\n":
+        failures.append(f"200 nested parentheses did not run: {data['nested']}")
     for f in failures:
         print("FAIL", f, file=sys.stderr)
     print("PASS" if not failures else f"{len(failures)} failure(s)", file=sys.stderr)
