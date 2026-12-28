@@ -19,7 +19,8 @@ name: release-artifacts
 #   * Every job first refuses any tag that is not ^v[0-9]+\.[0-9]+\.0$, so a
 #     patch tag cannot build even by dispatch (belt and braces with the filter).
 #   * The workflow file comes from main on dispatch; the SOURCE is the tag (the
-#     checkouts below pin refs/tags/<tag>), never a moving main.
+#     checkouts below pin refs/tags/<tag>), never a moving main. A dry run is
+#     the exception: it pins the dispatched commit (github.sha).
 #
 # Assets (all on the release for the tag, replaced with --clobber on re-run):
 #   crush-<ver>-x86_64-unknown-linux-gnu.tar.gz   the CLIs (see below); the
@@ -37,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and attach artifacts to (vX.Y.0); not used by dry_run"
+        description: "Release tag to build and attach artifacts to (vX.Y.0); ignored when dry_run is true"
         type: string
         required: false
       dry_run:
@@ -49,7 +50,7 @@ permissions:
   contents: write # create/update the release, upload assets
 
 concurrency:
-  group: release-artifacts-${{ inputs.dry_run && 'dry-run' || '' }}${{ inputs.tag || github.ref_name }}
+  group: release-artifacts-${{ inputs.dry_run && format('dry-run-{0}', github.ref_name) || inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
