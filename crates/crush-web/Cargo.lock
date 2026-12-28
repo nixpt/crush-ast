@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "casm"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "crush-cosm",
  "crush-errors",
@@ -337,7 +337,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crush-caison"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "caison",
  "crush-vm",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "crush-cast"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "cbor4ii",
  "crush-caison",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "crush-cosm"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "crush-diagnostics"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "crush-errors"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "regex",
  "serde",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "crush-frontend"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "anyhow",
  "casm",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "crush-index"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "crush-caison",
  "crush-cast",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-js"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "anyhow",
  "boa_ast",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-python"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "anyhow",
  "crush-cast",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-sdk"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "anyhow",
  "base64",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "crush-vm"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "anyhow",
  "casm",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "crush-walker-core"
-version = "0.15.0"
+version = "0.15.5"
 dependencies = [
  "anyhow",
  "crush-cast",
@@ -1304,9 +1304,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
