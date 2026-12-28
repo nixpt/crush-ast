@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.27] - 2026-12-28
+
+- Merge origin/main into fix/go-block-scope (merge-bump, before the version bump)
+- fix(go): a variable declared in an inner block leaves the outer one alone
+
+
+
 ## [0.15.26] - 2026-12-28
 
 - Merge origin/main into fix/go-var-zero-values (merge-bump, before the version bump)
