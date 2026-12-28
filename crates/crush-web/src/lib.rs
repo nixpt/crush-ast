@@ -172,6 +172,8 @@ pub fn browser_caps(args: Vec<String>) -> HostCaps {
 #[derive(Serialize)]
 struct ExecutionResult {
     output: String,
+    /// What `io.eprint` wrote.
+    stderr: String,
     steps: usize,
     halted: bool,
     /// The status passed to `sys.exit`, when the program called it.
@@ -183,21 +185,28 @@ fn run_program(program: &crush_vm::Program) -> Result<JsValue, JsValue> {
     let quotas = crush_vm::Quotas::default();
     let caps = browser_caps(Vec::new());
     refuse_ungranted(program, &caps).map_err(|e| JsValue::from_str(&e))?;
-    // Collected through the streaming sink so that output printed before a
+    // Collected through the streaming sinks so that output printed before a
     // `sys.exit` survives it (the exit arrives as an `Err`).
     let mut output = String::new();
+    let mut stderr = String::new();
     let out =
-        match crush_vm::vm::run_with_caps_streaming(program, &quotas, Some(&caps), &mut |part| {
-            output.push_str(part)
-        }) {
+        match crush_vm::vm::run_with_caps_streaming_split(
+            program,
+            &quotas,
+            Some(&caps),
+            &mut |part| output.push_str(part),
+            &mut |part| stderr.push_str(part),
+        ) {
             Ok(result) => ExecutionResult {
                 output: result.output,
+                stderr: result.stderr,
                 steps: result.steps,
                 halted: result.halted,
                 exit_code: None,
             },
             Err(VmError::Exit(code)) => ExecutionResult {
                 output,
+                stderr,
                 steps: 0,
                 halted: true,
                 exit_code: Some(code),
@@ -207,7 +216,7 @@ fn run_program(program: &crush_vm::Program) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Compile and run Crush source, returning `{ output, steps, halted,
+/// Compile and run Crush source, returning `{ output, stderr, steps, halted,
 /// exit_code? }` as a plain JS object, or throwing a string error (compile
 /// failure or VmError). `exit_code` is set when the program called
 /// `sys.exit`; `steps` is then 0 (not reported on that path).
@@ -221,7 +230,7 @@ pub fn execute(source: &str) -> Result<JsValue, JsValue> {
 /// Run a pre-compiled `.cvm` blob (`crush-pkg build`'s `target/<name>.cvm`,
 /// or any `crush_vm::Program::to_blob()` output). No parsing or compilation
 /// happens here — this is strictly cheaper than [`execute`] when the source
-/// was already compiled ahead of time. Returns `{ output, steps, halted }`,
+/// was already compiled ahead of time. Returns `{ output, stderr, steps, halted }`,
 /// or throws a string error (bad blob format or VmError).
 #[wasm_bindgen]
 pub fn run_blob(bytes: &[u8]) -> Result<JsValue, JsValue> {
@@ -314,12 +323,15 @@ pub enum Status {
 }
 
 /// One stepped-run report, serialized to JS as
-/// `{ status, output, error?, exit_code?, steps }`.
+/// `{ status, output, stderr, error?, exit_code?, steps }`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub status: Status,
     /// Output printed during this call only (see [`Session`]).
     pub output: String,
+    /// What `io.eprint` wrote during this call only. Not in
+    /// [`Session::transcript`], which is standard output.
+    pub stderr: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The status passed to `sys.exit` (the run is then `done`).
@@ -425,7 +437,7 @@ fn drive(vm: &mut PortableVm) -> Stop {
 }
 
 /// Result of [`execute_with`], serialized as
-/// `{ ok, output, error?, exit_code?, steps }`.
+/// `{ ok, output, stderr, error?, exit_code?, steps }`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ExecuteWithResult {
     /// The program finished without an error and, if it called `sys.exit`,
@@ -433,6 +445,8 @@ pub struct ExecuteWithResult {
     pub ok: bool,
     /// Everything printed, including output before an error.
     pub output: String,
+    /// Everything `io.eprint` wrote, including before an error.
+    pub stderr: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The status passed to `sys.exit`, when the program called it.
@@ -449,6 +463,7 @@ pub fn execute_with_options(source: &str, options: &RunOptions) -> ExecuteWithRe
             return ExecuteWithResult {
                 ok: false,
                 output: String::new(),
+                stderr: String::new(),
                 error: Some(e),
                 exit_code: None,
                 steps: 0,
@@ -459,7 +474,7 @@ pub fn execute_with_options(source: &str, options: &RunOptions) -> ExecuteWithRe
     let mut vm = match new_vm(program, options, InputSource::supplied(stdin)) {
         Ok(vm) => vm,
         Err(e) => {
-            return ExecuteWithResult { ok: false, output: String::new(), error: Some(e), exit_code: None, steps: 0 };
+            return ExecuteWithResult { ok: false, output: String::new(), stderr: String::new(), error: Some(e), exit_code: None, steps: 0 };
         }
     };
     let (status, mut error, exit_code, _) = drive(&mut vm);
@@ -469,6 +484,7 @@ pub fn execute_with_options(source: &str, options: &RunOptions) -> ExecuteWithRe
     ExecuteWithResult {
         ok: status == Status::Done && exit_code.unwrap_or(0) == 0,
         output: vm.take_output(),
+        stderr: vm.take_stderr(),
         error,
         exit_code,
         steps: vm.steps(),
@@ -476,7 +492,7 @@ pub fn execute_with_options(source: &str, options: &RunOptions) -> ExecuteWithRe
 }
 
 /// Compile and run Crush source with options `{ stdin?, max_steps?, args?, grants? }`,
-/// returning `{ ok, output, error?, exit_code?, steps }`. `io.read` takes lines from
+/// returning `{ ok, output, stderr, error?, exit_code?, steps }`. `io.read` takes lines from
 /// `stdin` and returns `""` once it runs out. Compile and runtime errors come
 /// back as `ok: false` with output printed before the error kept; only
 /// malformed options throw.
@@ -491,8 +507,9 @@ pub fn execute_with(source: &str, options: JsValue) -> Result<JsValue, JsValue> 
 /// line pending, then pauses (`status: "need_input"`) with all its state kept
 /// until the page supplies a line.
 ///
-/// Every method returns `{ status, output, error?, steps }` where `output` is
-/// only what was printed *during that call* — append it to your terminal.
+/// Every method returns `{ status, output, stderr, error?, steps }` where `output`
+/// (and `stderr`, for `io.eprint`) is only what was printed *during that call* —
+/// append it to your terminal.
 /// [`Session::transcript`] returns everything so far. `steps` is cumulative
 /// and the `max_steps` budget covers the whole session. A compile error is
 /// reported by the first `run()` as `status: "error"`, not thrown. Once a
@@ -602,6 +619,7 @@ impl Session {
         }
         let (status, error, exit_code, lang) = drive(vm);
         let output = vm.take_output();
+        let stderr = vm.take_stderr();
         self.transcript.push_str(&output);
         self.status = Some(status);
         self.error = error.clone();
@@ -609,6 +627,7 @@ impl Session {
         Report {
             status,
             output,
+            stderr,
             error,
             exit_code,
             steps: vm.steps(),
@@ -659,6 +678,7 @@ impl Session {
         Report {
             status: self.status.unwrap_or(Status::Error),
             output: String::new(),
+            stderr: String::new(),
             error: self.error.clone(),
             exit_code: self.exit_code,
             steps: self.vm.as_ref().map_or(0, PortableVm::steps),
