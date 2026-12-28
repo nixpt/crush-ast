@@ -203,7 +203,7 @@ impl<'a> Visitor<'a> {
                     }
                 }
 
-                let expr = self.visit_expression(expr_node)?;
+                let expr = self.visit_effect(expr_node)?;
 
                 // Special check for __crush_export__ call
                 if let Expression::Call {
@@ -288,7 +288,15 @@ impl<'a> Visitor<'a> {
 
                 // 1. Initializer
                 if let Some(init_node) = node.child_by_field_name("initializer") {
-                    for_statements.extend(self.visit_statement(init_node)?);
+                    if init_node.kind() == "declaration" {
+                        for_statements.extend(self.visit_statement(init_node)?);
+                    } else {
+                        // `for (i = 0; …)`
+                        for_statements.push(Statement::ExprStmt {
+                            expr: self.visit_effect(init_node)?,
+                            meta: self.base.create_meta(init_node, "c", self.file_name),
+                        });
+                    }
                 }
 
                 // 2. Condition
@@ -306,7 +314,7 @@ impl<'a> Visitor<'a> {
                 // infinite loop).
                 let mut update = Vec::new();
                 if let Some(update_node) = node.child_by_field_name("update") {
-                    let update_expr = self.visit_expression(update_node)?;
+                    let update_expr = self.visit_effect(update_node)?;
                     update.push(Statement::ExprStmt {
                         expr: update_expr,
                         meta: self.base.create_meta(update_node, "c", self.file_name),
@@ -647,6 +655,89 @@ impl<'a> Visitor<'a> {
         Ok(body)
     }
 
+    /// An expression run for its effect; an assignment's value is dropped.
+    fn visit_effect(&mut self, node: Node) -> Result<Expression> {
+        let node = self.base.unwrap_parens(node);
+        if node.kind() == "assignment_expression" {
+            self.visit_assignment(node)
+        } else {
+            self.visit_expression(node)
+        }
+    }
+
+    /// `x = v`, `x += v`, `a[i] = v`: the store alone, which yields null.
+    fn visit_assignment(&mut self, node: Node) -> Result<Expression> {
+        let meta = self.base.create_meta(node, "c", self.file_name);
+        let left_node = self
+            .base
+            .unwrap_parens(node.child_by_field_name("left").unwrap());
+        let right_node = node.child_by_field_name("right").unwrap();
+        let right_expr = self.visit_expression(right_node)?;
+        let op_owned = self
+            .base
+            .text(node.child_by_field_name("operator").unwrap())?
+            .to_string();
+        let op_str = op_owned.as_str();
+        // `a[i] = v` / `a[i] += v`
+        if left_node.kind() == "subscript_expression" {
+            let target =
+                self.visit_expression(left_node.child_by_field_name("argument").unwrap())?;
+            let index =
+                self.visit_expression(left_node.child_by_field_name("index").unwrap())?;
+            let value = match op_str {
+                "=" => right_expr,
+                _ => Expression::BinaryOp {
+                    operator: op_str.trim_end_matches('=').to_string(),
+                    left: Box::new(Expression::Call {
+                        function: "__crush_subscript__".to_string(),
+                        args: vec![target.clone(), index.clone()],
+                        meta: meta.clone(),
+                    }),
+                    right: Box::new(right_expr),
+                    meta: meta.clone(),
+                },
+            };
+            return Ok(Expression::Call {
+                function: "__crush_setindex__".to_string(),
+                args: vec![target, index, value],
+                meta,
+            });
+        }
+        if left_node.kind() != "identifier" {
+            anyhow::bail!(
+                "assignment to `{}` is not supported yet (line {})",
+                self.base.text(left_node)?,
+                node.start_position().row + 1
+            );
+        }
+        let name = self.base.text(left_node)?.to_string();
+
+        let value = match op_str {
+            "=" => right_expr,
+            _ => Expression::BinaryOp {
+                operator: op_str.trim_end_matches('=').to_string(),
+                left: Box::new(Expression::Var {
+                    name: name.clone(),
+                    meta: meta.clone(),
+                }),
+                right: Box::new(right_expr),
+                meta: meta.clone(),
+            },
+        };
+
+        Ok(Expression::Call {
+            function: "__crush_assign__".to_string(),
+            args: vec![
+                Expression::Var {
+                    name,
+                    meta: meta.clone(),
+                },
+                value,
+            ],
+            meta,
+        })
+    }
+
     fn visit_expression(&mut self, node: Node) -> Result<Expression> {
         let node = self.base.unwrap_parens(node);
         let meta = self.base.create_meta(node, "c", self.file_name);
@@ -749,72 +840,32 @@ impl<'a> Visitor<'a> {
                     expr
                 })
             }
+            // `a = b = 4`, `if ((x = f()) > 3)`: C uses the value that was
+            // stored. The assignment intrinsic yields null, so read the
+            // variable back after it: `[x = v, x][1]`.
             "assignment_expression" => {
-                let left_node = self
-                    .base
-                    .unwrap_parens(node.child_by_field_name("left").unwrap());
-                let right_node = node.child_by_field_name("right").unwrap();
-                let right_expr = self.visit_expression(right_node)?;
-                let op_owned = self
-                    .base
-                    .text(node.child_by_field_name("operator").unwrap())?
-                    .to_string();
-                let op_str = op_owned.as_str();
-                // `a[i] = v` / `a[i] += v`
-                if left_node.kind() == "subscript_expression" {
-                    let target =
-                        self.visit_expression(left_node.child_by_field_name("argument").unwrap())?;
-                    let index =
-                        self.visit_expression(left_node.child_by_field_name("index").unwrap())?;
-                    let value = match op_str {
-                        "=" => right_expr,
-                        _ => Expression::BinaryOp {
-                            operator: op_str.trim_end_matches('=').to_string(),
-                            left: Box::new(Expression::Call {
-                                function: "__crush_subscript__".to_string(),
-                                args: vec![target.clone(), index.clone()],
-                                meta: meta.clone(),
-                            }),
-                            right: Box::new(right_expr),
-                            meta: meta.clone(),
-                        },
-                    };
-                    return Ok(Expression::Call {
-                        function: "__crush_setindex__".to_string(),
-                        args: vec![target, index, value],
-                        meta,
-                    });
-                }
-                if left_node.kind() != "identifier" {
-                    anyhow::bail!(
-                        "assignment to `{}` is not supported yet (line {})",
-                        self.base.text(left_node)?,
-                        node.start_position().row + 1
-                    );
-                }
-                let name = self.base.text(left_node)?.to_string();
-
-                let value = match op_str {
-                    "=" => right_expr,
-                    _ => Expression::BinaryOp {
-                        operator: op_str.trim_end_matches('=').to_string(),
-                        left: Box::new(Expression::Var {
-                            name: name.clone(),
-                            meta: meta.clone(),
-                        }),
-                        right: Box::new(right_expr),
-                        meta: meta.clone(),
-                    },
+                let assign = self.visit_assignment(node)?;
+                let target = match &assign {
+                    Expression::Call { function, args, .. } if function == "__crush_assign__" => {
+                        args[0].clone()
+                    }
+                    _ => anyhow::bail!(
+                        "using the value of an assignment to an element is not supported yet (line {}): `{}`",
+                        node.start_position().row + 1,
+                        self.base.text(node)?.chars().take(60).collect::<String>()
+                    ),
                 };
-
                 Ok(Expression::Call {
-                    function: "__crush_assign__".to_string(),
+                    function: "__crush_subscript__".to_string(),
                     args: vec![
-                        Expression::Var {
-                            name,
+                        Expression::ArrayLiteral {
+                            elements: vec![assign, target],
                             meta: meta.clone(),
                         },
-                        value,
+                        Expression::IntLiteral {
+                            value: 1,
+                            meta: meta.clone(),
+                        },
                     ],
                     meta,
                 })
