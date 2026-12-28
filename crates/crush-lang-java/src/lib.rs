@@ -1,86 +1,30 @@
-//! Java tree-sitter walker (CRUSH-37 Commit 1 skeleton).
+//! Java tree-sitter walker (CRUSH-37): a stated subset of Java to CAST.
 //!
-//! This walker bridges Java source code into the unified CRUSH
-//! trait surface established by CRUSH-36 Commit 2 Sub-Commit 1
-//! (`Frontend: LanguageAdapter` supertrait-tie + Fix #6 blanket)
-//! and Sub-Commit 2 (`impl_both_for_walker!` macro). The walker
-//! applies BOTH patterns cleanly:
+//! - [`JavaWalker`] is the [`Walker`]; the lowering is in `lower.rs`.
+//! - [`JavaAdapter`] (from `impl_both_for_walker!`) registers in both walker
+//!   registries, and [`JavaFrontend`] in the `AdapterRegistry`.
 //!
-//! - **`JavaWalker`** (hand-rolled `impl Walker`): the
-//!   tree-sitter-java inner walker. Mirrors Go/C/Zig/Dart. The
-//!   `walk()` method converts Java AST to CAST IR.
-//!
-//! - **`JavaAdapter`** (via `impl_both_for_walker!` macro): the
-//!   ZST that registers in BOTH registries. The macro
-//!   (Sub-Commit 2, defined in `crates/crush-walker-core/src/lib.rs`)
-//!   generates a concrete `impl Walker` that delegates to
-//!   `JavaWalker` AND a concrete `impl LanguageWalker` that bridges
-//!   parse/walk via tree-sitter. NO per-type
-//!   `impl LanguageAdapter for JavaAdapter` is written here --
-//!   the Sub-Commit 1 blanket auto-derives `LanguageAdapter` for
-//!   the `TreeSitterFrontend<JavaAdapter>` (registered in
-//!   `AdapterRegistry`).
-//!
-//! - **`JavaFrontend`** (a type alias for
-//!   `TreeSitterFrontend<JavaAdapter>`): the Sub-Commit 1 pattern
-//!   that picks up the blanket auto-derive. Registered in
-//!   `AdapterRegistry`.
-//!
-//! ## CRUSH-37 Commit 1 scope (skeleton)
-//!
-//! - JavaWalker struct + `impl Walker` (tree-sitter-java stub)
-//! - JavaAdapter via the macro (with `unreachable!()` as `$ts_lang`)
-//! - JavaFrontend type alias
-//! - Active tests (structural-coercion + registry insertion)
-//!
-//! Real Java parsing requires adding `tree-sitter-java` to the
-//! workspace (Commit 2 follow-up). The skeleton uses
-//! `unreachable!()` as a `$ts_lang` stub (per Sub-Commit 2's test
-//! pattern) -- the type system is satisfied, the parse() path
-//! panics at runtime until the real grammar binding is added.
-//!
-//! ## Forward flags (Commit 2)
-//!
-//! F1: `tree-sitter-java` workspace dep version pinning (pin to a `tree-sitter = "0.25"`-compatible version, matching Go's `tree-sitter-go = "0.23"`).
-//! F2: replace BOTH `unreachable!()` stubs (JavaWalker::language() + macro $ts_lang) with `tree_sitter_java::LANGUAGE.into()`. After F2, the `parse() panic` test should be removed (no longer needed once the real binding is in).
-//! F3: real Java AST -> CAST IR conversion (mirror Go's `visit_statement`/`visit_expression` pattern in `crates/crush-lang-go/src/lib.rs`).
-//! F4: end-to-end parse test (mirror Go's `test_treesitter_frontend_adapter`).
-//! F5: differential fixtures across the 5 most common Java patterns per the CRUSH-37 ticket's Commit 2 scope (class declaration, method body, imports, generics, lambda).
+//! The subset is listed in `lower.rs`. Anything outside it is a compile error
+//! that names the construct and the line.
+
+mod lower;
 
 use crush_cast::Program;
-use crush_walker_core::{
-    impl_both_for_walker, TreeSitterFrontend, Walker,
-};
+use crush_walker_core::{impl_both_for_walker, TreeSitterFrontend, Walker};
 use tree_sitter::Tree;
 
-/// Java inner walker. Mirrors Go/C/Zig/Dart.
-///
-/// `walk()` converts Java AST to CAST IR.
-///
-/// CRUSH-37 Commit 1 limitation: the `language()` method returns
-/// `unreachable!()` as a stub (the real `tree_sitter_java::LANGUAGE.into()`
-/// requires the `tree-sitter-java` workspace dep, which is the
-/// Commit 2 follow-up). The skeleton compiles + tests but
-/// `language()` panics at runtime until the real binding is added.
+/// Java inner walker.
 pub struct JavaWalker {
     pub file_name: String,
 }
 
 impl Walker for JavaWalker {
     fn language(&self) -> tree_sitter::Language {
-        // There is no `tree-sitter-java` dependency yet (CRUSH-37 Commit 2), so
-        // there is no grammar to return. Fail with a clear message instead of a
-        // bare `unreachable!` (CRUSH-203).
-        panic!(
-            "java: the Crush Java walker is not implemented — add tree-sitter-java \
-             to the workspace (CRUSH-37); see also CRUSH-203"
-        )
+        tree_sitter_java::LANGUAGE.into()
     }
 
-    fn walk(&self, _tree: &Tree, _source: &[u8]) -> anyhow::Result<Program> {
-        // A stub that returns `Program::default()` used to "run" silently with
-        // no output (CRUSH-203). Refuse loudly instead.
-        anyhow::bail!("java: the Crush Java walker is not implemented (CRUSH-37/CRUSH-203)")
+    fn walk(&self, tree: &Tree, source: &[u8]) -> anyhow::Result<Program> {
+        lower::lower(tree, source, &self.file_name)
     }
 }
 
@@ -102,11 +46,11 @@ impl Walker for JavaWalker {
 // FrontendType`"). The blanket does the work.
 impl_both_for_walker!(
     JavaAdapter,
-    "java",                                 // LanguageWalker::language()
-    &["java"],                              // LanguageWalker::extensions()
-    panic!("java: the Crush Java walker is not implemented — add tree-sitter-java to the workspace (CRUSH-37/CRUSH-203)"),
-    JavaWalker,                             // inner walker type
-    |fname| JavaWalker { file_name: fname } // walker ctor
+    "java",                                  // LanguageWalker::language()
+    &["java"],                               // LanguageWalker::extensions()
+    tree_sitter_java::LANGUAGE.into(),       // Walker::language()
+    JavaWalker,                              // inner walker type
+    |fname| JavaWalker { file_name: fname }  // walker ctor
 );
 
 /// JavaFrontend: the Sub-Commit 1 pattern for `AdapterRegistry`.
@@ -163,38 +107,27 @@ mod tests {
         drop(walker_box);
     }
 
-    // ── Test 2 + 3 merged: Send/Sync + parse() panic ─────────────────
-    //
-    // Per Sub-Commit 2's F8 forward flag: the macro's $ts_lang is
-    // `unreachable!()` for the Commit 1 skeleton. parse() panics
-    // at runtime. The catch_unwind verifies the structural assembly
-    // (the macro generated the parse() body with the unreachable!()
-    // token). The Send/Sync check is const-enforced at compile time
-    // (macro's const assertion); this is a runtime confirmation.
+    #[test]
+    fn java_adapter_parses_and_walks() {
+        let lang: Box<dyn LanguageWalker> = Box::new(JavaAdapter);
+        let ast = lang
+            .parse(
+                "class A { static void main(String[] args) {} }",
+                Some("A.java"),
+            )
+            .unwrap();
+        let program = lang.walk(ast).unwrap();
+        assert!(program.functions.contains_key("main"));
+    }
 
     #[test]
-    fn java_adapter_zst_send_sync_and_parse_panic() {
-        // ── Send + Sync at runtime ──────────────────────────────────
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<JavaAdapter>();
-        // JavaWalker (struct-with-string) is also auto-Send+Sync.
-        assert_send_sync::<JavaWalker>();
-
-        // ── parse() panics on unreachable!() stub language ──────────
-        use std::panic::{catch_unwind, AssertUnwindSafe};
-
-        let adapter = JavaAdapter;
-        let lang: Box<dyn LanguageWalker> = Box::new(adapter);
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            lang.parse("dummy source", Some("test.java"))
-        }));
-
-        assert!(
-            result.is_err(),
-            "expected parse() to panic on unreachable!() tree_sitter::Language; got: {:?}",
-            result
-        );
+    fn can_handle_is_by_extension() {
+        let mut registry = AdapterRegistry::new();
+        registry.register(Box::new(JavaFrontend::new(JavaAdapter, "java", &["java"])));
+        let src = "class A { static void main(String[] args) {} }";
+        assert!(registry.walk(src, "foo.java").is_ok());
+        assert!(registry.walk(src, "foo.py").is_err());
+        assert!(registry.walk(src, "foo.kt").is_err());
     }
 
     // ── Test 4: Sub-Commit 1 blanket auto-derives LanguageAdapter ───
