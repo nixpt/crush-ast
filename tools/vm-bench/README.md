@@ -44,9 +44,14 @@ rounds and (in `compare`) checkouts.
 | 1 | an output differed, or an engine failed or timed out |
 | 2 | the harness could not run |
 
-A failed or mismatching row has no time. A `jit` row reading `jit-fallback`
-means the JIT could not compile the capsule and FastVM ran it: its output is
-still checked, no time is reported, and the exit code is not affected.
+A failed or mismatching row has no time.
+
+A `jit` row reading `jit-fallback` has no time either, and **is not a failure**:
+the JIT could not compile the capsule and FastVM ran it. Its output is still
+checked like any other, and the exit code is not affected by the fallback.
+
+On Unix, `--timeout` (and Ctrl-C) kills the worker's whole process group, so a
+`rustc` or C compiler it started stops with it.
 
 The exit code says nothing about speed: a slower branch exits 0. Read the
 `branch/baseline` column (above 1 is slower).
@@ -60,4 +65,8 @@ not modified, and the baseline need not contain `tools/vm-bench`. It must have
 the engine APIs the harness calls, or the build fails (exit 2). Each checkout
 needs its `../buckets` sibling. The side that runs first alternates each round.
 
-A first `compare` builds two release trees. Pass `--work-dir` to keep them.
+**Expect a long build.** `compare` builds both sides in release mode with thin
+LTO and one codegen unit, two separate trees from nothing: allow several
+minutes (about two per side on one loaded Linux machine) and a few gigabytes of
+disk before the first round. Pass `--work-dir` to keep the builds for the next
+run.

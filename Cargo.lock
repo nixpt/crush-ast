@@ -7435,6 +7435,7 @@ dependencies = [
  "crush-jit",
  "crush-lang-sdk",
  "crush-vm",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

@@ -17,6 +17,7 @@ crush-lang-sdk = { workspace = true }
 crush-aot = { workspace = true }
 crush-jit = { workspace = true }
 anyhow = { workspace = true }
+libc = "0.2"
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -12,6 +12,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [Unreleased]
 
 - tools: add `vm-bench` (not published), a capsule-level speed benchmark across the interpreter, portable, FastVM, JIT and AOT engines. It compares stdout byte for byte across them (exit 1 on a mismatch) and has a baseline-vs-branch mode. See `tools/vm-bench/README.md`.
+- tools: `vm-bench` timeouts and Ctrl-C now kill the worker's whole process group, so an AOT build leaves no compiler running; the README covers `jit-fallback` rows and how long `compare` takes to build.
 
 ## [0.15.21] - 2026-12-28
 
