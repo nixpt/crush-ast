@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- `<`, `<=`, `>`, `>=` compare an Int with a Float exactly on every engine, as `==` does (so `2^53 + 1 > 2.0^53`). With NaN on either side all four are false. Sorting is separate on purpose: `sort_by` keeps its total order (#759), where NaN has a place; the operators follow IEEE and NaN is unordered.
+- crush-aotc: an Int or Float compared with a dynamic value is now boxed before the compare, so the int side is compared at the boxed 48-bit width (it used to pass a raw int64/double where a boxed value is expected).
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15
