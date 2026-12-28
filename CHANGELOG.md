@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.42] - 2026-12-28
+
+- Merge origin/main into fix/go-println-spaces (merge-bump, before the version bump)
+- fix(go): fmt.Println puts spaces between its operands, fmt.Print writes no newline
+
+
+
 ## [0.15.41] - 2026-12-28
 
 - Merge origin/main into fix/floormod-overflow (merge-bump, before the version bump)
