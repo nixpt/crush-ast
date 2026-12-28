@@ -42,6 +42,19 @@ pub const DEFAULT_MAX_PARSE_DEPTH: usize = if cfg!(target_arch = "wasm32") {
     2048
 };
 
+/// Longest flat chain: `a + b + …`, `x.f().f()…`, `if … else if …`.
+///
+/// A chain isn't nested source, but it builds a tree as deep as it is long, and
+/// the rest of the compiler recurses over it. On wasm32 running out of stack
+/// there can leave the module unusable (see [`DEFAULT_MAX_PARSE_DEPTH`]), and
+/// the shortest chain that did it was about 2500 links, so the limit is 1000.
+/// Native has no limit.
+const MAX_CHAIN: usize = if cfg!(target_arch = "wasm32") {
+    1000
+} else {
+    usize::MAX
+};
+
 /// Parser for Crush language with error recovery
 pub struct Parser {
     tokens: Vec<Token>,
@@ -51,6 +64,13 @@ pub struct Parser {
     depth: usize,
     /// Maximum allowed recursive nesting depth.
     max_depth: usize,
+    /// Height of the tallest expression or `if` parsed so far within the one
+    /// being parsed (see [`Parser::nest`]).
+    height: usize,
+    /// How many `else if`s the parser is inside of.
+    else_ifs: usize,
+    /// Limit on `height + else_ifs`: [`MAX_CHAIN`].
+    max_chain: usize,
     /// Declared structs (name → field names), pre-scanned so `Name { ... }` is
     /// a struct literal only for a declared struct — never for `if x { ... }`.
     structs: HashMap<String, Vec<String>>,
@@ -77,6 +97,9 @@ impl Parser {
             errors: Vec::new(),
             depth: 0,
             max_depth: DEFAULT_MAX_PARSE_DEPTH,
+            height: 0,
+            else_ifs: 0,
+            max_chain: MAX_CHAIN,
             structs: known_structs,
             module_mode: false,
             toplevel: Vec::new(),
@@ -87,6 +110,33 @@ impl Parser {
     pub fn with_max_depth(mut self, max_depth: usize) -> Self {
         self.max_depth = max_depth;
         self
+    }
+
+    /// Parse one tree node with `parse`, keeping `height`: the node is one
+    /// taller than the tallest part it parsed, and its parent sees whichever is
+    /// taller, this node or a sibling before it.
+    fn nest<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ()>) -> Result<T, ()> {
+        let siblings = std::mem::take(&mut self.height);
+        let res = parse(self);
+        self.height = siblings.max(self.height + 1);
+        res
+    }
+
+    /// Refuse a tree that has grown past `max_chain`.
+    fn check_chain(&mut self) -> Result<(), ()> {
+        if self.height.saturating_add(self.else_ifs) <= self.max_chain {
+            return Ok(());
+        }
+        let (line, col) = self.get_location(self.peek());
+        self.errors.push(ParseError::UnexpectedToken {
+            line,
+            col,
+            msg: format!(
+                "chain of operators, calls or `else if`s is too long (limit {})",
+                self.max_chain
+            ),
+        });
+        Err(())
     }
 
     fn enter_depth(&mut self) -> Result<(), ()> {
@@ -1311,6 +1361,10 @@ impl Parser {
 
     /// Parse if statement: if condition { body } else { body }
     fn parse_if_statement(&mut self) -> Result<Statement, ()> {
+        self.nest(Self::parse_if_statement_inner)
+    }
+
+    fn parse_if_statement_inner(&mut self) -> Result<Statement, ()> {
         let stmt_meta = self.make_meta();
         self.expect(Token::If(SourceLocation { line: 0, col: 0 }))?;
 
@@ -1325,8 +1379,13 @@ impl Parser {
             self.advance();
             if matches!(self.peek(), Token::If(_)) {
                 // else if
-                let else_if = self.parse_if_statement()?;
-                vec![else_if]
+                self.else_ifs += 1;
+                let else_if = match self.check_chain() {
+                    Ok(()) => self.parse_if_statement(),
+                    Err(()) => Err(()),
+                };
+                self.else_ifs -= 1;
+                vec![else_if?]
             } else {
                 self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
                 self.skip_newlines();
@@ -2000,6 +2059,10 @@ impl Parser {
 
     /// Parse expression with given minimum precedence
     fn parse_expression_with_precedence(&mut self, min_prec: u8) -> Result<Expression, ()> {
+        self.nest(|p| p.parse_operators(min_prec))
+    }
+
+    fn parse_operators(&mut self, min_prec: u8) -> Result<Expression, ()> {
         let mut left = self.parse_primary()?;
 
         loop {
@@ -2045,6 +2108,11 @@ impl Parser {
             // The operator's own position, for a diagnostic about the expression.
             let op_meta = self.make_meta();
             self.advance();
+
+            // `f(…)` and `x.f(…)` are one node each: the call replaces the name
+            // or field access already counted.
+            let replaces_left =
+                op == "()" && matches!(left, Expression::Var { .. } | Expression::GetField { .. });
 
             let next_min_prec = if right_assoc { prec } else { prec + 1 };
 
@@ -2312,6 +2380,11 @@ impl Parser {
                     meta: op_meta,
                 }
             };
+            // `left` is now one level inside the node just built.
+            if !replaces_left {
+                self.height += 1;
+            }
+            self.check_chain()?;
         }
 
         Ok(left)
@@ -4763,5 +4836,41 @@ fn heavy() {
             })
             .expect("spawn parser depth test thread");
         handle.join().expect("parser depth test thread panicked");
+    }
+
+    /// A flat chain builds a tree as deep as it is long. The limit is off on
+    /// native, so this sets one.
+    #[test]
+    fn test_long_flat_chains_are_refused_past_the_limit() {
+        fn parse(source: &str) -> Result<(), String> {
+            let mut parser = Parser::new(Lexer::new(source).tokenize().expect("lexes"));
+            parser.max_chain = 20;
+            match parser.parse_program() {
+                Ok(_) if parser.errors.is_empty() => Ok(()),
+                _ => Err(format!("{:?}", parser.errors)),
+            }
+        }
+        // Each source is `(before, link, after)`; the link is repeated.
+        let chains = [
+            ("let x = 1", " + 1", ""),
+            ("let x = a", ".f(1)", ""),
+            ("let x = a", "[0]", ""),
+            ("let x = 1", " |> f", ""),
+            ("if a { b() }", " else if a { b() }", " else { b() }"),
+        ];
+        for (before, link, after) in chains {
+            let chain = |n| format!("{before}{}{after}", link.repeat(n));
+            assert_eq!(parse(&chain(16)), Ok(()), "{link}");
+            let err = parse(&chain(24)).expect_err(link);
+            assert!(err.contains("too long (limit 20)"), "{link}: {err}");
+        }
+        // Each group is short; the tree is as deep as all of them.
+        let groups = |n| format!("let x = {}1{}", "(".repeat(n), " + 1 + 1)".repeat(n));
+        assert_eq!(parse(&groups(5)), Ok(()));
+        assert!(parse(&groups(8)).is_err());
+        // Long but not deep: siblings don't add up.
+        let flat =
+            format!("let x = [{}]\n", "1 + 1, ".repeat(50)) + &"if a { b(1 + 1) }\n".repeat(50);
+        assert_eq!(parse(&flat), Ok(()));
     }
 }
