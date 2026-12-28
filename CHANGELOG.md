@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.31] - 2026-12-28
+
+- Merge origin/main into fix/return-bitnot (merge-bump, before the version bump)
+- fix(parser): `return ~x` returns the value, not null
+
+
+
 ## [0.15.30] - 2026-12-28
 
 - Merge origin/main into fix/python-and-or-value (merge-bump, before the version bump)
