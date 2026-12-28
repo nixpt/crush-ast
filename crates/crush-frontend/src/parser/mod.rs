@@ -30,7 +30,17 @@ fn slice_colon(t: &Token) -> bool {
 /// (~1–2 KiB/frame) 2048 levels fit within the default 8 MiB main-thread stack;
 /// in unoptimized debug builds (~16–24 KiB/frame) reaching the full 2048 limit
 /// requires a larger thread stack (e.g. 64 MiB) or a lower [`Parser::with_max_depth`].
-pub const DEFAULT_MAX_PARSE_DEPTH: usize = 2048;
+///
+/// 256 on wasm32: in a release build a level costs from ~2.8 KiB of the module's
+/// stack (parentheses, calls, arrays) to ~9 KiB (an operator of every precedence
+/// before each parenthesis). crush-web links an 8 MiB stack to fit that; rustc's
+/// default is 1 MiB. Overrunning it doesn't just fail the call, it leaves the
+/// module unusable until the page reloads.
+pub const DEFAULT_MAX_PARSE_DEPTH: usize = if cfg!(target_arch = "wasm32") {
+    256
+} else {
+    2048
+};
 
 /// Parser for Crush language with error recovery
 pub struct Parser {
@@ -2001,11 +2011,12 @@ impl Parser {
             | Token::Or(..)
             | Token::Pipe(..)
             // Every other token `parse_primary` starts an expression with
-            // (#253): without them `return match v { … }` and
-            // `return new P()` parsed as a bare `return` followed by an
+            // (#253): without them `return match v { … }`, `return new P()` and
+            // `return ~x` parsed as a bare `return` followed by an
             // unreachable statement — the function silently returned null.
             | Token::Match(..)
-            | Token::New(..) => true,
+            | Token::New(..)
+            | Token::BitNot(..) => true,
             // `async.*` — the contextual-keyword namespace (`return
             // async.sleep(1)` likewise became a bare `return`).
             Token::Async(..) => matches!(self.peek_ahead(1), Token::Dot(_)),
@@ -2345,7 +2356,11 @@ impl Parser {
     /// operator — so `!f(x)` is `!(f(x))` and `-a[i]` is `-(a[i])`, while
     /// `-2 * 3` stays `(-2) * 3` and `!a && b` stays `(!a) && b` (CRUSH-128).
     fn parse_unary_operand(&mut self) -> Result<Expression, ()> {
-        self.parse_expression_with_precedence(80)
+        // `!!!…x` nests as deep as parentheses do, so it counts against the same limit.
+        self.enter_depth()?;
+        let res = self.parse_expression_with_precedence(80);
+        self.depth -= 1;
+        res
     }
 
     /// Parse primary expression
@@ -4763,6 +4778,17 @@ fn heavy() {
                 let err_source = format!("let x = {}1{}", "(".repeat(over), ")".repeat(over));
                 let errs =
                     Parser::parse(&err_source).expect_err("deeply nested expression must fail");
+                assert!(
+                    errs.iter()
+                        .any(|e| format!("{e:?}").contains("maximum nesting depth")),
+                    "expected depth error, got: {errs:?}"
+                );
+
+                // A run of unary operators nests the same way.
+                let near_unary = format!("let x = {}true", "!".repeat(near));
+                assert!(Parser::parse(&near_unary).is_ok());
+                let over_unary = format!("let x = {}true", "!".repeat(over));
+                let errs = Parser::parse(&over_unary).expect_err("deep unary nesting must fail");
                 assert!(
                     errs.iter()
                         .any(|e| format!("{e:?}").contains("maximum nesting depth")),

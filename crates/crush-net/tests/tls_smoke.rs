@@ -48,7 +48,12 @@ fn net_tls_wrap_performs_handshake_and_probe() {
             .expect("server set_read_timeout");
         sock.set_write_timeout(Some(Duration::from_secs(5)))
             .expect("server set_write_timeout");
-        let cfg = rustls::ServerConfig::builder()
+        // ring, as the crate itself uses (see crush_net's tls_provider).
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("server config");
