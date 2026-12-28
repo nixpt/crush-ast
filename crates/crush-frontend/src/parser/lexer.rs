@@ -3,6 +3,7 @@
 //! Handwritten recursive descent parser for Crush source code.
 //! Converts text into AST for compilation.
 
+use casm::ident::{is_ident_continue, is_ident_start};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone)]
@@ -750,7 +751,7 @@ impl Lexer {
         let mut value = String::new();
 
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' {
+            if is_ident_continue(ch) {
                 value.push(ch);
                 self.advance();
             } else {
@@ -1052,7 +1053,7 @@ impl Lexer {
     fn read_output_ident(&mut self) -> Option<String> {
         let mut name = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' {
+            if is_ident_continue(ch) {
                 name.push(ch);
                 self.advance();
             } else {
@@ -1379,7 +1380,7 @@ impl Lexer {
                 col: location.col,
                 msg: "bytes literals (b\"...\") are not supported yet; use a string, or an array of byte values".to_string(),
             }),
-            c if c.is_alphabetic() || c == '_' => Ok(self.read_identifier()),
+            c if is_ident_start(c) => Ok(self.read_identifier()),
             '+' => {
                 self.advance();
                 Ok(Token::Plus(location))
