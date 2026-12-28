@@ -1,3 +1,5 @@
+mod scope;
+
 use anyhow::Result;
 use crush_cast::{self as ast, CastType, Expression, Statement};
 use crush_walker_core::{BaseWalker, Walker};
@@ -20,7 +22,10 @@ impl Walker for GoWalker {
         let mut main_body = Vec::new();
 
         let mut visitor = Visitor {
-            base: BaseWalker::new(source),
+            base: BaseWalker::with_renames(
+                source,
+                scope::resolve(root_node, std::str::from_utf8(source)?),
+            ),
             functions: &mut functions,
             file_name: &self.file_name,
         };
@@ -120,21 +125,36 @@ impl<'a> Visitor<'a> {
                     if spec.kind() != "var_spec" {
                         continue;
                     }
-                    let name = self.base.child_text(spec, "name")?.to_string();
-                    let value = match spec.child_by_field_name("value") {
-                        Some(list) => self
-                            .values_in(list)?
-                            .into_iter()
-                            .next()
-                            .ok_or_else(|| anyhow::anyhow!("go: `var {name}` with no value"))?,
-                        None => Expression::NullLiteral { meta: meta.clone() },
+                    // `var a, b = 1, 2` declared `a` alone.
+                    let names: Vec<String> = spec
+                        .children_by_field_name("name", &mut spec.walk())
+                        .filter(|n| n.kind() == "identifier")
+                        .map(|n| self.base.text(n).map(str::to_string))
+                        .collect::<Result<_>>()?;
+                    let values = match spec.child_by_field_name("value") {
+                        Some(list) => self.values_in(list)?,
+                        None => {
+                            let ty = spec
+                                .child_by_field_name("type")
+                                .ok_or_else(|| anyhow::anyhow!("go: `var` with no type or value"))?;
+                            vec![self.zero_value(ty, &meta)?; names.len()]
+                        }
                     };
-                    out.push(Statement::VarDecl {
-                        name,
-                        value,
-                        type_hint: CastType::Any,
-                        meta: meta.clone(),
-                    });
+                    if names.len() != values.len() {
+                        anyhow::bail!(
+                            "go: `var` with {} name(s) and {} value(s) is not supported",
+                            names.len(),
+                            values.len()
+                        );
+                    }
+                    out.extend(names.into_iter().zip(values).map(|(name, value)| {
+                        Statement::VarDecl {
+                            name,
+                            value,
+                            type_hint: CastType::Any,
+                            meta: meta.clone(),
+                        }
+                    }));
                 }
                 Ok(out)
             }
@@ -260,6 +280,39 @@ impl<'a> Visitor<'a> {
                 "go: `{other}` is not supported by the Crush Go walker (it would otherwise be silently dropped)"
             ),
         }
+    }
+
+    /// What `var x T` holds before anything is stored in it.
+    fn zero_value(
+        &self,
+        ty: Node,
+        meta: &HashMap<String, serde_json::Value>,
+    ) -> Result<Expression> {
+        let meta = meta.clone();
+        Ok(match (ty.kind(), self.base.text(ty)?) {
+            (
+                "type_identifier",
+                "int" | "int8" | "int16" | "int32" | "int64" | "uint" | "uint8" | "uint16"
+                | "uint32" | "uint64" | "uintptr" | "byte" | "rune",
+            ) => Expression::IntLiteral { value: 0, meta },
+            ("type_identifier", "float32" | "float64") => {
+                Expression::FloatLiteral { value: 0.0, meta }
+            }
+            ("type_identifier", "string") => Expression::StringLiteral {
+                value: String::new(),
+                meta,
+            },
+            ("type_identifier", "bool") => Expression::BoolLiteral { value: false, meta },
+            ("type_identifier", "error" | "any")
+            | (
+                "slice_type" | "map_type" | "pointer_type" | "function_type" | "channel_type"
+                | "interface_type",
+                _,
+            ) => Expression::NullLiteral { meta },
+            (_, other) => {
+                anyhow::bail!("go: `var` of type `{other}` without a value is not supported")
+            }
+        })
     }
 
     /// `for` in all its Go shapes: `for {}`, `for cond {}`, the C-style
@@ -388,7 +441,8 @@ impl<'a> Visitor<'a> {
                 meta,
             }),
             "int_literal" => Ok(Expression::IntLiteral {
-                value: self.base.extract_int_literal(node)?,
+                // `1_000` is 1000; the grammar has checked the `_` placement.
+                value: BaseWalker::parse_prefixed_int(&self.base.text(node)?.replace('_', ""))?,
                 meta,
             }),
             "float_literal" => Ok(Expression::FloatLiteral {
@@ -544,6 +598,28 @@ func main() {
         assert!(frontend_pipeline(&frontend, "this is not go").is_err());
     }
 
+    // Expected values are what `go run` prints.
+    #[test]
+    fn var_without_a_value_holds_the_zero_value() {
+        let run =
+            |body: &str| crate::sdk::run_go(&format!("package main\nfunc main() {{\n{body}\n}}\n"));
+        assert_eq!(
+            run("var n int\nfmt.Println(n)\nn = n + 1\nfmt.Println(n)").unwrap(),
+            "0\n1"
+        );
+        assert_eq!(
+            run("var s string\nvar b bool\nfmt.Println(s + \"x\")\nfmt.Println(b)").unwrap(),
+            "x\nfalse"
+        );
+        assert_eq!(
+            run("var a, b int\nfmt.Println(a + b)\nvar c, d = 3, 4\nfmt.Println(c * d)").unwrap(),
+            "0\n12"
+        );
+        assert_eq!(run("var p []int\nfmt.Println(p == nil)").unwrap(), "true");
+        let err = run("var a [3]int").unwrap_err().to_string();
+        assert!(err.contains("`[3]int`"), "{err}");
+    }
+
     /// Parse `src` as Go and run the walker.
     fn walk_go(src: &str) -> anyhow::Result<crush_cast::Program> {
         let mut parser = tree_sitter::Parser::new();
@@ -629,6 +705,27 @@ func main() {
             err.contains("not supported"),
             "expected a loud error, got: {err}"
         );
+    }
+
+    // `010` is octal in Go: it lowered as 10.
+    #[test]
+    fn int_literal_prefixes() {
+        for (text, want) in [
+            ("0", 0),
+            ("42", 42),
+            ("010", 8),
+            ("0o755", 493),
+            ("0x1F", 31),
+            ("0b101", 5),
+            ("1_000", 1000),
+        ] {
+            let body = main_body(&format!("package main\nfunc main() {{\n a := {text}\n}}\n"));
+            assert!(
+                matches!(&body[0], Statement::VarDecl { value: Expression::IntLiteral { value, .. }, .. } if *value == want),
+                "{text}: {body:?}"
+            );
+        }
+        assert!(walk_go("package main\nfunc main() {\n a := 0x8000000000000000\n}\n").is_err());
     }
 
     // CRUSH-198: `return a, b` used to keep only `a` silently.
