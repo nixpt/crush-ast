@@ -1111,6 +1111,23 @@ impl Resolver<'_> {
     }
 }
 
+/// Call-meta key on a `has_key` / `map_get` call in an imported module whose file
+/// defines neither: it is the builtin, whatever the merged program holds. A
+/// file's own function of that name shadows the builtin in that file only
+/// (CRUSH-802), and the compiler sees one program, so it is decided here.
+pub(crate) const BUILTIN_PROBE_META: &str = "builtin_probe";
+
+/// Set [`BUILTIN_PROBE_META`] on `call`, a probe call of a module's file that
+/// names none of the file's functions or selective imports.
+fn mark_builtin_probe(call: &mut serde_json::Map<String, Value>) {
+    let meta = call
+        .entry("meta")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.insert(BUILTIN_PROBE_META.to_string(), Value::Bool(true));
+    }
+}
+
 /// Rewrite the calls in `func` that name module functions (see
 /// [`rewrite_value`]).
 fn rewrite_function(
@@ -1200,11 +1217,20 @@ fn rewrite_value(
             let ty = obj.get("type").and_then(Value::as_str).map(str::to_string);
             match ty.as_deref() {
                 Some("Call") | Some("Spawn") => {
-                    if let Some(name) = obj.get("function").and_then(Value::as_str)
-                        && !locals.contains(name)
-                        && let Some(m) = scope.bare(name, modules)
-                    {
-                        obj.insert("function".to_string(), Value::String(m));
+                    if let Some(name) = obj.get("function").and_then(Value::as_str) {
+                        match scope.bare(name, modules) {
+                            Some(m) if !locals.contains(name) => {
+                                obj.insert("function".to_string(), Value::String(m));
+                            }
+                            // The root file's calls need no mark: every other
+                            // file's functions are merged under mangled names.
+                            None if scope.own.is_some()
+                                && matches!(name, "has_key" | "map_get") =>
+                            {
+                                mark_builtin_probe(obj);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Some("Var") => {
