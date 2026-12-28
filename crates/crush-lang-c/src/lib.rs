@@ -1,9 +1,10 @@
 use anyhow::Result;
 use crush_cast::{self as ast, CastType, Expression, Statement};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
+mod scope;
 pub mod sdk;
 use crush_walker_core::{BaseWalker, Walker};
 
@@ -32,9 +33,14 @@ impl Walker for CWalker {
         let mut main_body = Vec::new();
 
         let mut visitor = Visitor {
-            base: BaseWalker::new(source),
+            base: BaseWalker::with_renames(
+                source,
+                scope::resolve(root_node, std::str::from_utf8(source)?),
+            ),
             functions: &mut functions,
             file_name: &self.file_name,
+            floats: HashSet::new(),
+            returns_float: false,
         };
 
         for child in root_node.children(&mut root_node.walk()) {
@@ -69,9 +75,19 @@ struct Visitor<'a> {
     base: BaseWalker<'a>,
     functions: &'a mut HashMap<String, ast::Function>,
     file_name: &'a str,
+    /// `float`/`double` variables, and arrays of them, of the function being
+    /// lowered (and at file scope).
+    floats: HashSet<String>,
+    returns_float: bool,
 }
 
 impl<'a> Visitor<'a> {
+    fn is_float_type(&self, decl: Node) -> bool {
+        decl.child_by_field_name("type")
+            .and_then(|t| self.base.text(t).ok())
+            .is_some_and(|t| t.split_whitespace().any(|w| w == "float" || w == "double"))
+    }
+
     fn visit_statement(&mut self, node: Node) -> Result<Vec<Statement>> {
         let meta = self.base.create_meta(node, "c", self.file_name);
         match node.kind() {
@@ -79,6 +95,12 @@ impl<'a> Visitor<'a> {
                 let decl = node.child_by_field_name("declarator").unwrap();
                 let name = self.extract_name_from_declarator(decl)?.to_string();
 
+                let file_floats = self.floats.clone();
+                // `double f()`; a `double *f()` declarator returns a pointer.
+                self.returns_float =
+                    self.is_float_type(node) && decl.kind() == "function_declarator";
+                // `f(3)` for `double x` passes 3.0.
+                let mut conversions = Vec::new();
                 let mut params = Vec::new();
                 if let Some(params_node) = decl.child_by_field_name("parameters") {
                     for p_decl in params_node.children(&mut params_node.walk()) {
@@ -86,12 +108,29 @@ impl<'a> Visitor<'a> {
                             && let Some(p_var_decl) = p_decl.child_by_field_name("declarator") {
                                 params
                                     .push((self.base.text(p_var_decl)?.to_string(), CastType::Any));
+                                let name = self.base.text(p_var_decl)?.to_string();
+                                self.floats.remove(&name);
+                                if p_var_decl.kind() == "identifier" && self.is_float_type(p_decl) {
+                                    self.floats.insert(name.clone());
+                                    let value = to_float(Expression::Var {
+                                        name: name.clone(),
+                                        meta: meta.clone(),
+                                    });
+                                    conversions.push(Statement::Assign {
+                                        target: name,
+                                        value,
+                                        meta: meta.clone(),
+                                    });
+                                }
                             }
                     }
                 }
 
                 let body_node = node.child_by_field_name("body").unwrap();
-                let body = self.visit_block(body_node)?;
+                conversions.extend(self.visit_block(body_node)?);
+                let body = conversions;
+                self.floats = file_floats;
+                self.returns_float = false;
                 self.functions.insert(
                     name,
                     ast::Function {
@@ -104,6 +143,20 @@ impl<'a> Visitor<'a> {
                 Ok(vec![])
             }
             "declaration" => {
+                // A static local keeps its value between calls; lowered as a
+                // plain local it started over each time.
+                if inside_function(node)
+                    && node.children(&mut node.walk()).any(|c| {
+                        c.kind() == "storage_class_specifier"
+                            && self.base.text(c).is_ok_and(|t| t == "static")
+                    })
+                {
+                    anyhow::bail!(
+                        "C `static` local variable is not supported yet (line {}): `{}`",
+                        node.start_position().row + 1,
+                        self.base.text(node)?.chars().take(60).collect::<String>()
+                    );
+                }
                 let mut decls = Vec::new();
                 for child in node.children(&mut node.walk()) {
                     if child.kind() == "init_declarator" {
@@ -159,6 +212,29 @@ impl<'a> Visitor<'a> {
                             meta: meta.clone(),
                         });
                     }
+                let is_float = self.is_float_type(node);
+                for decl in &mut decls {
+                    let Statement::VarDecl { name, value, .. } = decl else {
+                        continue;
+                    };
+                    if !is_float || !self.declares_value(node, name) {
+                        self.floats.remove(name);
+                        continue;
+                    }
+                    self.floats.insert(name.clone());
+                    let null = Expression::NullLiteral {
+                        meta: HashMap::new(),
+                    };
+                    *value = match std::mem::replace(value, null) {
+                        Expression::ArrayLiteral { elements, meta } => Expression::ArrayLiteral {
+                            elements: elements.into_iter().map(to_float).collect(),
+                            meta,
+                        },
+                        // `double x;` has no value yet.
+                        unset @ Expression::NullLiteral { .. } => unset,
+                        value => to_float(value),
+                    };
+                }
                 Ok(decls)
             }
             "expression_statement" => {
@@ -229,7 +305,12 @@ impl<'a> Visitor<'a> {
             "return_statement" => {
                 let value = if let Some(expr) = node.child(1) {
                     if expr.kind() != ";" {
-                        Some(self.visit_expression(expr)?)
+                        let value = self.visit_expression(expr)?;
+                        Some(if self.returns_float {
+                            to_float(value)
+                        } else {
+                            value
+                        })
                     } else {
                         None
                     }
@@ -386,6 +467,7 @@ impl<'a> Visitor<'a> {
                 // values is the default.
                 let mut cases: Vec<(Vec<Expression>, Vec<Statement>)> = Vec::new();
                 let mut grouped: Vec<Expression> = Vec::new();
+                let mut grouped_default = false;
 
                 for child in body_node.children(&mut body_node.walk()) {
                     match child.kind() {
@@ -427,15 +509,20 @@ impl<'a> Visitor<'a> {
                                 // A grouped label with no body of its own.
                                 // An empty trailing case matches nothing,
                                 // like gcc.
-                                if let Some(v) = own_val {
-                                    grouped.push(v);
+                                match own_val {
+                                    Some(v) => grouped.push(v),
+                                    None => grouped_default = true,
                                 }
                             } else {
+                                let mut values = std::mem::take(&mut grouped);
+                                match own_val {
+                                    Some(v) => values.push(v),
+                                    None => grouped_default = true,
+                                }
                                 // `case 1: default: body` — the default
                                 // already covers every grouped value.
-                                let mut values = std::mem::take(&mut grouped);
-                                if let Some(v) = own_val {
-                                    values.push(v);
+                                if std::mem::take(&mut grouped_default) {
+                                    values.clear();
                                 }
                                 cases.push((values, case_body));
                             }
@@ -514,105 +601,53 @@ impl<'a> Visitor<'a> {
                     }
                 }
 
-                // Build if-else chain from the cases
-                // For each case with values: if (switch_cond == v0 ||
-                // switch_cond == v1 …) { stmts }
-                // For the default case (no values): else { stmts }
-                let first = &cases[0];
-                let mut result_stmts: Vec<Statement> = Vec::new();
-
-                if !first.0.is_empty() {
-                    // First case: if (switch_cond == val1) { body1 }
-                    let mut else_chain: Option<Vec<Statement>> = None;
-                    // Build from the end
-                    for (i, (values, case_body)) in cases.iter().enumerate().rev() {
-                        if !values.is_empty() {
-                            let mut condition = Expression::BinaryOp {
-                                operator: "==".to_string(),
-                                left: Box::new(switch_cond.clone()),
-                                right: Box::new(values[0].clone()),
-                                meta: meta.clone(),
-                            };
-                            for val in &values[1..] {
-                                condition = Expression::BinaryOp {
-                                    operator: "||".to_string(),
-                                    left: Box::new(condition),
-                                    right: Box::new(Expression::BinaryOp {
-                                        operator: "==".to_string(),
-                                        left: Box::new(switch_cond.clone()),
-                                        right: Box::new(val.clone()),
-                                        meta: meta.clone(),
-                                    }),
-                                    meta: meta.clone(),
-                                };
-                            }
-                            let if_stmt = Statement::If {
-                                condition,
-                                then_body: case_body.clone(),
-                                else_body: else_chain.take(),
-                                meta: meta.clone(),
-                            };
-                            if i == 0 {
-                                result_stmts.push(if_stmt);
-                            } else {
-                                else_chain = Some(vec![if_stmt]);
-                            }
-                        } else {
-                            // Default case — becomes the innermost else_body
-                            else_chain = Some(case_body.clone());
-                        }
-                    }
-                    // If there's a leftover else_chain from default not consumed by if-building
-                    if let Some(default_body) = else_chain {
-                        // It becomes a standalone block after the last if
-                        result_stmts.extend(default_body);
-                    }
-                } else {
-                    // First case is default — just emit it
-                    result_stmts.extend(first.1.clone());
-                    // Then handle remaining cases as if-else
-                    let remaining = &cases[1..];
-                    if !remaining.is_empty() {
-                        let mut else_chain: Option<Vec<Statement>> = None;
-                        for (i, (values, case_body)) in remaining.iter().enumerate().rev() {
-                            if !values.is_empty() {
-                                let mut condition = Expression::BinaryOp {
-                                    operator: "==".to_string(),
-                                    left: Box::new(switch_cond.clone()),
-                                    right: Box::new(values[0].clone()),
-                                    meta: meta.clone(),
-                                };
-                                for val in &values[1..] {
-                                    condition = Expression::BinaryOp {
-                                        operator: "||".to_string(),
-                                        left: Box::new(condition),
-                                        right: Box::new(Expression::BinaryOp {
-                                            operator: "==".to_string(),
-                                            left: Box::new(switch_cond.clone()),
-                                            right: Box::new(val.clone()),
-                                            meta: meta.clone(),
-                                        }),
-                                        meta: meta.clone(),
-                                    };
-                                }
-                                let if_stmt = Statement::If {
-                                    condition,
-                                    then_body: case_body.clone(),
-                                    else_body: else_chain.take(),
-                                    meta: meta.clone(),
-                                };
-                                if i == 0 {
-                                    result_stmts.push(if_stmt);
-                                } else {
-                                    else_chain = Some(vec![if_stmt]);
-                                }
-                            } else {
-                                else_chain = Some(case_body.clone());
-                            }
-                        }
-                    }
+                // One if / else-if chain over the labelled cases in source
+                // order. `default` is the final `else` wherever it is
+                // written: C tests every label before taking it. The value
+                // goes into a temporary, so `switch (i++)` runs once.
+                let subject = format!(
+                    "__crush_switch_{}_{}",
+                    node.start_position().row + 1,
+                    node.start_position().column + 1
+                );
+                let mut chain: Option<Vec<Statement>> = None;
+                if let Some(i) = cases.iter().position(|(values, _)| values.is_empty()) {
+                    chain = Some(cases.remove(i).1);
                 }
-                Ok(result_stmts)
+                for (values, body) in cases.into_iter().rev() {
+                    let condition = values
+                        .into_iter()
+                        .map(|value| Expression::BinaryOp {
+                            operator: "==".to_string(),
+                            left: Box::new(Expression::Var {
+                                name: subject.clone(),
+                                meta: meta.clone(),
+                            }),
+                            right: Box::new(value),
+                            meta: meta.clone(),
+                        })
+                        .reduce(|left, right| Expression::BinaryOp {
+                            operator: "||".to_string(),
+                            left: Box::new(left),
+                            right: Box::new(right),
+                            meta: meta.clone(),
+                        })
+                        .expect("a case without values is the default, removed above");
+                    chain = Some(vec![Statement::If {
+                        condition,
+                        then_body: body,
+                        else_body: chain.take(),
+                        meta: meta.clone(),
+                    }]);
+                }
+                let mut out = vec![Statement::VarDecl {
+                    name: subject,
+                    value: switch_cond,
+                    type_hint: CastType::Any,
+                    meta: meta.clone(),
+                }];
+                out.extend(chain.unwrap_or_default());
+                Ok(out)
             }
             "compound_statement" => self.visit_block(node),
             // Nothing to run: comments, `#include`, empty statements, and type
@@ -636,6 +671,26 @@ impl<'a> Visitor<'a> {
                 node.start_position().row + 1
             ),
         }
+    }
+
+    /// Does `decl` declare `name` as a plain variable or an array, not as a
+    /// pointer or a function?
+    fn declares_value(&self, decl: Node, name: &str) -> bool {
+        decl.children(&mut decl.walk())
+            .map(|c| match c.kind() {
+                "init_declarator" => c.child_by_field_name("declarator").unwrap_or(c),
+                _ => c,
+            })
+            .any(|c| {
+                matches!(c.kind(), "identifier" | "array_declarator")
+                    && self
+                        .extract_name_from_declarator(c)
+                        .is_ok_and(|n| n == name)
+            })
+    }
+
+    fn is_float_var(&self, target: &Expression) -> bool {
+        matches!(target, Expression::Var { name, .. } if self.floats.contains(name))
     }
 
     fn visit_block_or_statement(&mut self, node: Node) -> Result<Vec<Statement>> {
@@ -700,6 +755,7 @@ impl<'a> Visitor<'a> {
             let index =
                 self.visit_expression(left_node.child_by_field_name("index").unwrap())?;
             let value = match op_str {
+                "=" if self.is_float_var(&target) => to_float(right_expr),
                 "=" => right_expr,
                 _ => Expression::BinaryOp {
                     operator: op_str.trim_end_matches('=').to_string(),
@@ -728,6 +784,7 @@ impl<'a> Visitor<'a> {
         let name = self.base.text(left_node)?.to_string();
 
         let value = match op_str {
+            "=" if self.floats.contains(&name) => to_float(right_expr),
             "=" => right_expr,
             _ => Expression::BinaryOp {
                 operator: op_str.trim_end_matches('=').to_string(),
@@ -783,8 +840,11 @@ impl<'a> Visitor<'a> {
                         meta,
                     })
                 } else {
+                    // `5L` is the same number; `u` changes the arithmetic
+                    // and stays refused.
+                    let digits = text.trim_end_matches(['l', 'L']);
                     Ok(Expression::IntLiteral {
-                        value: self.base.extract_int_literal(node)?,
+                        value: BaseWalker::parse_prefixed_int(digits)?,
                         meta,
                     })
                 }
@@ -1073,12 +1133,16 @@ impl<'a> Visitor<'a> {
                     declarator.start_position().row + 1
                 )
             })?;
-            let n: usize = self.base.text(size)?.parse().map_err(|_| {
+            let bad_size = || {
                 anyhow::anyhow!(
                     "array size must be an integer literal (line {})",
                     size.start_position().row + 1
                 )
-            })?;
+            };
+            let n = BaseWalker::parse_prefixed_int(self.base.text(size)?)
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(bad_size)?;
             return Ok(Expression::ArrayLiteral {
                 elements: vec![
                     Expression::IntLiteral {
@@ -1218,6 +1282,10 @@ impl<'a> Visitor<'a> {
     }
 }
 
+fn inside_function(node: Node) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent()).any(|n| n.kind() == "function_definition")
+}
+
 /// `cond ? 1 : 0` — C truth values are ints.
 fn bool_to_int(cond: Expression, meta: &HashMap<String, serde_json::Value>) -> Expression {
     Expression::Call {
@@ -1263,6 +1331,30 @@ fn c_not(x: Expression, meta: &HashMap<String, serde_json::Value>) -> Expression
             },
         ],
         meta: meta.clone(),
+    }
+}
+
+/// The implicit conversion to `double`: `double x = 7;` holds 7.0, so `x / 2`
+/// is 3.5. An int left as it is made that an int division.
+fn to_float(value: Expression) -> Expression {
+    match value {
+        Expression::FloatLiteral { .. } => value,
+        Expression::IntLiteral { value, meta } => Expression::FloatLiteral {
+            value: value as f64,
+            meta,
+        },
+        value => {
+            let meta = HashMap::new();
+            Expression::BinaryOp {
+                operator: "*".to_string(),
+                left: Box::new(value),
+                right: Box::new(Expression::FloatLiteral {
+                    value: 1.0,
+                    meta: meta.clone(),
+                }),
+                meta,
+            }
+        }
     }
 }
 
