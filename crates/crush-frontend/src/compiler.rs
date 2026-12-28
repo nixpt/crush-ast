@@ -892,6 +892,23 @@ impl Compiler {
         }
     }
 
+    /// Make the names a `match` arm's pattern binds locals for the arm, so a
+    /// function of the same name, maybe another file's, never takes them
+    /// (#807). Returns the names to remove after the arm.
+    #[inline(never)]
+    fn declare_pattern_bindings(&mut self, pattern: &Pattern) -> Vec<String> {
+        match pattern {
+            Pattern::Identifier { name } if self.declared_vars.insert(name.clone()) => {
+                vec![name.clone()]
+            }
+            Pattern::Struct { fields, .. } => fields
+                .iter()
+                .flat_map(|(_, sub)| self.declare_pattern_bindings(sub))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn compile_pattern(
         &mut self,
         pattern: &Pattern,
@@ -1401,8 +1418,14 @@ impl Compiler {
                     meta,
                 ));
 
+                // The error variable is a local of the handler: a function of
+                // that name, maybe another file's, never takes it (#807).
+                let added = self.declared_vars.insert(error_var.clone());
                 for s in handler {
                     self.compile_stmt(s, instrs)?;
+                }
+                if added {
+                    self.declared_vars.remove(error_var);
                 }
 
                 let end_label = instrs.len();
@@ -2259,9 +2282,17 @@ impl Compiler {
                         serde_json::json!({"name": "arr_get", "argc": 2}),
                         meta,
                     ));
-                } else if function == "has_key" || function == "map_get" {
+                } else if (function == "has_key" || function == "map_get")
+                    && (meta.contains_key(crate::import_system::BUILTIN_PROBE_META)
+                        || !self.local_functions.contains(function))
+                {
                     // CRUSH-347: has_key(m, k) / map_get(m, k, default),
-                    // lowered to cap_call. Out of line + #[inline(never)]:
+                    // lowered to cap_call. A function or variable of that
+                    // name shadows the builtin in its own file (CRUSH-802; a
+                    // variable was taken by `call_value` above): the names
+                    // were free before 0.15 and packages define them. An
+                    // imported module's builtin call carries a mark, so another
+                    // file's function cannot take it. Out of line + #[inline(never)]:
                     // this chain is recursive and its debug-build frame is
                     // close to the deep-nesting test's 16 MiB limit — growing
                     // it overflowed deep-nesting-compile on CI. Keep new
@@ -3020,6 +3051,11 @@ impl Compiler {
                 if self.declared_vars.contains(function.as_str()) {
                     self.check_lambda_capture(function)?;
                     instrs.push(self.create_typed_instr(OpCode::Load(function.clone()), meta)?);
+                } else if meta.contains_key(crate::import_system::BUILTIN_PROBE_META) {
+                    // A module's builtin probe: there is no function to run,
+                    // and SPAWN resolving the name would find another file's
+                    // (CRUSH-802).
+                    bail!("`{function}` is a built-in, not a function; it can't be spawned");
                 } else if let Some(&arity) = self.function_arity.get(function.as_str()) {
                     instrs.push(self.create_instr(
                         "make_closure",
@@ -3406,6 +3442,7 @@ impl Compiler {
 
                     let mut current_fail_jumps = Vec::new();
                     self.compile_pattern(&arm.pattern, &temp_var, instrs, &mut current_fail_jumps)?;
+                    let bindings = self.declare_pattern_bindings(&arm.pattern);
 
                     if arm.body.is_empty() {
                         instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
@@ -3427,6 +3464,10 @@ impl Compiler {
                                 meta,
                             ));
                         }
+                    }
+
+                    for name in &bindings {
+                        self.declared_vars.remove(name);
                     }
 
                     end_jumps.push(instrs.len());
