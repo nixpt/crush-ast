@@ -11,6 +11,230 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.44] - 2026-12-28
+
+- Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
+- fix(rust): a labelled break or continue is refused unless it names the innermost loop
+
+
+
+## [0.15.43] - 2026-12-28
+
+- Merge origin/main into fix/python-exception-text (merge-bump, before the version bump)
+- fix(python): a raise runs its argument once, and print(e) shows the message
+
+
+
+## [0.15.42] - 2026-12-28
+
+- Merge origin/main into fix/go-println-spaces (merge-bump, before the version bump)
+- fix(go): fmt.Println puts spaces between its operands, fmt.Print writes no newline
+
+
+
+## [0.15.41] - 2026-12-28
+
+- Merge origin/main into fix/floormod-overflow (merge-bump, before the version bump)
+- fix(vm,aot): floor division and modulo match CPython at the edges
+
+
+
+## [0.15.40] - 2026-12-28
+
+- Merge origin/main into fix/js-compound-target-once (merge-bump, before the version bump)
+- fix(js): a compound assignment never runs its target twice
+
+
+
+## [0.15.39] - 2026-12-28
+
+- Merge origin/main into fix/rust-not-int (merge-bump, before the version bump)
+- fix(rust): `!` on an integer flips its bits, not a truth test
+
+
+
+## [0.15.38] - 2026-12-28
+
+- Merge origin/main into fix/pkg-site-own-output (merge-bump, before the version bump)
+- fix(pkg): rebuilding a site capsule leaves the previous one out
+
+
+
+## [0.15.37] - 2026-12-28
+
+- Merge origin/main into fix/pkg-pack-contents (merge-bump, before the version bump)
+- fix(pkg): pack leaves out its own archive and packs from any directory
+
+
+
+## [0.15.36] - 2026-12-28
+
+- Merge origin/main into fix/go-string-escapes (merge-bump, before the version bump)
+- fix(go): string escapes are decoded
+
+
+
+## [0.15.35] - 2026-12-28
+
+- Merge origin/main into fix/go-assignment (merge-bump, before the version bump)
+- fix(go): x += e adds, and a, b = b, a swaps
+
+
+
+## [0.15.34] - 2026-12-28
+
+- Merge origin/main into fix/c-static-local (merge-bump, before the version bump)
+- fix(c): a static local is refused, not treated as a plain local
+
+
+
+## [0.15.33] - 2026-12-28
+
+- Merge origin/main into fix/c-go-int-literals (merge-bump, before the version bump)
+- fix(c,go): integer literals keep their base: 010 is 8, not 10
+
+
+
+## [0.15.32] - 2026-12-28
+
+- Merge origin/main into fix/c-switch-default (merge-bump, before the version bump)
+- fix(c): switch picks the right case wherever default is written
+
+
+
+## [0.15.31] - 2026-12-28
+
+- Merge origin/main into fix/return-bitnot (merge-bump, before the version bump)
+- fix(parser): `return ~x` returns the value, not null
+
+
+
+## [0.15.30] - 2026-12-28
+
+- Merge origin/main into fix/python-and-or-value (merge-bump, before the version bump)
+- test(python): keep closures out of the corpus the AOT backends share
+- Merge branch 'fix/python-walrus' into fix/python-and-or-value
+- fix(python): `and` and `or` yield an operand, not a bool
+
+
+
+## [0.15.29] - 2026-12-28
+
+- Merge origin/main into fix/python-walrus (merge-bump, before the version bump)
+- test(sdk): the walrus compiles; pin the assignment contract with its own program
+- fix(python): `x := v` stores in x and has its value
+
+
+
+## [0.15.28] - 2026-12-28
+
+- Merge origin/main into fix/c-block-scope (merge-bump, before the version bump)
+- fix(c): a variable declared in an inner block leaves the outer one alone
+
+
+
+## [0.15.27] - 2026-12-28
+
+- Merge origin/main into fix/go-block-scope (merge-bump, before the version bump)
+- fix(go): a variable declared in an inner block leaves the outer one alone
+
+
+
+## [0.15.26] - 2026-12-28
+
+- Merge origin/main into fix/go-var-zero-values (merge-bump, before the version bump)
+- fix(go): var x int starts at 0, not null
+
+
+
+## [0.15.25] - 2026-12-28
+
+- Merge origin/main into fix/c-double-conversion (merge-bump, before the version bump)
+- fix(c): an int stored in a double becomes a double
+
+
+
+## [0.15.24] - 2026-12-28
+
+- Merge origin/main into fix/c-assignment-value (merge-bump, before the version bump)
+- fix(c): an assignment used as a value yields the stored value
+
+
+
+## [0.15.23] - 2026-12-28
+
+- Merge origin/main into agent/panini/CRUSH-807-local-callee (merge-bump, before the version bump)
+- Merge #758's re-head (main v0.15.21) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main v0.15.16) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main f7a5848d) into agent/panini/CRUSH-807-local-callee
+- fix(frontend): refuse spawning a module's builtin probe (#807)
+- fix(frontend): a local holding a function is never taken by another file's function (#807)
+
+
+
+## [0.15.22] - 2026-12-28
+
+- Merge origin/main (v0.15.21) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main (v0.15.16) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- fix(frontend): keep has_key/map_get shadowing inside its own file (CRUSH-802)
+- fix(frontend): a file's own has_key or map_get shadows the builtin (CRUSH-802)
+
+
+
+- fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
+  the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
+  per file: an imported module's calls stay the builtin unless that module has its own.
+- fix(frontend): a local or parameter holding a function is called through its value even when
+  another file has a function of that name; `let start = f; start(5)` in a module no longer calls
+  the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
+  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
+  importing file's function.
+
+## [0.15.21] - 2026-12-28
+
+- Merge origin/main into fix/web-stray-provide-lang (merge-bump, before the version bump)
+- fix(crush-web): a stray provide_lang doesn't end the session
+
+
+
+## [0.15.20] - 2026-12-28
+
+- Merge origin/main into fix/web-eprint (merge-bump, before the version bump)
+- feat(crush-web): results carry io.eprint's text as stderr
+
+
+
+## [0.15.19] - 2026-12-28
+
+- Merge origin/main into fix/wasm32-index-wrap (merge-bump, before the version bump)
+- fix(vm,sdk): numbers of 2^32 and up don't wrap on wasm32
+
+
+
+## [0.15.18] - 2026-12-28
+
+- Merge origin/main into fix/web-deep-nesting (merge-bump, before the version bump)
+- fix(crush-web): deeply nested source is a compile error, not a dead module
+
+
+
+## [0.15.17] - 2026-12-28
+
+- Merge origin/main into agent/vedvyas/pad-width-bytes
+- fix(stdlib): count pad width in bytes against the allocation cap
+
+
+
+- `str.pad_left` / `str.pad_right`: the pad width is now counted in bytes against the 64 MiB allocation cap, as `str.repeat` does; a wide pad character that would go over the cap is an error.
+
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
