@@ -15,6 +15,50 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 - CAST is 0.2.0; a reader refuses a CAST file with a newer minor (0.x carries no compatibility promise).
 
+## [0.15.21] - 2026-12-28
+
+- Merge origin/main into fix/web-stray-provide-lang (merge-bump, before the version bump)
+- fix(crush-web): a stray provide_lang doesn't end the session
+
+
+
+## [0.15.20] - 2026-12-28
+
+- Merge origin/main into fix/web-eprint (merge-bump, before the version bump)
+- feat(crush-web): results carry io.eprint's text as stderr
+
+
+
+## [0.15.19] - 2026-12-28
+
+- Merge origin/main into fix/wasm32-index-wrap (merge-bump, before the version bump)
+- fix(vm,sdk): numbers of 2^32 and up don't wrap on wasm32
+
+
+
+## [0.15.18] - 2026-12-28
+
+- Merge origin/main into fix/web-deep-nesting (merge-bump, before the version bump)
+- fix(crush-web): deeply nested source is a compile error, not a dead module
+
+
+
+## [0.15.17] - 2026-12-28
+
+- Merge origin/main into agent/vedvyas/pad-width-bytes
+- fix(stdlib): count pad width in bytes against the allocation cap
+
+
+
+- `str.pad_left` / `str.pad_right`: the pad width is now counted in bytes against the 64 MiB allocation cap, as `str.repeat` does; a wide pad character that would go over the cap is an error.
+
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
 ## [0.15.15] - 2026-12-26
 
 - Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
