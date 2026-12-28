@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.25] - 2026-12-28
+
+- Merge origin/main into fix/c-double-conversion (merge-bump, before the version bump)
+- fix(c): an int stored in a double becomes a double
+
+
+
 ## [0.15.24] - 2026-12-28
 
 - Merge origin/main into fix/c-assignment-value (merge-bump, before the version bump)
