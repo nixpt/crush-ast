@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.18] - 2026-12-28
+
+- Merge origin/main into fix/web-deep-nesting (merge-bump, before the version bump)
+- fix(crush-web): deeply nested source is a compile error, not a dead module
+
+
+
 ## [0.15.17] - 2026-12-28
 
 - Merge origin/main into agent/vedvyas/pad-width-bytes
