@@ -354,7 +354,8 @@ fn comment_style(lang: &str) -> CommentStyle {
 
 /// `#` starts a Bash/Zsh comment only where a word could start: at the
 /// body's opening brace, after whitespace, or after a word separator.
-/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count).
+/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count). The
+/// caller rules out `${…}`, where `#` never starts a comment.
 fn hash_starts_a_word(prev: Option<char>) -> bool {
     match prev {
         None => true,
@@ -1156,6 +1157,10 @@ impl Lexer {
         let comments = comment_style(lang);
         let mut body = String::new();
         let mut depth: usize = 1;
+        // Depths at which a shell `${` opened. Inside a parameter expansion
+        // `#` is an operator or plain text (`${#x}`, `${x:-a #b}`), never a
+        // comment.
+        let mut expansions: Vec<usize> = Vec::new();
         // The last character scanned outside a string or comment, for the
         // word-start check `CommentStyle::HashAtWordStart` needs.
         let mut prev: Option<char> = None;
@@ -1164,11 +1169,17 @@ impl Lexer {
             match ch {
                 '{' => {
                     depth += 1;
+                    if comments == CommentStyle::HashAtWordStart && prev == Some('$') {
+                        expansions.push(depth);
+                    }
                     body.push(ch);
                     self.advance();
                     prev = Some(ch);
                 }
                 '}' => {
+                    if expansions.last() == Some(&depth) {
+                        expansions.pop();
+                    }
                     depth -= 1;
                     if depth == 0 {
                         self.advance();
@@ -1200,7 +1211,9 @@ impl Lexer {
                     prev = None;
                 }
                 '#' if comments == CommentStyle::Hash
-                    || (comments == CommentStyle::HashAtWordStart && hash_starts_a_word(prev)) =>
+                    || (comments == CommentStyle::HashAtWordStart
+                        && expansions.is_empty()
+                        && hash_starts_a_word(prev)) =>
                 {
                     self.consume_line_comment(&mut body);
                     prev = None;
