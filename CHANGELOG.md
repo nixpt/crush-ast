@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.40] - 2026-12-28
+
+- Merge origin/main into fix/js-compound-target-once (merge-bump, before the version bump)
+- fix(js): a compound assignment never runs its target twice
+
+
+
 ## [0.15.39] - 2026-12-28
 
 - Merge origin/main into fix/rust-not-int (merge-bump, before the version bump)
