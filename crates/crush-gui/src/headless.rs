@@ -274,6 +274,15 @@ impl HeadlessApp {
         self.dispatch(root, DomEventData::KeyDown(Self::key_event(key)))
     }
 
+    /// Keep applying the program's requests until it ends by itself: for a
+    /// program that polls with `ui.next_event(timeout_ms)`, whose every wait
+    /// would otherwise look like "blocked for an event".
+    pub fn wait_end(&mut self) {
+        while self.is_running() {
+            self.settle();
+        }
+    }
+
     /// Close the window: the program gets `close` and should end.
     pub fn close(&mut self) {
         self.events.send(UiEvent::close());

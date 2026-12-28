@@ -9,13 +9,15 @@ use crush_vm::vm::{MapStore, Value};
 /// are the empty string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiEvent {
-    /// `"click"`, `"input"`, `"submit"`, `"key"` or `"close"`.
+    /// `"click"`, `"input"`, `"submit"`, `"key"` (a key went down),
+    /// `"keyup"` (it came up) or `"close"`.
     pub kind: String,
     /// The `id` of the element the event happened on, or `""`.
     pub id: String,
     /// The text of an `input` / `submit` event, or `""`.
     pub value: String,
-    /// The key of a `key` event (`"Enter"`, `"Escape"`, `"a"`, …), or `""`.
+    /// The key of a `key` or `keyup` event (`"Enter"`, `"Escape"`, `"a"`,
+    /// …), or `""`.
     pub key: String,
 }
 
@@ -43,6 +45,11 @@ impl UiEvent {
 
     pub fn key(key: &str) -> Self {
         Self::new("key", "", "", key)
+    }
+
+    /// A key came up. Only backends that see releases send it (noonoo).
+    pub fn key_up(key: &str) -> Self {
+        Self::new("keyup", "", "", key)
     }
 
     pub fn close() -> Self {

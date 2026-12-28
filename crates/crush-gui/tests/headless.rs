@@ -188,6 +188,33 @@ print(ui.next_event().kind);
     assert_eq!(app.outcome(), Some(&Ok(RunEnd::Finished)));
 }
 
+#[test]
+fn next_event_with_a_timeout_answers_null_when_nothing_happens() {
+    let src = r#"
+ui.render("<p>wait</p>");
+print(ui.next_event(0) == null);
+print(ui.next_event(20) == null);
+"#;
+    let mut app = HeadlessApp::start(Source::Text(src.into()), ui());
+    app.wait_end();
+    assert_eq!(app.output(), "true\ntrue\n");
+    assert_eq!(app.outcome(), Some(&Ok(RunEnd::Finished)));
+}
+
+#[test]
+fn next_event_refuses_a_timeout_that_is_not_a_number() {
+    let src = r#"
+ui.render("<p>x</p>");
+let ev = ui.next_event("soon");
+"#;
+    let mut app = HeadlessApp::start(Source::Text(src.into()), ui());
+    app.wait_end();
+    match app.outcome() {
+        Some(Err(message)) => assert!(message.contains("timeout_ms must be a number"), "{message}"),
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
 // ---- the grant -------------------------------------------------------------
 
 const NEEDS_UI: &str = r#"

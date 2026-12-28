@@ -8,6 +8,7 @@
 //! * [`backend`] - [`UiBackend`], the seam every backend implements.
 //! * [`desktop`] - the arniko window.
 //! * [`headless`] - a window-less DOM for tests.
+//! * `noonoo` (feature `noonoo`) - the noonoo window.
 //! * [`run`] - compile, preflight and run a program.
 
 pub mod backend;
@@ -16,6 +17,8 @@ pub mod components;
 pub mod desktop;
 pub mod event;
 pub mod headless;
+#[cfg(feature = "noonoo")]
+pub mod noonoo;
 mod page;
 pub mod run;
 

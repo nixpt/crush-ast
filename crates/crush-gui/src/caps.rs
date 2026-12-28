@@ -7,6 +7,7 @@
 //! grant means the same thing on every backend.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crush_lang_sdk::caps::value_as_text;
 use crush_vm::vm::Value;
@@ -81,6 +82,23 @@ fn need(args: &[Value], name: &str, min: usize, max: usize, usage: &str) -> Resu
     }
 }
 
+/// The optional timeout of `ui.next_event`: `None` to block (no argument,
+/// `null`, or a negative number), else milliseconds (`0` polls).
+fn timeout_ms(args: &[Value]) -> Result<Option<u64>, String> {
+    match args.first() {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Int(ms)) => Ok(u64::try_from(*ms).ok()),
+        // A negative number or infinity blocks; NaN falls through to the error.
+        Some(Value::Float(ms)) if !ms.is_nan() => {
+            Ok((ms.is_finite() && *ms >= 0.0).then_some(*ms as u64))
+        }
+        Some(other) => Err(format!(
+            "ui.next_event: timeout_ms must be a number of milliseconds, got {}",
+            value_as_text(other)
+        )),
+    }
+}
+
 fn str_result(s: String) -> Result<Option<Value>, String> {
     Ok(Some(Value::Str(s)))
 }
@@ -116,10 +134,21 @@ pub fn register(caps: &mut HostCaps, backend: Arc<dyn UiBackend>) {
     let b = backend.clone();
     add(
         "ui.next_event",
-        Some(0),
+        None,
         true,
         &["ui/event"],
-        Box::new(move |_| Ok(Some(b.next_event().to_value()))),
+        Box::new(move |args| {
+            need(&args, "ui.next_event", 0, 1, "([timeout_ms])")?;
+            match timeout_ms(&args)? {
+                // No timeout, or a negative one: block.
+                None => Ok(Some(b.next_event().to_value())),
+                // `null` when nothing happened in time.
+                Some(ms) => Ok(Some(
+                    b.next_event_timeout(Duration::from_millis(ms))
+                        .map_or(Value::Null, |event| event.to_value()),
+                )),
+            }
+        }),
     );
 
     let b = backend;
@@ -205,4 +234,24 @@ pub fn register(caps: &mut HostCaps, backend: Arc<dyn UiBackend>) {
             ))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_ms_reads_numbers_and_blocks_on_the_rest() {
+        assert_eq!(timeout_ms(&[]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Null]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Int(16)]), Ok(Some(16)));
+        assert_eq!(timeout_ms(&[Value::Int(0)]), Ok(Some(0)));
+        assert_eq!(timeout_ms(&[Value::Int(-1)]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Float(2.5)]), Ok(Some(2)));
+        assert_eq!(timeout_ms(&[Value::Float(-0.5)]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Float(f64::INFINITY)]), Ok(None));
+        assert_eq!(timeout_ms(&[Value::Float(f64::NEG_INFINITY)]), Ok(None));
+        assert!(timeout_ms(&[Value::Float(f64::NAN)]).is_err());
+        assert!(timeout_ms(&[Value::Str("16".into())]).is_err());
+    }
 }

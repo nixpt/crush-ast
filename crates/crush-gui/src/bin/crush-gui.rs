@@ -46,6 +46,12 @@ struct RunArgs {
     #[arg(long)]
     ui: bool,
 
+    /// What draws the window: `arniko` (the default) or `noonoo` (needs a
+    /// build with the `noonoo` feature). noonoo also reports key releases
+    /// (`keyup`) and printable keys.
+    #[arg(long, value_name = "NAME", default_value = "arniko", value_parser = ["arniko", "noonoo"])]
+    backend: String,
+
     /// Enable filesystem host capabilities, confined to --fs-root.
     #[arg(long)]
     fs: bool,
@@ -121,6 +127,16 @@ impl RunArgs {
     }
 }
 
+/// Run the window on this (the main) thread with the chosen backend.
+fn open_window(backend: &str, surface: crush_gui::SurfaceEnd) -> anyhow::Result<()> {
+    #[cfg(feature = "noonoo")]
+    if backend == "noonoo" {
+        return crush_gui::noonoo::run_window(surface);
+    }
+    let _ = backend;
+    desktop::run_window(surface)
+}
+
 fn main() -> ExitCode {
     let Commands::Run(args) = Cli::parse().command;
     crush_lang_sdk::theme::init_styling();
@@ -135,6 +151,13 @@ fn run(args: RunArgs) -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if args.backend == "noonoo" && !cfg!(feature = "noonoo") {
+        eprintln!(
+            "crush-gui: this build has no noonoo backend; build it with `cargo build -p crush-gui --features noonoo`"
+        );
+        return ExitCode::from(2);
+    }
+    let backend = args.backend.clone();
     let grants = args.grants();
     let source = Source::File(args.path.clone());
 
@@ -168,7 +191,7 @@ fn run(args: RunArgs) -> ExitCode {
 
     // Returns once the window is closed - or at once, without opening one,
     // when the program ends before ever rendering.
-    let window = desktop::run_window(surface);
+    let window = open_window(&backend, surface);
     // The program has been sent `close`; let it finish what it does after.
     let _ = program.join();
     match window {

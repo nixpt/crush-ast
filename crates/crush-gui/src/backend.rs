@@ -8,8 +8,10 @@
 //! directly if it has no thread of its own.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::event::UiEvent;
 
@@ -20,8 +22,8 @@ pub enum Request {
     Render(String),
     /// Set the window title.
     Title(String),
-    /// The program is blocked in `ui.next_event()` and has nothing more to
-    /// draw until it gets one. Surfaces may ignore this; the headless
+    /// The program is waiting in `ui.next_event()` (with or without a
+    /// timeout) and has nothing more to draw until it gets one. Surfaces may ignore this; the headless
     /// backend uses it to know a program has finished reacting.
     NextEvent,
 }
@@ -39,6 +41,15 @@ pub trait UiBackend: Send + Sync + 'static {
     /// `close` event — every time, never an error — so a loop that only
     /// checks for `close` always ends.
     fn next_event(&self) -> UiEvent;
+
+    /// Wait at most `timeout` for the next event: `None` when none came. A
+    /// zero timeout polls. After the surface is gone this returns `close`,
+    /// like [`UiBackend::next_event`]. A backend that cannot time out may
+    /// keep this default, which blocks.
+    fn next_event_timeout(&self, timeout: Duration) -> Option<UiEvent> {
+        let _ = timeout;
+        Some(self.next_event())
+    }
 }
 
 /// The program's end of a [`link`].
@@ -133,5 +144,74 @@ impl UiBackend for Link {
             self.closed.store(true, Ordering::SeqCst);
         }
         event
+    }
+
+    fn next_event_timeout(&self, timeout: Duration) -> Option<UiEvent> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Some(UiEvent::close());
+        }
+        let _ = self.send(Request::NextEvent);
+        let event = match self.events.lock() {
+            Ok(events) => match events.recv_timeout(timeout) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => UiEvent::close(),
+            },
+            Err(_) => UiEvent::close(),
+        };
+        if event.is_close() {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        Some(event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timeout_with_nothing_sent_is_none_then_events_arrive() {
+        let (program, surface) = link();
+        assert_eq!(program.next_event_timeout(Duration::from_millis(10)), None);
+        assert_eq!(
+            program.next_event_timeout(Duration::ZERO),
+            None,
+            "zero polls"
+        );
+        surface.events.send(UiEvent::key("ArrowUp"));
+        surface.events.send(UiEvent::key_up("ArrowUp"));
+        assert_eq!(
+            program.next_event_timeout(Duration::ZERO),
+            Some(UiEvent::key("ArrowUp"))
+        );
+        assert_eq!(
+            program.next_event_timeout(Duration::from_secs(5)),
+            Some(UiEvent::key_up("ArrowUp"))
+        );
+        // Every wait tells the surface the program is waiting.
+        assert_eq!(
+            surface
+                .requests
+                .try_iter()
+                .filter(|r| *r == Request::NextEvent)
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_timeout_after_the_surface_is_gone_is_close_every_time() {
+        let (program, surface) = link();
+        drop(surface);
+        assert_eq!(
+            program.next_event_timeout(Duration::from_secs(5)),
+            Some(UiEvent::close())
+        );
+        assert_eq!(
+            program.next_event_timeout(Duration::ZERO),
+            Some(UiEvent::close())
+        );
+        assert_eq!(program.next_event(), UiEvent::close());
     }
 }
