@@ -10,7 +10,7 @@
   program (`execute_with(..., { polyglot: "lower" })`, CRUSH-272: no grant, no
   executor) and one the walker can't lower, runs a `Session` granted `fs`
   that writes, reads and stats a file (#534: MemFs used to read
-  `SystemTime::now()`, which aborts wasm32 with "unreachable"), then publishes
+  `SystemTime::now()`, which aborts wasm32 with "unreachable"), compiles source nested far too deeply, then publishes
   window.__crushResults for scripts/browser_test.py.
 -->
 <html lang="en">
@@ -46,6 +46,22 @@ const LOWERED = `fn main() {
   print(n)
   print(len(xs))
 }
+`;
+// Numbers of 2^32 and up: `usize` is 32 bits here, and they used to wrap to 0.
+const BIG_NUMBERS = `let big = 4294967296
+try { print("abc"[big + 2]) } catch e { print("out of range") }
+try { print("añc"[big + 2]) } catch e { print("out of range") }
+print(str.substring("hello", 0, big))
+print("[" + str.substring("hello", big + 1, big + 4) + "]")
+print("[" + str.char_at("hello", big) + "]")
+print(collections.chunk([1, 2, 3], big))
+fs.write("a.txt", "l1\\nl2\\n")
+print(text.head("a.txt", big + 1))
+print(text.tail("a.txt", big + 1))
+let f = fs.open("a.txt", "r")
+print(bytes.len(fs.read_chunk(f, big)))
+fs.seek(f, big)
+print(bytes.len(fs.read_chunk(f, 10)))
 `;
 const REFUSED = `fn main() {
   @python {
@@ -86,13 +102,31 @@ if (new URLSearchParams(location.search).has("auto")) {
   } catch (e) {
     fsSession = { thrown: String(e) };
   }
+  // Source nested too deeply is a compile error, and the module still works
+  // afterwards: it used to overrun the wasm stack and trap on every later call.
+  const nest = (open, inner, close, n) => open.repeat(n) + inner + close.repeat(n);
+  const deep = [
+    `print(${nest("(", "1", ")", 5000)})\n`,
+    `let xs = ${nest("[", "1", "]", 5000)}\n`,
+    `let b = ${"!".repeat(5000)}true\n`,
+    `let b = ${nest("true || true && true == (!", "true", ")", 5000)}\n`,
+    `fn main() {\n${nest("if true {\n", "print(1)\n", "}\n", 5000)}}\n`,
+  ].map((src) => {
+    const attempt = (f) => { try { return f(); } catch (e) { return { thrown: String(e) }; } };
+    const { ok, error, thrown } = attempt(() => execute_with(src));
+    return { ok, error: (error ?? "").slice(0, 200), thrown, after: attempt(() => execute_with("print(1)\n")) };
+  });
+  const nested = execute_with(`print(${nest("(", "1", ")", 200)})\n`);
   window.__crushResults = {
     answers: ANSWERS,
     session: { reports, transcript: session.transcript() },
     executeWith: oneShot,
+    bigNumbers: execute_with(BIG_NUMBERS, { grants: ["fs"] }),
     lowered: execute_with(LOWERED, { polyglot: "lower" }),
     loweredRefused: execute_with(REFUSED, { polyglot: "lower" }),
     fsSession,
+    deep,
+    nested,
   };
   term.textContent = session.transcript();
 } else {
