@@ -55,6 +55,9 @@
 pub mod adapter;
 /// Keep a user function named `main` apart from the module body (CRUSH-560).
 pub mod entry;
+/// Block scope for walkers whose language has it.
+#[cfg(feature = "tree-sitter")]
+pub mod scopes;
 /// Shared bash/zsh → CAST lowering (CRUSH-202).
 pub mod shell;
 
@@ -449,15 +452,28 @@ pub trait Walker {
 #[cfg(feature = "tree-sitter")]
 pub struct BaseWalker<'a> {
     pub source: &'a [u8],
+    renames: scopes::Renames,
 }
 
 #[cfg(feature = "tree-sitter")]
 impl<'a> BaseWalker<'a> {
     pub fn new(source: &'a [u8]) -> Self {
-        Self { source }
+        Self {
+            source,
+            renames: scopes::Renames::default(),
+        }
     }
 
+    /// Give the identifiers in `renames` their storage names.
+    pub fn with_renames(source: &'a [u8], renames: scopes::Renames) -> Self {
+        Self { source, renames }
+    }
+
+    /// The node's source text, or an identifier's storage name if it has one.
     pub fn text(&self, node: Node) -> Result<&str> {
+        if let Some(storage) = self.renames.get(node) {
+            return Ok(storage);
+        }
         node.utf8_text(self.source).map_err(|e| anyhow::anyhow!(e))
     }
 
@@ -498,6 +514,35 @@ impl<'a> BaseWalker<'a> {
     pub fn extract_int_literal(&self, node: Node) -> Result<i64> {
         let text = self.text(node)?;
         text.parse::<i64>().context("Failed to parse int literal")
+    }
+
+    /// An integer literal with C-family prefixes: `0x1F`, `0b101`, `0o17`
+    /// and the leading-zero octal `017` (15, not 17). The caller strips a
+    /// language's own suffixes and digit separators.
+    pub fn parse_prefixed_int(text: &str) -> Result<i64> {
+        // tree-sitter-c puts the sign in the literal.
+        let (sign, unsigned) = match text.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", text),
+        };
+        let lower = unsigned.to_ascii_lowercase();
+        let (digits, radix) = if let Some(d) = lower.strip_prefix("0x") {
+            (d, 16)
+        } else if let Some(d) = lower.strip_prefix("0b") {
+            (d, 2)
+        } else if let Some(d) = lower.strip_prefix("0o") {
+            (d, 8)
+        } else if lower.len() > 1 && lower.starts_with('0') {
+            (&lower[1..], 8)
+        } else {
+            (lower.as_str(), 10)
+        };
+        anyhow::ensure!(
+            digits.starts_with(|c: char| c.is_digit(radix)),
+            "malformed int literal `{text}`"
+        );
+        i64::from_str_radix(&format!("{sign}{digits}"), radix)
+            .with_context(|| format!("Failed to parse int literal `{text}`"))
     }
 
     pub fn extract_float_literal(&self, node: Node) -> Result<f64> {
