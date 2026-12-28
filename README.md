@@ -101,7 +101,8 @@ crates/
 ├── crush-lang-wasm/      # WebAssembly walker — parses Wasm modules into CAST IR
 ├── crush-lang-dart/      # Dart → CAST
 ├── crush-lang-nepali/    # Nepali (Sona) → CAST
-├── crush-lang-java/      # Java → CAST (skeleton)
+├── crush-lang-java/      # Java → CAST (a stated subset)
+├── crush-lang-kotlin/    # Kotlin → CAST (a stated subset)
 ├── crush-lang-custom/    # Custom/user-defined language adapter scaffold
 │
 ├── crush-frontend/       # Crush language parser, semantic analyzer, optimizer, and CASM compiler

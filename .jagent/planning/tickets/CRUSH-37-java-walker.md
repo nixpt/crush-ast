@@ -5,13 +5,13 @@
 | **ID** | CRUSH-37 |
 | **Title** | Java tree-sitter walker + JavaAdapter registry entry (M6 first new tier-2 walker) |
 | **Hash** | (to be populated when in-progress work commits) |
-| **Status** | In Progress (Commit 1 landed; Sub-Commit 2 + Sub-Commit 3 pending) |
+| **Status** | In review: real parsing and lowering in `crates/crush-lang-java` (branch `task/CRUSH-37`); docs follow |
 | **Phase** | M6 — Walker parity & multi-language completeness |
-| **Assignee** | Buffy |
+| **Assignee** | bhasha |
 | **Depends on** | CRUSH-36 Sub-Commit 1 (`9d3c6f0`) — `Frontend: LanguageAdapter` supertrait-tie + Fix #6 blanket. The blanket auto-derives `LanguageAdapter` for any new `impl Frontend`, so this ticket needs only the Frontend impl, not a separate LanguageAdapter impl. |
 | **Blocks** | CRUSH-38 (Kotlin walker — shares the Java tree-sitter grammar; this ticket is a hard prereq). Also: CRUSH-39 (walker→AOT for all 12+ walkers — Java is walker #11 of the 12+ tier-1+2 catalog). |
 | **Estimated effort** | ~12h work, ~3 commits (Commit 1: skeleton + JavaWalker + JavaFrontend + JavaAdapter + registry insertion + active tests; Commit 2: differential fixtures vs existing Go/C/Zig/Dart walkers + per-extension `can_handle` tests; Commit 3: docs + cross-references). |
-| **Branch** | `agent/buffy/M2-JIT-PHASES-2-4` |
+| **Branch** | `task/CRUSH-37` |
 
 ## Why this exists
 

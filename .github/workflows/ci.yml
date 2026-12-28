@@ -347,6 +347,7 @@ jobs:
             -p xtask \
             -p crush-lang-custom \
             -p crush-lang-java \
+            -p crush-lang-kotlin \
             -p crush-lang-wasm \
             -p crush-index \
             -p crush-net \

@@ -130,7 +130,7 @@ that this is the single highest-leverage work in the whole project right now.
       fixes `crates/cli/src/main.rs`'s `py`/`pyw` `→` `python_walker` mapping
       (which references a non-existent crate today)
 - [ ] Java + Kotlin walkers landed (CRUSH-21 sub-tickets for language family);
-      tree-sitter-java/tree-sitter-kotlin grammar integration
+      tree-sitter-java / tree-sitter-kotlin-ng grammar integration
 - [ ] WASM + Dart + Zig walker crates reach `1.0` (currently `0.1.0` per the
       Publish-lane version drift)
 
@@ -141,7 +141,8 @@ that this is the single highest-leverage work in the whole project right now.
   re-work)
 - [CRUSH-36] `LanguageAdapter` trait unification + 6-crate migration
 - [CRUSH-37] `crush-lang-java` walker (tree-sitter-java)
-- [CRUSH-38] `crush-lang-kotlin` walker (tree-sitter-kotlin)
+- [CRUSH-38] `crush-lang-kotlin` walker (tree-sitter-kotlin-ng): in review; subset in the
+  crate README
 - [CRUSH-103] (ex-CRUSH-39, an ID burned by unrelated branch work; see BACKLOG-INDEX ledger) Walker→AOT pipeline maturation for all 12 walkers (currently only
   c/python/basic-js have direct AOT paths)
 
