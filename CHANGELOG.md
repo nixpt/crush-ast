@@ -11,9 +11,33 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
-- Behaviour change (#815): a `match` binding or `catch` variable named like a struct is that local in
-  its arm or handler. `struct P { x: Int }` with `print(match 5 { P => P })` prints `5`; it used to
-  print `<kind P>`. The arm compiles to `load` where it was `load_kind`.
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
+## [0.15.48] - 2026-12-28
+
+- Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
+- fix(lexer): names may contain combining marks
+
+
+
+## [0.15.47] - 2026-12-28
+
+- Merge origin/main into fix/non-ascii-function-names (merge-bump, before the version bump)
+- fix(vm): assemble functions with non-ASCII names
+
+
+
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
 
 ## [0.15.45] - 2026-12-28
 
