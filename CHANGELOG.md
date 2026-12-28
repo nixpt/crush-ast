@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.45] - 2026-12-28
+
+- Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
+- fix(frontend): the reported type error no longer changes from run to run
+
+
+
 ## [0.15.44] - 2026-12-28
 
 - Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
