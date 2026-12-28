@@ -233,6 +233,13 @@ fn get_str(args: &[Value], idx: usize) -> Result<String, String> {
         .ok_or_else(|| format!("missing argument at index {}", idx))
 }
 
+/// A non-negative script integer as a `usize`, capped at `usize::MAX`. A plain
+/// `as usize` wraps on wasm32, where `usize` is 32 bits: 2^32 became 0. For
+/// lengths and positions, where past-the-end means the same however far past.
+pub(crate) fn saturating_usize(n: i64) -> usize {
+    usize::try_from(n.max(0)).unwrap_or(usize::MAX)
+}
+
 fn get_int(args: &[Value], idx: usize) -> Result<i64, String> {
     args.get(idx)
         .and_then(|v| match v {
@@ -396,16 +403,38 @@ str_cap!(StrToLowerCap, "to_lower", 1, |args: &[Value]| {
     crush_vm::rust_methods::call("str.to_lower", &values?).map(Some)
 });
 
+/// The padding that brings `s` to `width` characters, or `None` when `s` is
+/// already that wide. The width counts characters, but the result is checked
+/// in bytes against the allocation cap, as `str.repeat` does.
+fn pad_padding(s: &str, width: usize, pad_char: char, cap: &str) -> Result<Option<String>, String> {
+    let char_len = s.chars().count();
+    if char_len >= width {
+        return Ok(None);
+    }
+    let count = width - char_len;
+    match pad_char
+        .len_utf8()
+        .checked_mul(count)
+        .and_then(|n| n.checked_add(s.len()))
+    {
+        Some(n) if n <= MAX_STDLIB_ALLOC_BYTES => {
+            Ok(Some(std::iter::repeat_n(pad_char, count).collect()))
+        }
+        Some(n) => Err(format!(
+            "{cap}: result would be {n} bytes, over the {MAX_STDLIB_ALLOC_BYTES}-byte limit"
+        )),
+        None => Err(format!("{cap}: result size overflows")),
+    }
+}
+
 str_cap!(StrPadLeftCap, "pad_left", 3, |args: &[Value]| {
     let s = get_str(args, 0)?;
     let len = get_bounded_len(args, 1, "str.pad_left")?;
     let ch = get_str(args, 2).unwrap_or_else(|_| " ".to_string());
     let pad_char = ch.chars().next().unwrap_or(' ');
-    let char_len = s.chars().count();
-    if char_len >= len {
+    let Some(padding) = pad_padding(&s, len, pad_char, "str.pad_left")? else {
         return Ok(Some(Value::Str(s)));
-    }
-    let padding: String = std::iter::repeat_n(pad_char, len - char_len).collect();
+    };
     Ok(Some(Value::Str(format!("{}{}", padding, s))))
 });
 
@@ -414,11 +443,9 @@ str_cap!(StrPadRightCap, "pad_right", 3, |args: &[Value]| {
     let len = get_bounded_len(args, 1, "str.pad_right")?;
     let ch = get_str(args, 2).unwrap_or_else(|_| " ".to_string());
     let pad_char = ch.chars().next().unwrap_or(' ');
-    let char_len = s.chars().count();
-    if char_len >= len {
+    let Some(padding) = pad_padding(&s, len, pad_char, "str.pad_right")? else {
         return Ok(Some(Value::Str(s)));
-    }
-    let padding: String = std::iter::repeat_n(pad_char, len - char_len).collect();
+    };
     Ok(Some(Value::Str(format!("{}{}", s, padding))))
 });
 
@@ -448,8 +475,8 @@ str_cap!(StrSubstringCap, "substring", 3, |args: &[Value]| {
     let s = get_str(args, 0)?;
     let start_i = get_int(args, 1)?;
     let end_i = get_int(args, 2)?;
-    let start = start_i.max(0) as usize;
-    let end = end_i.max(0) as usize;
+    let start = saturating_usize(start_i);
+    let end = saturating_usize(end_i);
     if start >= end {
         return Ok(Some(Value::Str(String::new())));
     }
@@ -479,7 +506,7 @@ str_cap!(StrCharAtCap, "char_at", 2, |args: &[Value]| {
     if idx_i < 0 {
         return Ok(Some(Value::Str(String::new())));
     }
-    let idx = idx_i as usize;
+    let idx = saturating_usize(idx_i);
     let ch = if s.is_ascii() {
         s.as_bytes().get(idx).map(|&b| b as char)
     } else {
@@ -918,7 +945,7 @@ coll_cap!(CollChunkCap, "chunk", 2, |args: &[Value]| {
     if size <= 0 {
         return Err(format!("collections.chunk: size must be > 0, got {size}"));
     }
-    let size = size as usize;
+    let size = saturating_usize(size);
     match v {
         Value::Array(a) => {
             let chunks: Vec<Value> = a
@@ -3441,5 +3468,44 @@ mod tests {
                 .unwrap(),
             Some(Value::Str("ü..".into()))
         );
+    }
+
+    #[test]
+    fn pad_width_is_counted_in_bytes_against_the_allocation_cap() {
+        let caps = setup_caps();
+        let thumb = || Value::Str("\u{1f44d}".into());
+        for name in ["str.pad_left", "str.pad_right"] {
+            let cap = caps.get(name).unwrap();
+            // One four-byte character more than fits in the cap.
+            let err = cap
+                .call(vec![
+                    Value::Str(String::new()),
+                    Value::Int(16_777_217),
+                    thumb(),
+                ])
+                .unwrap_err();
+            assert!(err.contains("byte limit"), "{name}: {err}");
+            // Exactly the cap in bytes still pads.
+            match cap
+                .call(vec![
+                    Value::Str(String::new()),
+                    Value::Int(16_777_216),
+                    thumb(),
+                ])
+                .unwrap()
+            {
+                Some(Value::Str(out)) => assert_eq!(out.len(), MAX_STDLIB_ALLOC_BYTES, "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
+            // The string's own bytes count too.
+            let err = cap
+                .call(vec![
+                    thumb(),
+                    Value::Int(67_108_864),
+                    Value::Str(" ".into()),
+                ])
+                .unwrap_err();
+            assert!(err.contains("byte limit"), "{name}: {err}");
+        }
     }
 }
