@@ -138,6 +138,32 @@ fn is_repeatable(expr: &py_ast::Expr) -> bool {
     }
 }
 
+/// Store `value` in `name`, then evaluate `then`: `x := v` is `store_then(x, v, x)`.
+fn store_then(
+    name: String,
+    value: Expression,
+    then: Expression,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    let target = Expression::Var {
+        name,
+        meta: meta.clone(),
+    };
+    let store = Expression::Call {
+        function: "__crush_assign__".to_string(),
+        args: vec![target.clone(), value],
+        meta: meta.clone(),
+    };
+    // The store yields null, so the ternary always takes its last operand.
+    // The other one is there for the checker: a null would make the result
+    // an optional.
+    Expression::Call {
+        function: "__crush_ternary__".to_string(),
+        args: vec![store, target, then],
+        meta,
+    }
+}
+
 /// Lower a Python AST expression to a CAST expression.
 pub fn lower_expr(expr: &py_ast::Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Expression> {
     let offset = u32::from(expr.start()) as usize;
@@ -167,17 +193,11 @@ pub fn lower_expr(expr: &py_ast::Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Exp
         py_ast::Expr::NamedExpr(py_ast::ExprNamedExpr { target, value, .. }) => {
             let value_expr = lower_expr(value, ctx)?;
             let name = name_from_expr(target)?;
-            Ok(Expression::Call {
-                function: "__crush_assign__".to_string(),
-                args: vec![
-                    value_expr,
-                    Expression::Var {
-                        name,
-                        meta: meta.clone(),
-                    },
-                ],
-                meta,
-            })
+            let read = Expression::Var {
+                name: name.clone(),
+                meta: meta.clone(),
+            };
+            Ok(store_then(name, value_expr, read, meta))
         }
         py_ast::Expr::BinOp(py_ast::ExprBinOp {
             left, op, right, ..

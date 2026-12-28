@@ -11,6 +11,14 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.29] - 2026-12-28
+
+- Merge origin/main into fix/python-walrus (merge-bump, before the version bump)
+- test(sdk): the walrus compiles; pin the assignment contract with its own program
+- fix(python): `x := v` stores in x and has its value
+
+
+
 ## [0.15.28] - 2026-12-28
 
 - Merge origin/main into fix/c-block-scope (merge-bump, before the version bump)
