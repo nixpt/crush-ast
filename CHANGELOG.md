@@ -11,6 +11,16 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.22] - 2026-12-28
+
+- Merge origin/main (v0.15.21) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main (v0.15.16) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- fix(frontend): keep has_key/map_get shadowing inside its own file (CRUSH-802)
+- fix(frontend): a file's own has_key or map_get shadows the builtin (CRUSH-802)
+
+
+
 - fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
   the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
   per file: an imported module's calls stay the builtin unless that module has its own.
