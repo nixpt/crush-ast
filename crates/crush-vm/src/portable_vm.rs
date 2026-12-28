@@ -61,6 +61,7 @@ use crate::bytecode::{Program, instruction_size};
 use crate::host::HostCaps;
 use crate::scheduler::{
     array_get, need_array, need_array_index, need_list, need_set, need_tuple, need_vector,
+    wrap_index,
 };
 use crate::vm::{Quotas, Value, VmError, VmResult};
 
@@ -3052,22 +3053,6 @@ fn need_num(v: Value) -> Result<Value, VmError> {
             expected: "numeric",
             got: v.type_name(),
         })
-    }
-}
-
-fn wrap_index(idx: i64, len: usize) -> Result<usize, VmError> {
-    if idx < 0 {
-        let wrapped = (idx + len as i64) as usize;
-        if wrapped >= len {
-            return Err(VmError::ArrayBounds { index: idx, len });
-        }
-        Ok(wrapped)
-    } else {
-        let u = idx as usize;
-        if u >= len {
-            return Err(VmError::ArrayBounds { index: idx, len });
-        }
-        Ok(u)
     }
 }
 
