@@ -1,7 +1,7 @@
 use anyhow::Result;
 use crush_cast::{self as ast, CastType, Expression, Statement};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
 pub mod sdk;
@@ -35,6 +35,8 @@ impl Walker for CWalker {
             base: BaseWalker::new(source),
             functions: &mut functions,
             file_name: &self.file_name,
+            floats: HashSet::new(),
+            returns_float: false,
         };
 
         for child in root_node.children(&mut root_node.walk()) {
@@ -69,9 +71,19 @@ struct Visitor<'a> {
     base: BaseWalker<'a>,
     functions: &'a mut HashMap<String, ast::Function>,
     file_name: &'a str,
+    /// `float`/`double` variables, and arrays of them, of the function being
+    /// lowered (and at file scope).
+    floats: HashSet<String>,
+    returns_float: bool,
 }
 
 impl<'a> Visitor<'a> {
+    fn is_float_type(&self, decl: Node) -> bool {
+        decl.child_by_field_name("type")
+            .and_then(|t| self.base.text(t).ok())
+            .is_some_and(|t| t.split_whitespace().any(|w| w == "float" || w == "double"))
+    }
+
     fn visit_statement(&mut self, node: Node) -> Result<Vec<Statement>> {
         let meta = self.base.create_meta(node, "c", self.file_name);
         match node.kind() {
@@ -79,6 +91,12 @@ impl<'a> Visitor<'a> {
                 let decl = node.child_by_field_name("declarator").unwrap();
                 let name = self.extract_name_from_declarator(decl)?.to_string();
 
+                let file_floats = self.floats.clone();
+                // `double f()`; a `double *f()` declarator returns a pointer.
+                self.returns_float =
+                    self.is_float_type(node) && decl.kind() == "function_declarator";
+                // `f(3)` for `double x` passes 3.0.
+                let mut conversions = Vec::new();
                 let mut params = Vec::new();
                 if let Some(params_node) = decl.child_by_field_name("parameters") {
                     for p_decl in params_node.children(&mut params_node.walk()) {
@@ -86,12 +104,29 @@ impl<'a> Visitor<'a> {
                             && let Some(p_var_decl) = p_decl.child_by_field_name("declarator") {
                                 params
                                     .push((self.base.text(p_var_decl)?.to_string(), CastType::Any));
+                                let name = self.base.text(p_var_decl)?.to_string();
+                                self.floats.remove(&name);
+                                if p_var_decl.kind() == "identifier" && self.is_float_type(p_decl) {
+                                    self.floats.insert(name.clone());
+                                    let value = to_float(Expression::Var {
+                                        name: name.clone(),
+                                        meta: meta.clone(),
+                                    });
+                                    conversions.push(Statement::Assign {
+                                        target: name,
+                                        value,
+                                        meta: meta.clone(),
+                                    });
+                                }
                             }
                     }
                 }
 
                 let body_node = node.child_by_field_name("body").unwrap();
-                let body = self.visit_block(body_node)?;
+                conversions.extend(self.visit_block(body_node)?);
+                let body = conversions;
+                self.floats = file_floats;
+                self.returns_float = false;
                 self.functions.insert(
                     name,
                     ast::Function {
@@ -159,6 +194,29 @@ impl<'a> Visitor<'a> {
                             meta: meta.clone(),
                         });
                     }
+                let is_float = self.is_float_type(node);
+                for decl in &mut decls {
+                    let Statement::VarDecl { name, value, .. } = decl else {
+                        continue;
+                    };
+                    if !is_float || !self.declares_value(node, name) {
+                        self.floats.remove(name);
+                        continue;
+                    }
+                    self.floats.insert(name.clone());
+                    let null = Expression::NullLiteral {
+                        meta: HashMap::new(),
+                    };
+                    *value = match std::mem::replace(value, null) {
+                        Expression::ArrayLiteral { elements, meta } => Expression::ArrayLiteral {
+                            elements: elements.into_iter().map(to_float).collect(),
+                            meta,
+                        },
+                        // `double x;` has no value yet.
+                        unset @ Expression::NullLiteral { .. } => unset,
+                        value => to_float(value),
+                    };
+                }
                 Ok(decls)
             }
             "expression_statement" => {
@@ -203,7 +261,7 @@ impl<'a> Visitor<'a> {
                     }
                 }
 
-                let expr = self.visit_expression(expr_node)?;
+                let expr = self.visit_effect(expr_node)?;
 
                 // Special check for __crush_export__ call
                 if let Expression::Call {
@@ -228,7 +286,12 @@ impl<'a> Visitor<'a> {
             "return_statement" => {
                 let value = if let Some(expr) = node.child(1) {
                     if expr.kind() != ";" {
-                        Some(self.visit_expression(expr)?)
+                        let value = self.visit_expression(expr)?;
+                        Some(if self.returns_float {
+                            to_float(value)
+                        } else {
+                            value
+                        })
                     } else {
                         None
                     }
@@ -288,7 +351,15 @@ impl<'a> Visitor<'a> {
 
                 // 1. Initializer
                 if let Some(init_node) = node.child_by_field_name("initializer") {
-                    for_statements.extend(self.visit_statement(init_node)?);
+                    if init_node.kind() == "declaration" {
+                        for_statements.extend(self.visit_statement(init_node)?);
+                    } else {
+                        // `for (i = 0; …)`
+                        for_statements.push(Statement::ExprStmt {
+                            expr: self.visit_effect(init_node)?,
+                            meta: self.base.create_meta(init_node, "c", self.file_name),
+                        });
+                    }
                 }
 
                 // 2. Condition
@@ -306,7 +377,7 @@ impl<'a> Visitor<'a> {
                 // infinite loop).
                 let mut update = Vec::new();
                 if let Some(update_node) = node.child_by_field_name("update") {
-                    let update_expr = self.visit_expression(update_node)?;
+                    let update_expr = self.visit_effect(update_node)?;
                     update.push(Statement::ExprStmt {
                         expr: update_expr,
                         meta: self.base.create_meta(update_node, "c", self.file_name),
@@ -629,6 +700,26 @@ impl<'a> Visitor<'a> {
         }
     }
 
+    /// Does `decl` declare `name` as a plain variable or an array, not as a
+    /// pointer or a function?
+    fn declares_value(&self, decl: Node, name: &str) -> bool {
+        decl.children(&mut decl.walk())
+            .map(|c| match c.kind() {
+                "init_declarator" => c.child_by_field_name("declarator").unwrap_or(c),
+                _ => c,
+            })
+            .any(|c| {
+                matches!(c.kind(), "identifier" | "array_declarator")
+                    && self
+                        .extract_name_from_declarator(c)
+                        .is_ok_and(|n| n == name)
+            })
+    }
+
+    fn is_float_var(&self, target: &Expression) -> bool {
+        matches!(target, Expression::Var { name, .. } if self.floats.contains(name))
+    }
+
     fn visit_block_or_statement(&mut self, node: Node) -> Result<Vec<Statement>> {
         if node.kind() == "compound_statement" {
             self.visit_block(node)
@@ -645,6 +736,91 @@ impl<'a> Visitor<'a> {
             }
         }
         Ok(body)
+    }
+
+    /// An expression run for its effect; an assignment's value is dropped.
+    fn visit_effect(&mut self, node: Node) -> Result<Expression> {
+        let node = self.base.unwrap_parens(node);
+        if node.kind() == "assignment_expression" {
+            self.visit_assignment(node)
+        } else {
+            self.visit_expression(node)
+        }
+    }
+
+    /// `x = v`, `x += v`, `a[i] = v`: the store alone, which yields null.
+    fn visit_assignment(&mut self, node: Node) -> Result<Expression> {
+        let meta = self.base.create_meta(node, "c", self.file_name);
+        let left_node = self
+            .base
+            .unwrap_parens(node.child_by_field_name("left").unwrap());
+        let right_node = node.child_by_field_name("right").unwrap();
+        let right_expr = self.visit_expression(right_node)?;
+        let op_owned = self
+            .base
+            .text(node.child_by_field_name("operator").unwrap())?
+            .to_string();
+        let op_str = op_owned.as_str();
+        // `a[i] = v` / `a[i] += v`
+        if left_node.kind() == "subscript_expression" {
+            let target =
+                self.visit_expression(left_node.child_by_field_name("argument").unwrap())?;
+            let index =
+                self.visit_expression(left_node.child_by_field_name("index").unwrap())?;
+            let value = match op_str {
+                "=" if self.is_float_var(&target) => to_float(right_expr),
+                "=" => right_expr,
+                _ => Expression::BinaryOp {
+                    operator: op_str.trim_end_matches('=').to_string(),
+                    left: Box::new(Expression::Call {
+                        function: "__crush_subscript__".to_string(),
+                        args: vec![target.clone(), index.clone()],
+                        meta: meta.clone(),
+                    }),
+                    right: Box::new(right_expr),
+                    meta: meta.clone(),
+                },
+            };
+            return Ok(Expression::Call {
+                function: "__crush_setindex__".to_string(),
+                args: vec![target, index, value],
+                meta,
+            });
+        }
+        if left_node.kind() != "identifier" {
+            anyhow::bail!(
+                "assignment to `{}` is not supported yet (line {})",
+                self.base.text(left_node)?,
+                node.start_position().row + 1
+            );
+        }
+        let name = self.base.text(left_node)?.to_string();
+
+        let value = match op_str {
+            "=" if self.floats.contains(&name) => to_float(right_expr),
+            "=" => right_expr,
+            _ => Expression::BinaryOp {
+                operator: op_str.trim_end_matches('=').to_string(),
+                left: Box::new(Expression::Var {
+                    name: name.clone(),
+                    meta: meta.clone(),
+                }),
+                right: Box::new(right_expr),
+                meta: meta.clone(),
+            },
+        };
+
+        Ok(Expression::Call {
+            function: "__crush_assign__".to_string(),
+            args: vec![
+                Expression::Var {
+                    name,
+                    meta: meta.clone(),
+                },
+                value,
+            ],
+            meta,
+        })
     }
 
     fn visit_expression(&mut self, node: Node) -> Result<Expression> {
@@ -749,72 +925,32 @@ impl<'a> Visitor<'a> {
                     expr
                 })
             }
+            // `a = b = 4`, `if ((x = f()) > 3)`: C uses the value that was
+            // stored. The assignment intrinsic yields null, so read the
+            // variable back after it: `[x = v, x][1]`.
             "assignment_expression" => {
-                let left_node = self
-                    .base
-                    .unwrap_parens(node.child_by_field_name("left").unwrap());
-                let right_node = node.child_by_field_name("right").unwrap();
-                let right_expr = self.visit_expression(right_node)?;
-                let op_owned = self
-                    .base
-                    .text(node.child_by_field_name("operator").unwrap())?
-                    .to_string();
-                let op_str = op_owned.as_str();
-                // `a[i] = v` / `a[i] += v`
-                if left_node.kind() == "subscript_expression" {
-                    let target =
-                        self.visit_expression(left_node.child_by_field_name("argument").unwrap())?;
-                    let index =
-                        self.visit_expression(left_node.child_by_field_name("index").unwrap())?;
-                    let value = match op_str {
-                        "=" => right_expr,
-                        _ => Expression::BinaryOp {
-                            operator: op_str.trim_end_matches('=').to_string(),
-                            left: Box::new(Expression::Call {
-                                function: "__crush_subscript__".to_string(),
-                                args: vec![target.clone(), index.clone()],
-                                meta: meta.clone(),
-                            }),
-                            right: Box::new(right_expr),
-                            meta: meta.clone(),
-                        },
-                    };
-                    return Ok(Expression::Call {
-                        function: "__crush_setindex__".to_string(),
-                        args: vec![target, index, value],
-                        meta,
-                    });
-                }
-                if left_node.kind() != "identifier" {
-                    anyhow::bail!(
-                        "assignment to `{}` is not supported yet (line {})",
-                        self.base.text(left_node)?,
-                        node.start_position().row + 1
-                    );
-                }
-                let name = self.base.text(left_node)?.to_string();
-
-                let value = match op_str {
-                    "=" => right_expr,
-                    _ => Expression::BinaryOp {
-                        operator: op_str.trim_end_matches('=').to_string(),
-                        left: Box::new(Expression::Var {
-                            name: name.clone(),
-                            meta: meta.clone(),
-                        }),
-                        right: Box::new(right_expr),
-                        meta: meta.clone(),
-                    },
+                let assign = self.visit_assignment(node)?;
+                let target = match &assign {
+                    Expression::Call { function, args, .. } if function == "__crush_assign__" => {
+                        args[0].clone()
+                    }
+                    _ => anyhow::bail!(
+                        "using the value of an assignment to an element is not supported yet (line {}): `{}`",
+                        node.start_position().row + 1,
+                        self.base.text(node)?.chars().take(60).collect::<String>()
+                    ),
                 };
-
                 Ok(Expression::Call {
-                    function: "__crush_assign__".to_string(),
+                    function: "__crush_subscript__".to_string(),
                     args: vec![
-                        Expression::Var {
-                            name,
+                        Expression::ArrayLiteral {
+                            elements: vec![assign, target],
                             meta: meta.clone(),
                         },
-                        value,
+                        Expression::IntLiteral {
+                            value: 1,
+                            meta: meta.clone(),
+                        },
                     ],
                     meta,
                 })
@@ -1187,6 +1323,30 @@ fn c_not(x: Expression, meta: &HashMap<String, serde_json::Value>) -> Expression
             },
         ],
         meta: meta.clone(),
+    }
+}
+
+/// The implicit conversion to `double`: `double x = 7;` holds 7.0, so `x / 2`
+/// is 3.5. An int left as it is made that an int division.
+fn to_float(value: Expression) -> Expression {
+    match value {
+        Expression::FloatLiteral { .. } => value,
+        Expression::IntLiteral { value, meta } => Expression::FloatLiteral {
+            value: value as f64,
+            meta,
+        },
+        value => {
+            let meta = HashMap::new();
+            Expression::BinaryOp {
+                operator: "*".to_string(),
+                left: Box::new(value),
+                right: Box::new(Expression::FloatLiteral {
+                    value: 1.0,
+                    meta: meta.clone(),
+                }),
+                meta,
+            }
+        }
     }
 }
 
