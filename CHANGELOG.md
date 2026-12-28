@@ -11,6 +11,17 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.23] - 2026-12-28
+
+- Merge origin/main into agent/panini/CRUSH-807-local-callee (merge-bump, before the version bump)
+- Merge #758's re-head (main v0.15.21) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main v0.15.16) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main f7a5848d) into agent/panini/CRUSH-807-local-callee
+- fix(frontend): refuse spawning a module's builtin probe (#807)
+- fix(frontend): a local holding a function is never taken by another file's function (#807)
+
+
+
 ## [0.15.22] - 2026-12-28
 
 - Merge origin/main (v0.15.21) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
@@ -24,6 +35,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
   the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
   per file: an imported module's calls stay the builtin unless that module has its own.
+- fix(frontend): a local or parameter holding a function is called through its value even when
+  another file has a function of that name; `let start = f; start(5)` in a module no longer calls
+  the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
+  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
+  importing file's function.
 
 ## [0.15.21] - 2026-12-28
 
