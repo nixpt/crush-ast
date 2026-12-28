@@ -1,5 +1,6 @@
 //! Helper operations for FastVM execution.
 
+use super::instructions::MAP_CLASS;
 use super::types::{FastError, FastFrame};
 use crate::memory::{Arena, Object};
 use crate::value::RuntimeValue;
@@ -24,6 +25,10 @@ pub fn is_truthy(val: &RuntimeValue, arena: &Arena) -> bool {
             }
             Some(Object::List(l)) => !l.is_empty(),
             Some(Object::Map(m)) => !m.is_empty(),
+            // A `{}` literal and its `SetField`s; any other class is a struct.
+            Some(Object::Object {
+                class_name, fields, ..
+            }) => class_name != MAP_CLASS || !fields.is_empty(),
             _ => true,
         },
     }
@@ -65,4 +70,36 @@ where
 #[inline(always)]
 pub fn current_locals_base(call_stack: &[FastFrame]) -> usize {
     call_stack.last().map(|f| f.locals_base).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// No Crush source removes a map key on FastVM (it refuses `DEL_MEMBER`),
+    /// so the emptied map is built here.
+    #[test]
+    fn a_map_is_falsy_once_emptied_and_a_struct_is_not() {
+        let mut arena = Arena::new();
+        let fields = HashMap::from([("k".to_string(), RuntimeValue::Int(1))]);
+        for class in [MAP_CLASS, "Object"] {
+            let ptr = arena.alloc(Object::Object {
+                lang: "crush".to_string(),
+                class_name: class.to_string(),
+                fields: fields.clone(),
+            });
+            let value = RuntimeValue::Ref(ptr);
+            assert!(is_truthy(&value, &arena), "{class:?} with a key");
+            let Ok(Object::Object { fields, .. }) = arena.get_mut(ptr) else {
+                panic!("not an object");
+            };
+            fields.remove("k");
+            assert_eq!(
+                is_truthy(&value, &arena),
+                class != MAP_CLASS,
+                "{class:?} emptied"
+            );
+        }
+    }
 }

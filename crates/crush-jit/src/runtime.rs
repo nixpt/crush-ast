@@ -1208,7 +1208,7 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
             };
             let ptr = arena.alloc(Object::Object {
                 lang: "crush".to_string(),
-                class_name: "Object".to_string(),
+                class_name: crush_vm::fastvm::MAP_CLASS.to_string(),
                 fields: std::collections::HashMap::new(),
             });
             ctx.push(JitValue::from_ref(ptr));
@@ -1450,6 +1450,9 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                     ) => !v.is_empty(),
                     Some(Object::List(l)) => !l.is_empty(),
                     Some(Object::Map(m)) => !m.is_empty(),
+                    Some(Object::Object {
+                        class_name, fields, ..
+                    }) => class_name != crush_vm::fastvm::MAP_CLASS || !fields.is_empty(),
                     _ => true,
                 },
                 None => v.is_truthy(),

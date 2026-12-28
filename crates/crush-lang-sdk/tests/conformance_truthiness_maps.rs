@@ -1,10 +1,12 @@
-//! Truthiness of empty and zero values against a non-empty map, on the
+//! Truthiness of empty and zero values, maps and empty structs, on the
 //! interpreter, PortableVm and FastVM. `differential_run` compares only accept
 //! or reject for FastVM, so the values are asserted here.
 //!
-//! The JIT and AOT are not run from this crate.
+//! The JIT is tested in `crush-jit`, AOT in `crush-aot`.
 
 use crush_lang_sdk::differential::{FastOutcome, Norm, StackOutcome, differential_run};
+use crush_vm::vm::Value;
+use crush_vm::{PortableVm, Quotas};
 
 /// One bit per place a value is used as a condition: `if`, `while`, `!`, and
 /// both `&&` and `||`. Values pass through `any` so the type checker accepts
@@ -23,9 +25,9 @@ const TRUTHY: i64 = 1 + 2 + 8 + 16;
 const FALSY: i64 = 4;
 
 /// Every engine that does not give `want` for `value`, one line each.
-fn check(value: &str, want: i64) -> Vec<String> {
+fn check(defs: &str, value: &str, want: i64) -> Vec<String> {
     let run = |main: String| {
-        let source = format!("{CALC}\nfn main() {{ {main} }}");
+        let source = format!("{defs}\n{CALC}\nfn main() {{ {main} }}");
         differential_run(&source).unwrap_or_else(|e| panic!("{source}\n{e}"))
     };
     let printed = run(format!("print(calc({value}));"));
@@ -50,7 +52,7 @@ fn check(value: &str, want: i64) -> Vec<String> {
 }
 
 fn check_all(values: &[&str], want: i64) {
-    let wrong: Vec<String> = values.iter().flat_map(|v| check(v, want)).collect();
+    let wrong: Vec<String> = values.iter().flat_map(|v| check("", v, want)).collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -65,7 +67,43 @@ fn a_non_empty_map_is_truthy() {
 }
 
 #[test]
-#[ignore = "#842: FastVM treats an empty map `{}` as truthy; so does the JIT"]
 fn an_empty_map_is_falsy() {
     check_all(&["{}"], FALSY);
+}
+
+#[test]
+fn an_empty_struct_is_truthy_whatever_its_name() {
+    let mut wrong = Vec::new();
+    for name in ["E", "Object"] {
+        let defs = format!("struct {name} {{}}");
+        for value in [format!("{name} {{}}"), format!("new {name}()")] {
+            wrong.extend(check(&defs, &value, TRUTHY));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A struct of an open Kind has no sealed layout, and is still not a map.
+#[test]
+fn an_empty_open_struct_is_truthy() {
+    let wrong = check("@kind(storage: open_dict)\nstruct D {}", "D {}", TRUTHY);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Crush source has no way to remove a map key; `DEL_MEMBER` does, on the
+/// VMs. FastVM and the JIT refuse that opcode.
+#[test]
+fn a_map_emptied_by_removing_its_key_is_falsy_on_the_vms() {
+    let program = crush_vm::assemble(
+        ".func main\n NEW_OBJ\n DUP\n PUSH 1\n SET_FIELD \"k\"\n POP\n \
+         DUP\n DEL_MEMBER \"k\"\n NOT\n HALT\n",
+        None,
+        None,
+    )
+    .expect("assembles");
+    let interpreter = crush_vm::run(&program, &Quotas::default()).expect("interpreter");
+    let portable = PortableVm::new(program.clone()).run().expect("portable");
+    for result in [interpreter, portable] {
+        assert_eq!(result.stack.last(), Some(&Value::Bool(true)));
+    }
 }

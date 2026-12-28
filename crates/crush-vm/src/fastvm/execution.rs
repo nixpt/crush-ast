@@ -4,6 +4,7 @@ use super::Capability;
 use super::arithmetic::{
     add_rtv, compare_ordered, concat_arrays, div_rtv, mod_rtv, mul_rtv, neg_rtv, rtv_str, sub_rtv,
 };
+use super::instructions::MAP_CLASS;
 use super::instructions::SymbolTables;
 use super::instructions::{FastInstr, FastOp};
 use super::operations::{current_locals_base, is_truthy};
@@ -854,7 +855,7 @@ pub fn execute_one(
         FastOp::NewObj => {
             let ptr = arena.alloc(Object::Object {
                 lang: "crush".to_string(),
-                class_name: "Object".to_string(),
+                class_name: MAP_CLASS.to_string(),
                 fields: std::collections::HashMap::new(),
             });
             stack.push(RuntimeValue::Ref(ptr));

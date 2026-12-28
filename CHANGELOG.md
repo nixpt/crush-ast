@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- An empty map `{}` is falsy on FastVM and the JIT, as on the interpreter and PortableVm. It was truthy (#842).
+
 ## [0.15.44] - 2026-12-28
 
 - Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)

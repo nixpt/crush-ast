@@ -1487,6 +1487,30 @@ mod tests {
     }
 
     #[test]
+    fn test_empty_map_is_falsy_and_empty_struct_is_not() {
+        let not = |new: FastOp, set_key: bool| {
+            let mut code = vec![(new, 0, 0)];
+            if set_key {
+                code.push((FastOp::PushInt, 0, 0));
+                code.push((FastOp::SetField, 0, 0));
+            }
+            code.push((FastOp::Not, 0, 0));
+            code.push((FastOp::Halt, 0, 0));
+            let mut prog = make_prog(code);
+            prog.symbols.intern_string("Object");
+            (run_fastvm(&prog), run_jit(&prog))
+        };
+        for (new, set_key, falsy) in [
+            (FastOp::NewObj, false, true),
+            (FastOp::NewObj, true, false),
+            (FastOp::NewStruct, false, false),
+        ] {
+            let want = FastYield::Finished(Some(RuntimeValue::Bool(falsy)));
+            assert_eq!(not(new, set_key), (want.clone(), want));
+        }
+    }
+
+    #[test]
     fn test_new_tuple_and_push() {
         // NewTuple → PushInt(99) → TuplePush → then push a result for Halt
         let prog = make_prog(vec![
