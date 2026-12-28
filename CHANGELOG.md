@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
+
 ## [0.15.45] - 2026-12-28
 
 - Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
