@@ -47,6 +47,22 @@ const LOWERED = `fn main() {
   print(len(xs))
 }
 `;
+// Numbers of 2^32 and up: `usize` is 32 bits here, and they used to wrap to 0.
+const BIG_NUMBERS = `let big = 4294967296
+try { print("abc"[big + 2]) } catch e { print("out of range") }
+try { print("añc"[big + 2]) } catch e { print("out of range") }
+print(str.substring("hello", 0, big))
+print("[" + str.substring("hello", big + 1, big + 4) + "]")
+print("[" + str.char_at("hello", big) + "]")
+print(collections.chunk([1, 2, 3], big))
+fs.write("a.txt", "l1\\nl2\\n")
+print(text.head("a.txt", big + 1))
+print(text.tail("a.txt", big + 1))
+let f = fs.open("a.txt", "r")
+print(bytes.len(fs.read_chunk(f, big)))
+fs.seek(f, big)
+print(bytes.len(fs.read_chunk(f, 10)))
+`;
 const REFUSED = `fn main() {
   @python {
       class A:
@@ -105,6 +121,7 @@ if (new URLSearchParams(location.search).has("auto")) {
     answers: ANSWERS,
     session: { reports, transcript: session.transcript() },
     executeWith: oneShot,
+    bigNumbers: execute_with(BIG_NUMBERS, { grants: ["fs"] }),
     lowered: execute_with(LOWERED, { polyglot: "lower" }),
     loweredRefused: execute_with(REFUSED, { polyglot: "lower" }),
     fsSession,

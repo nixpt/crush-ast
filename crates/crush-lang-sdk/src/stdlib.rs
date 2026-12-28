@@ -233,6 +233,13 @@ fn get_str(args: &[Value], idx: usize) -> Result<String, String> {
         .ok_or_else(|| format!("missing argument at index {}", idx))
 }
 
+/// A non-negative script integer as a `usize`, capped at `usize::MAX`. A plain
+/// `as usize` wraps on wasm32, where `usize` is 32 bits: 2^32 became 0. For
+/// lengths and positions, where past-the-end means the same however far past.
+pub(crate) fn saturating_usize(n: i64) -> usize {
+    usize::try_from(n.max(0)).unwrap_or(usize::MAX)
+}
+
 fn get_int(args: &[Value], idx: usize) -> Result<i64, String> {
     args.get(idx)
         .and_then(|v| match v {
@@ -468,8 +475,8 @@ str_cap!(StrSubstringCap, "substring", 3, |args: &[Value]| {
     let s = get_str(args, 0)?;
     let start_i = get_int(args, 1)?;
     let end_i = get_int(args, 2)?;
-    let start = start_i.max(0) as usize;
-    let end = end_i.max(0) as usize;
+    let start = saturating_usize(start_i);
+    let end = saturating_usize(end_i);
     if start >= end {
         return Ok(Some(Value::Str(String::new())));
     }
@@ -499,7 +506,7 @@ str_cap!(StrCharAtCap, "char_at", 2, |args: &[Value]| {
     if idx_i < 0 {
         return Ok(Some(Value::Str(String::new())));
     }
-    let idx = idx_i as usize;
+    let idx = saturating_usize(idx_i);
     let ch = if s.is_ascii() {
         s.as_bytes().get(idx).map(|&b| b as char)
     } else {
@@ -938,7 +945,7 @@ coll_cap!(CollChunkCap, "chunk", 2, |args: &[Value]| {
     if size <= 0 {
         return Err(format!("collections.chunk: size must be > 0, got {size}"));
     }
-    let size = size as usize;
+    let size = saturating_usize(size);
     match v {
         Value::Array(a) => {
             let chunks: Vec<Value> = a

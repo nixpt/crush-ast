@@ -83,6 +83,11 @@ def main(site):
         failures.append(f"lowered @python block: {lowered}")
     if refused["ok"] or "class definitions" not in refused.get("error", ""):
         failures.append(f"unlowerable @python block was not refused: {refused}")
+    # Numbers of 2^32 and up don't wrap to small ones (wasm32's usize is 32 bits).
+    big = data["bigNumbers"]
+    want_big = "out of range\nout of range\nhello\n[]\n[]\n[[1, 2, 3]]\n[l1, l2]\n[l1, l2]\n6\n0\n"
+    if not big["ok"] or big["output"] != want_big:
+        failures.append(f"numbers past 2^32: {big}")
     # #534: a session granted `fs` runs (it used to abort with "unreachable"),
     # and `fs.stat`'s modified time is the browser's clock, not a constant.
     fs_run = data["fsSession"]
