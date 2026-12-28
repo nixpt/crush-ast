@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.26] - 2026-12-28
+
+- Merge origin/main into fix/go-var-zero-values (merge-bump, before the version bump)
+- fix(go): var x int starts at 0, not null
+
+
+
 ## [0.15.25] - 2026-12-28
 
 - Merge origin/main into fix/c-double-conversion (merge-bump, before the version bump)
