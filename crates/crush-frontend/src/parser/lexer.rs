@@ -735,7 +735,7 @@ impl Lexer {
     fn read_at_identifier(&mut self) -> String {
         let mut value = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            if is_ident_continue(ch) || ch == '-' {
                 value.push(ch);
                 self.advance();
             } else {
