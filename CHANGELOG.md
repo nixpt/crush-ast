@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.38] - 2026-12-28
+
+- Merge origin/main into fix/pkg-site-own-output (merge-bump, before the version bump)
+- fix(pkg): rebuilding a site capsule leaves the previous one out
+
+
+
 ## [0.15.37] - 2026-12-28
 
 - Merge origin/main into fix/pkg-pack-contents (merge-bump, before the version bump)
