@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.43] - 2026-12-28
+
+- Merge origin/main into fix/python-exception-text (merge-bump, before the version bump)
+- fix(python): a raise runs its argument once, and print(e) shows the message
+
+
+
 ## [0.15.42] - 2026-12-28
 
 - Merge origin/main into fix/go-println-spaces (merge-bump, before the version bump)
