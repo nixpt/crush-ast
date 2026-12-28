@@ -31,6 +31,49 @@ thread_local! {
     static STRICT_TUPLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// The names the enclosing `except … as name` clauses bind, innermost
+    /// last, and whether `print` shows that exception by `repr`.
+    static CAUGHT: std::cell::RefCell<Vec<(String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run `f`, the lowering of a handler that binds its exception to `name`.
+pub(crate) fn with_caught<T>(name: Option<&str>, shows_repr: bool, f: impl FnOnce() -> T) -> T {
+    let Some(name) = name else { return f() };
+    CAUGHT.with(|c| c.borrow_mut().push((name.to_string(), shows_repr)));
+    let out = f();
+    CAUGHT.with(|c| c.borrow_mut().pop());
+    out
+}
+
+/// A `print` argument: a caught exception prints its message, not the map
+/// that carries it.
+fn print_arg(arg: Expression) -> anyhow::Result<Expression> {
+    let Expression::Var { name, meta } = &arg else {
+        return Ok(arg);
+    };
+    let caught = CAUGHT.with(|c| c.borrow().iter().rev().find(|(n, _)| n == name).cloned());
+    match caught {
+        None => Ok(arg),
+        Some((_, true)) => anyhow::bail!(
+            "`print({name})` of a KeyError is not supported yet (Python shows its `repr`)"
+        ),
+        // A subscript, because unlike a field read it fails on a missing key.
+        Some((_, false)) => {
+            let meta = meta.clone();
+            let key = Expression::StringLiteral {
+                value: "message".to_string(),
+                meta: meta.clone(),
+            };
+            Ok(Expression::Call {
+                function: "__crush_subscript__".to_string(),
+                args: vec![arg, key],
+                meta,
+            })
+        }
+    }
+}
+
 /// Run `f` with tuples refused (see `STRICT_TUPLES`).
 pub(crate) fn with_strict_tuples<T>(f: impl FnOnce() -> T) -> T {
     let before = STRICT_TUPLES.with(|s| s.replace(true));
@@ -127,7 +170,7 @@ fn lower_compare_link(
 /// True when evaluating `expr` twice can't be told apart from evaluating it
 /// once. Lowered Python has no operator overloading or properties, so only a
 /// call-like form can run code; those stay out of this list.
-fn is_repeatable(expr: &py_ast::Expr) -> bool {
+pub(crate) fn is_repeatable(expr: &py_ast::Expr) -> bool {
     match expr {
         py_ast::Expr::Name(_) | py_ast::Expr::Constant(_) => true,
         py_ast::Expr::UnaryOp(u) => is_repeatable(&u.operand),
@@ -527,6 +570,14 @@ fn lower_call(
         py_ast::Expr::Name(py_ast::ExprName { id, .. }) => id.to_string(),
         py_ast::Expr::Attribute(py_ast::ExprAttribute { attr, .. }) => format!(".{attr}()"),
         _ => "the called value".to_string(),
+    };
+    let lowered_args = if callee == "print" {
+        lowered_args
+            .into_iter()
+            .map(print_arg)
+            .collect::<anyhow::Result<Vec<_>>>()?
+    } else {
+        lowered_args
     };
     let mut print_sep = None;
     let mut print_end = None;
