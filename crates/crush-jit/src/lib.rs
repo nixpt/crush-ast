@@ -2808,6 +2808,57 @@ mod tests {
         }
     }
 
+    /// Text joined to a string, or cast to one, is the text `io.print` shows.
+    /// `"" + 2.0` was "2" on both engines, and `"" + [1]` was "@N".
+    #[test]
+    fn joined_and_cast_values_use_the_print_text() {
+        use crush_vm::io_print::runtime_value_to_text;
+        let float = |f: f64| (FastOp::PushFloat, f.to_bits(), 0);
+        let add = |value: Vec<(FastOp, u64, u32)>| {
+            let mut code = vec![(FastOp::PushStr, 0, 0)];
+            code.extend(value);
+            code.push((FastOp::Add, 0, 0));
+            code
+        };
+        let cast = |f| vec![float(f), (FastOp::Cast, 1, 0)];
+        let list = vec![
+            float(2.0),
+            (FastOp::PushStr, 1, 0),
+            (FastOp::MakeList, 2, 0),
+        ];
+        for (mut code, expected) in [
+            (add(vec![float(2.0)]), "2.0"),
+            (add(vec![float(-0.0)]), "-0.0"),
+            (add(vec![float(1e10)]), "10000000000.0"),
+            (add(vec![float(0.5)]), "0.5"),
+            (add(vec![(FastOp::PushNull, 0, 0)]), "null"),
+            (add(list), "[2.0, string]"),
+            (cast(2.0), "2.0"),
+            (cast(1.5), "1.5"),
+        ] {
+            code.push((FastOp::Halt, 0, 0));
+            let mut prog = make_prog(code);
+            prog.symbols.intern_string("");
+            prog.symbols.intern_string("string");
+
+            let mut vm = FastVM::new(prog.clone(), vec![], Arc::new(DummyHal));
+            let FastYield::Finished(Some(v)) = vm.run(10_000) else {
+                panic!("FastVM: {expected}");
+            };
+            assert_eq!(runtime_value_to_text(&v, &vm.arena), expected, "FastVM");
+
+            let engine = JitEngine::new().expect("JitEngine::new");
+            let mut arena = Arena::new();
+            let mut ctx = JitContext::new();
+            ctx.budget = u64::MAX;
+            let Ok(FastYield::Finished(Some(v))) = engine.run_with_ctx(&prog, &mut ctx, &mut arena)
+            else {
+                panic!("JIT: {expected}");
+            };
+            assert_eq!(runtime_value_to_text(&v, &arena), expected, "JIT");
+        }
+    }
+
     #[test]
     fn test_add_str_string_concat_strings() {
         // "a" + "b" should produce "ab"
