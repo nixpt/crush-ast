@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.37] - 2026-12-28
+
+- Merge origin/main into fix/pkg-pack-contents (merge-bump, before the version bump)
+- fix(pkg): pack leaves out its own archive and packs from any directory
+
+
+
 ## [0.15.36] - 2026-12-28
 
 - Merge origin/main into fix/go-string-escapes (merge-bump, before the version bump)
