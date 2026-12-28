@@ -582,7 +582,7 @@ pub fn execute_one(
                 "string" => {
                     let s = match &val {
                         RuntimeValue::Int(i) => i.to_string(),
-                        RuntimeValue::Float(f) => f.to_string(),
+                        RuntimeValue::Float(f) => crate::float_text::crush_float_to_text(*f),
                         RuntimeValue::Bool(b) => b.to_string(),
                         RuntimeValue::Null => "null".to_string(),
                         _ => str_operand(&val, arena)?.to_string(),
