@@ -11,6 +11,27 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.44] - 2026-12-28
+
+- Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
+- fix(rust): a labelled break or continue is refused unless it names the innermost loop
+
+
+
+## [0.15.43] - 2026-12-28
+
+- Merge origin/main into fix/python-exception-text (merge-bump, before the version bump)
+- fix(python): a raise runs its argument once, and print(e) shows the message
+
+
+
+## [0.15.42] - 2026-12-28
+
+- Merge origin/main into fix/go-println-spaces (merge-bump, before the version bump)
+- fix(go): fmt.Println puts spaces between its operands, fmt.Print writes no newline
+
+
+
 ## [0.15.41] - 2026-12-28
 
 - Merge origin/main into fix/floormod-overflow (merge-bump, before the version bump)
