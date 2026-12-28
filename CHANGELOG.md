@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.44] - 2026-12-28
+
+- Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
+- fix(rust): a labelled break or continue is refused unless it names the innermost loop
+
+
+
 ## [0.15.43] - 2026-12-28
 
 - Merge origin/main into fix/python-exception-text (merge-bump, before the version bump)
