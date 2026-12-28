@@ -6,15 +6,20 @@
 //! a richer scheduler by registering custom `HostCap` handlers.
 
 use std::collections::HashMap;
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::exec_sandbox::ExecPolicy;
+use crush_vm::os_sandbox::{Child, ExecSpec};
 use crush_vm::vm::Value;
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
 
 /// Register the task-management capabilities on a [`HostCaps`] registry.
 pub fn register(caps: &mut HostCaps) {
-    let state = Arc::new(Mutex::new(TaskState::new()));
+    register_with(caps, ExecPolicy::default());
+}
+
+pub(crate) fn register_with(caps: &mut HostCaps, policy: ExecPolicy) {
+    let state = Arc::new(Mutex::new(TaskState::new(policy)));
     caps.register(Box::new(TaskStartCap::new(Arc::clone(&state))));
     caps.register(Box::new(TaskStopCap::new(Arc::clone(&state))));
     caps.register(Box::new(TaskListCap::new(state)));
@@ -22,12 +27,14 @@ pub fn register(caps: &mut HostCaps) {
 
 struct TaskState {
     next_id: u64,
-    tasks: HashMap<String, Child>,
+    tasks: HashMap<String, Box<dyn Child>>,
+    policy: ExecPolicy,
 }
 
 impl TaskState {
-    fn new() -> Self {
+    fn new(policy: ExecPolicy) -> Self {
         Self {
+            policy,
             next_id: 1,
             tasks: HashMap::new(),
         }
@@ -37,14 +44,15 @@ impl TaskState {
         let id = format!("{}-{}", name, self.next_id);
         self.next_id += 1;
 
-        let mut cmd = Command::new(command);
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let child = cmd
-            .spawn()
+        let spec = ExecSpec {
+            program: command.to_string(),
+            args: args.to_vec(),
+            cwd: None,
+        };
+        let child = self
+            .policy
+            .spawn(&spec, &[])
+            .map_err(|why| format!("task start {command}: {why}"))?
             .map_err(|e| format!("task start {command}: {e}"))?;
         self.tasks.insert(id.clone(), child);
         Ok(id)
@@ -183,9 +191,17 @@ impl HostCap for TaskListCap {
 mod tests {
     use super::*;
 
+    fn unconfined() -> ExecPolicy {
+        ExecPolicy {
+            mode: crush_vm::os_sandbox::Mode::Off,
+            allow_unsandboxed: true,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn start_and_stop_sleep_task() {
-        let state = Arc::new(Mutex::new(TaskState::new()));
+        let state = Arc::new(Mutex::new(TaskState::new(unconfined())));
         let start = TaskStartCap::new(Arc::clone(&state));
         let stop = TaskStopCap::new(Arc::clone(&state));
         let list = TaskListCap::new(Arc::clone(&state));
@@ -214,7 +230,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("marker");
         {
-            let state = Arc::new(Mutex::new(TaskState::new()));
+            let state = Arc::new(Mutex::new(TaskState::new(unconfined())));
             let start = TaskStartCap::new(Arc::clone(&state));
             // Writes `marker` after 1s; it must be killed before it can.
             start

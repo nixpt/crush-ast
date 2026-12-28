@@ -139,6 +139,9 @@ struct RunArgs {
     #[arg(long)]
     process: bool,
 
+    #[command(flatten)]
+    sandbox: crush_lang_sdk::SandboxArgs,
+
     /// Enable cryptography host capabilities (crypto.sha256, crypto.random).
     #[arg(long)]
     crypto: bool,
@@ -771,6 +774,8 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
         .task(args.task)
         .akg(args.akg)
         .process(args.process)
+        .os_sandbox(args.sandbox.os_sandbox)
+        .allow_unsandboxed_exec(args.sandbox.allow_unsandboxed_exec)
         .crypto(args.crypto);
     if !args.codebase.is_empty() {
         builder = builder.codebase(

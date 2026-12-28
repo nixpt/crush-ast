@@ -38,6 +38,7 @@ pub mod concurrency_native;
 pub mod doctor;
 pub mod dom_native;
 pub mod effects;
+mod exec_sandbox;
 pub mod formats;
 // Compares against crush-vm's FastVM backend — native-plugins only.
 #[cfg(feature = "db")]
@@ -84,6 +85,7 @@ pub use builder::{ProgramBuilder, ProgramBuilderError};
 pub use caps::{CapabilityError, concat, len, print};
 pub use cli::MessageFormat;
 pub use compute::{CrushEngine, CrushJob, CrushOutcome};
+pub use exec_sandbox::SandboxArgs;
 #[cfg(feature = "graphics")]
 pub use graphics::{CanvasCreateCap, CircleCap, RectCap, TextCap, ToSvgCap};
 pub use host_caps::{

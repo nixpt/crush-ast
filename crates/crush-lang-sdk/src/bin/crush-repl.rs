@@ -98,6 +98,9 @@ struct Args {
     #[arg(long)]
     process: bool,
 
+    #[command(flatten)]
+    sandbox: crush_lang_sdk::SandboxArgs,
+
     /// Enable terminal capabilities (`term.read_key`, `term.raw`, `term.size`).
     #[arg(long)]
     term: bool,
@@ -152,7 +155,11 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 for pkg in ctx.packages {
-                    if !packages.iter().any(|existing: &crush_frontend::import_system::ImportPackage| existing.name == pkg.name) {
+                    if !packages.iter().any(
+                        |existing: &crush_frontend::import_system::ImportPackage| {
+                            existing.name == pkg.name
+                        },
+                    ) {
                         packages.push(pkg);
                     }
                 }
@@ -191,6 +198,7 @@ fn main() -> anyhow::Result<()> {
             tcp_listen: args.tcp_listen,
             crypto: args.crypto,
             process: args.process,
+            sandbox: args.sandbox,
             term: args.term,
             polyglot: args.polyglot,
         },

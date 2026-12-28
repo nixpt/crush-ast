@@ -282,10 +282,11 @@ pub fn polyglot_access(
     env_allow: &[String],
 ) -> PolyglotAccess {
     let writes = grants.iter().any(|g| FS_WRITE.contains(&g.as_str()));
+    // `text.sort` / `text.uniq` work on values: they reach no file.
     let reads = writes
-        || grants
-            .iter()
-            .any(|g| g.starts_with("fs.") || g.starts_with("text."));
+        || grants.iter().any(|g| {
+            g.starts_with("fs.") || (g.starts_with("text.") && g != "text.sort" && g != "text.uniq")
+        });
     let root = |granted: bool| {
         fs_root
             .filter(|_| granted)
@@ -352,6 +353,12 @@ mod tests {
             assert_eq!(got.read, root(), "{grant}");
             assert!(got.write.is_empty(), "{grant}");
         }
+    }
+
+    #[test]
+    fn value_only_text_grants_give_no_path() {
+        let got = access(&["text.sort", "text.uniq"]);
+        assert!(got.read.is_empty() && got.write.is_empty());
     }
 
     #[test]

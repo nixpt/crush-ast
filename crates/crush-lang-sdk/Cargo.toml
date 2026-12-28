@@ -40,7 +40,7 @@ required-features = ["debug"]
 # crush-debugger, whose crush-vm dependency has default features, so the wasm
 # build (crush-web) leaves it off along with the other defaults.
 debug = ["dep:crush-debugger"]
-default = ["native-plugins", "debug", "tcp", "tcp-tls", "polyglot-python", "polyglot-javascript", "polyglot-javascript-swc", "polyglot-rust", "stdlib", "net", "term", "repl-helper"]
+default = ["os-sandbox", "native-plugins", "debug", "tcp", "tcp-tls", "polyglot-python", "polyglot-javascript", "polyglot-javascript-swc", "polyglot-rust", "stdlib", "net", "term", "repl-helper"]
 # `net.http_*` (ureq). On by default (CRUSH-264): still grant-gated, a program
 # using `net.*` is refused unless run with `--net`. Cargo features are
 # per-package, not per-binary, so the binaries cannot take it alone; embedders
@@ -61,6 +61,10 @@ term = ["dep:crossterm"]
 # `--features db` (CRUSH-264).
 db = ["dep:rusqlite"]
 graphics = []
+# CRUSH-737: run `process.exec` / `task.start` children in an OS sandbox
+# (zandbox or bwrap), failing closed. The backends are Linux only; without them
+# those children are refused unless unsandboxed exec is allowed.
+os-sandbox = ["crush-vm/os-sandbox"]
 # Pure-computation stdcaps (str/math/conv/collections/json/path/regex/...).
 # On by default (CRUSH-113, decision C-1): they confer no authority, so the
 # binaries register them without a flag. Embedded/wasm builds can opt out with
