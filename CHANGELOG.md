@@ -11,6 +11,205 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.30] - 2026-12-28
+
+- Merge origin/main into fix/python-and-or-value (merge-bump, before the version bump)
+- test(python): keep closures out of the corpus the AOT backends share
+- Merge branch 'fix/python-walrus' into fix/python-and-or-value
+- fix(python): `and` and `or` yield an operand, not a bool
+
+
+
+## [0.15.29] - 2026-12-28
+
+- Merge origin/main into fix/python-walrus (merge-bump, before the version bump)
+- test(sdk): the walrus compiles; pin the assignment contract with its own program
+- fix(python): `x := v` stores in x and has its value
+
+
+
+## [0.15.28] - 2026-12-28
+
+- Merge origin/main into fix/c-block-scope (merge-bump, before the version bump)
+- fix(c): a variable declared in an inner block leaves the outer one alone
+
+
+
+## [0.15.27] - 2026-12-28
+
+- Merge origin/main into fix/go-block-scope (merge-bump, before the version bump)
+- fix(go): a variable declared in an inner block leaves the outer one alone
+
+
+
+## [0.15.26] - 2026-12-28
+
+- Merge origin/main into fix/go-var-zero-values (merge-bump, before the version bump)
+- fix(go): var x int starts at 0, not null
+
+
+
+## [0.15.25] - 2026-12-28
+
+- Merge origin/main into fix/c-double-conversion (merge-bump, before the version bump)
+- fix(c): an int stored in a double becomes a double
+
+
+
+## [0.15.24] - 2026-12-28
+
+- Merge origin/main into fix/c-assignment-value (merge-bump, before the version bump)
+- fix(c): an assignment used as a value yields the stored value
+
+
+
+## [0.15.23] - 2026-12-28
+
+- Merge origin/main into agent/panini/CRUSH-807-local-callee (merge-bump, before the version bump)
+- Merge #758's re-head (main v0.15.21) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main v0.15.16) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main f7a5848d) into agent/panini/CRUSH-807-local-callee
+- fix(frontend): refuse spawning a module's builtin probe (#807)
+- fix(frontend): a local holding a function is never taken by another file's function (#807)
+
+
+
+## [0.15.22] - 2026-12-28
+
+- Merge origin/main (v0.15.21) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main (v0.15.16) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- fix(frontend): keep has_key/map_get shadowing inside its own file (CRUSH-802)
+- fix(frontend): a file's own has_key or map_get shadows the builtin (CRUSH-802)
+
+
+
+- fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
+  the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
+  per file: an imported module's calls stay the builtin unless that module has its own.
+- fix(frontend): a local or parameter holding a function is called through its value even when
+  another file has a function of that name; `let start = f; start(5)` in a module no longer calls
+  the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
+  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
+  importing file's function.
+
+## [0.15.21] - 2026-12-28
+
+- Merge origin/main into fix/web-stray-provide-lang (merge-bump, before the version bump)
+- fix(crush-web): a stray provide_lang doesn't end the session
+
+
+
+## [0.15.20] - 2026-12-28
+
+- Merge origin/main into fix/web-eprint (merge-bump, before the version bump)
+- feat(crush-web): results carry io.eprint's text as stderr
+
+
+
+## [0.15.19] - 2026-12-28
+
+- Merge origin/main into fix/wasm32-index-wrap (merge-bump, before the version bump)
+- fix(vm,sdk): numbers of 2^32 and up don't wrap on wasm32
+
+
+
+## [0.15.18] - 2026-12-28
+
+- Merge origin/main into fix/web-deep-nesting (merge-bump, before the version bump)
+- fix(crush-web): deeply nested source is a compile error, not a dead module
+
+
+
+## [0.15.17] - 2026-12-28
+
+- Merge origin/main into agent/vedvyas/pad-width-bytes
+- fix(stdlib): count pad width in bytes against the allocation cap
+
+
+
+- `str.pad_left` / `str.pad_right`: the pad width is now counted in bytes against the 64 MiB allocation cap, as `str.repeat` does; a wide pad character that would go over the cap is an error.
+
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
+## [0.15.15] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
+- fix(python): a scope:python body knows every name it assigns (#719)
+- fix(python): a hoisted declaration binds nothing at run time (#719)
+- fix(python): declare block-assigned names in their function scope (#719)
+
+
+
+## [0.15.14] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-713-py-comprehension-scope (merge-bump, before the version bump)
+- fix(python): keep a comprehension's assigned name in the statement's own scope (#713)
+
+
+
+## [0.15.13] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
+- test(fastvm): spawn and watchdog take joined strings too
+- refactor(fastvm): rtv_str stays inside the fastvm module
+- fix(fastvm,jit): joining a float or an array to a string gives its printed text
+
+
+
+## [0.15.12] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)
+- fix(fastvm): string ops accept joined strings, not only literals
+
+
+
+## [0.15.11] - 2026-12-26
+
+- Merge origin/main into fix/fs-cp-onto-itself (merge-bump, before the version bump)
+- fix(sdk): fs.cp onto the same file is refused and no longer empties it
+
+
+
+## [0.15.10] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-string-similarity (merge-bump, before the version bump)
+- fix(fastvm): string similarity of equal strings is 1, not 0
+
+
+
+## [0.15.9] - 2026-12-26
+
+- Merge origin/main into fix/bytes-from-hex-sign (merge-bump, before the version bump)
+- fix(sdk): bytes.from_hex refuses a sign in a hex pair
+
+
+
+## [0.15.8] - 2026-12-26
+
+- Merge origin/main into fix/collections-len-chars (merge-bump, before the version bump)
+- fix(sdk): collections.len of a string counts characters, like len
+
+
+
+## [0.15.7] - 2026-12-26
+
+- Merge origin/main into fix/path-normalize-dotdot (merge-bump, before the version bump)
+- fix(sdk): path.normalize keeps the root and leading `..` (CRUSH-185)
+
+
+
+## [0.15.6] - 2026-12-26
+
+- fix(sdk): collections.sort_by no longer panics on mixed or missing keys
+
+
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

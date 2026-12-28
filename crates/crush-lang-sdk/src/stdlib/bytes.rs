@@ -155,8 +155,11 @@ std_cap!(
         for pair in s.as_bytes().as_chunks::<2>().0 {
             let pair_str = std::str::from_utf8(pair)
                 .map_err(|_| "bytes.from_hex: non-ASCII hex character".to_string())?;
+            // `from_str_radix` also takes a sign, so it reads "+f" as 15.
             let byte = u8::from_str_radix(pair_str, 16)
-                .map_err(|_| format!("bytes.from_hex: invalid hex byte '{pair_str}'"))?;
+                .ok()
+                .filter(|_| pair[0] != b'+')
+                .ok_or_else(|| format!("bytes.from_hex: invalid hex byte '{pair_str}'"))?;
             out.push(byte);
         }
         Ok(Some(Value::Bytes(out)))
@@ -323,6 +326,16 @@ mod tests {
             call("bytes.to_string", vec![b]),
             Ok(Some(Value::Str("héllo".into())))
         );
+    }
+
+    #[test]
+    fn from_hex_takes_only_hex_digits() {
+        let from_hex = |t: &str| call("bytes.from_hex", vec![Value::Str(t.into())]);
+        assert_eq!(from_hex("0fA0"), Ok(Some(bytes(&[0x0f, 0xa0]))));
+        for bad in ["+f", "0f+a", "-1", "0x", "f f0", "zz"] {
+            let err = from_hex(bad).unwrap_err();
+            assert!(err.contains("invalid hex byte"), "{bad}: {err}");
+        }
     }
 
     #[test]
