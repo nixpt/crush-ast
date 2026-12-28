@@ -1,0 +1,175 @@
+# Files — a toolbar with a filter, a list you can walk with the keyboard, and
+# a dialog that asks before a file is deleted.
+#
+#   crush-gui run examples/gui/files.crush --ui --backend noonoo
+#
+# Click a row's Delete button, or select a row with ArrowUp/ArrowDown and
+# press Delete: a dialog asks first. In the dialog, Enter or "Delete" removes
+# the file, Escape or "Keep" closes it. Type in the filter and press Enter to
+# narrow the list; "Clear" shows everything again. Every render replaces the
+# page, so the dialog is just part of the page while it is open.
+#
+# Printable and Enter/Delete key events come from the noonoo backend; on the
+# arniko backend the buttons and the filter still work.
+
+fn starting_files() {
+    return [
+        "budget-2026.ods", "holiday-photos.zip", "notes.md", "report-q4.pdf",
+        "resume.docx", "song-draft.wav", "todo.txt", "trip-plan.md",
+    ];
+}
+
+# The files the filter lets through, in order.
+fn visible(files, filter) {
+    let shown = [];
+    for name in files {
+        if len(filter) == 0 or str.contains(name, filter) { shown.push(name); }
+    }
+    return shown;
+}
+
+fn without(files, gone) {
+    let kept = [];
+    for name in files {
+        if name != gone { kept.push(name); }
+    }
+    return kept;
+}
+
+fn clamp(v, lo, hi) {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn style() {
+    let css = "<style>";
+    css = css + "body { margin: 0; font-family: sans-serif; background: #f4f5f7; color: #1d2330 }";
+    css = css + "#bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: #22335f; color: #fff }";
+    css = css + "#bar h1 { font-size: 16px; margin: 0 12px 0 0 }";
+    css = css + "#list { list-style: none; margin: 0; padding: 8px 16px }";
+    css = css + "#list li { display: flex; align-items: center; height: 40px; padding: 0 8px; border-bottom: 1px solid #d6d9e0 }";
+    css = css + "#list li span { flex: 1 }";
+    css = css + "#list li.selected { background: #dde6fb }";
+    css = css + "#status { padding: 8px 16px; color: #5a6275 }";
+    css = css + "#backdrop { position: fixed; left: 0; top: 0; width: 100%; height: 100%; background: rgba(15, 20, 35, 0.45) }";
+    css = css + "#dialog { width: 340px; margin: 140px auto 0; background: #fff; border-radius: 10px; padding: 16px }";
+    css = css + "#dialog h2 { font-size: 16px; margin: 0 0 8px }";
+    # The noonoo window brings no stylesheet for ui.button / ui.input yet.
+    css = css + ".arniko-btn { font-size: 13px; padding: 5px 12px; border-radius: 6px; border: 1px solid transparent; cursor: pointer }";
+    css = css + ".arniko-btn-destructive { background: #c0392b; color: #fff }";
+    css = css + ".arniko-btn-secondary { background: #3a4f8a; color: #fff }";
+    css = css + ".arniko-btn-outline { background: #fff; color: #1d2330; border: 1px solid #b8bdc9 }";
+    css = css + ".arniko-input { font-size: 13px; padding: 5px 8px; border-radius: 6px; border: 1px solid #b8bdc9; background: #fff; color: #1d2330; width: 180px }";
+    css = css + "</style>";
+    return css;
+}
+
+fn row(i, name, selected) {
+    let class = "";
+    if selected { class = " class=\"selected\""; }
+    return "<li id=\"row-" + i + "\"" + class + "><span>" + ui.escape(name) + "</span>" + ui.button("del-" + i, "Delete", "destructive") + "</li>";
+}
+
+fn page(files, filter, draft, selected, asking) {
+    let shown = visible(files, filter);
+    let html = style();
+    html = html + "<div id=\"bar\"><h1>Files</h1>" + ui.input("filter", draft, "Filter") + ui.button("clear", "Clear", "secondary") + "</div>";
+    let list = "";
+    let i = 0;
+    for name in shown {
+        list = list + row(i, name, i == selected);
+        i = i + 1;
+    }
+    if len(shown) == 0 { list = "<li id=\"empty\">No files match.</li>"; }
+    html = html + "<ul id=\"list\">" + list + "</ul>";
+    html = html + "<p id=\"status\">" + len(shown) + " of " + len(files) + " files";
+    if len(filter) > 0 { html = html + " matching \"" + ui.escape(filter) + "\""; }
+    html = html + "</p>";
+    if len(asking) > 0 {
+        html = html + "<div id=\"backdrop\"><div id=\"dialog\" role=\"dialog\">" + "<h2 id=\"question\">Delete " + ui.escape(asking) + "?</h2>" + "<p>This cannot be undone.</p>" + ui.button("confirm", "Delete", "destructive") + " " + ui.button("keep", "Keep", "outline") + "</div></div>";
+    }
+    return html;
+}
+
+ui.title("Files");
+let files = starting_files();
+let filter = "";
+let draft = "";
+let selected = 0;
+let asking = "";
+ui.render(page(files, filter, draft, selected, asking));
+
+let running = true;
+while running {
+    let ev = ui.next_event();
+    let shown = visible(files, filter);
+    let redraw = false;
+
+    if ev.kind == "close" { running = false; }
+
+    if len(asking) > 0 {
+        # The dialog is open: only its answers count.
+        let answer = "";
+        if ev.kind == "click" {
+            if ev.id == "confirm" { answer = "delete"; }
+            if ev.id == "keep" or ev.id == "backdrop" { answer = "keep"; }
+        }
+        if ev.kind == "key" {
+            if ev.key == "Enter" { answer = "delete"; }
+            if ev.key == "Escape" { answer = "keep"; }
+        }
+        if answer == "delete" {
+            files = without(files, asking);
+            print("deleted " + asking);
+            selected = clamp(selected, 0, len(visible(files, filter)) - 1);
+        }
+        if len(answer) > 0 {
+            asking = "";
+            redraw = true;
+        }
+    } else {
+        if ev.kind == "input" and ev.id == "filter" { draft = ev.value; }
+        if ev.kind == "submit" and ev.id == "filter" {
+            filter = ev.value;
+            draft = ev.value;
+            selected = 0;
+            redraw = true;
+        }
+        if ev.kind == "click" {
+            if ev.id == "clear" {
+                filter = "";
+                draft = "";
+                selected = 0;
+                redraw = true;
+            }
+            if str.starts_with(ev.id, "del-") {
+                let i = conv.to_int(str.substring(ev.id, 4, len(ev.id)));
+                selected = i;
+                asking = shown[i];
+                redraw = true;
+            }
+            if str.starts_with(ev.id, "row-") {
+                selected = conv.to_int(str.substring(ev.id, 4, len(ev.id)));
+                redraw = true;
+            }
+        }
+        if ev.kind == "key" and len(shown) > 0 {
+            if ev.key == "ArrowDown" {
+                selected = clamp(selected + 1, 0, len(shown) - 1);
+                redraw = true;
+            }
+            if ev.key == "ArrowUp" {
+                selected = clamp(selected - 1, 0, len(shown) - 1);
+                redraw = true;
+            }
+            if ev.key == "Delete" {
+                asking = shown[clamp(selected, 0, len(shown) - 1)];
+                redraw = true;
+            }
+        }
+    }
+
+    if redraw and running { ui.render(page(files, filter, draft, selected, asking)); }
+}
+print(len(files) + " files left");
