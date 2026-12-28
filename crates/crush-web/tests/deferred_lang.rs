@@ -68,12 +68,30 @@ fn a_block_in_a_loop_pauses_once_per_iteration() {
 }
 
 #[test]
-fn providing_a_result_with_no_block_waiting_is_an_error() {
+fn a_result_with_no_block_waiting_leaves_a_finished_session_as_it_was() {
     let mut s = Session::with_options("fn main() { print(1) }", &deferred(&[]));
     assert_eq!(s.run_report().status, Status::Done);
     let r = s.lang_report(Ok(String::new()));
-    assert_eq!(r.status, Status::Error);
-    assert_eq!(r.error.as_deref(), Some("no @lang block is waiting to run"));
+    assert_eq!((r.status, r.error), (Status::Done, None));
+
+    let mut s = Session::with_options("let xs = [1]\nprint(xs[5])\n", &deferred(&[]));
+    let failed = s.run_report();
+    assert_eq!(failed.status, Status::Error);
+    let r = s.lang_report(Err("late".to_string()));
+    assert_eq!((r.status, r.error), (Status::Error, failed.error), "the run's own error stays");
+}
+
+#[test]
+fn a_result_with_no_block_waiting_does_not_end_a_live_session() {
+    let mut s = Session::with_options("print(\"got \" + io.read())\n", &deferred(&[]));
+    let stray = Some("no @lang block is waiting to run");
+    let r = s.lang_report(Ok(String::new()));
+    assert_eq!((r.status, r.error.as_deref()), (Status::Error, stray), "before run()");
+    assert_eq!(s.run_report().status, Status::NeedInput);
+    let r = s.lang_report(Ok(String::new()));
+    assert_eq!((r.status, r.error.as_deref()), (Status::NeedInput, stray));
+    let r = s.provide_report("x");
+    assert_eq!((r.status, r.error, r.output.as_str()), (Status::Done, None, "got x\n"));
 }
 
 #[test]
