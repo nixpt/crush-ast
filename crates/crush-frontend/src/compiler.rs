@@ -263,6 +263,28 @@ impl Compiler {
     /// Scope entry for boxed variables (CRUSH-251 step 3): a boxed parameter's
     /// incoming value is wrapped in a cell, a boxed local starts as a cell
     /// holding null. These stores are `raw` (they write the cell itself).
+    /// In a `scope: "python"` body a name assigned anywhere is a local of the
+    /// whole body, so a call written before the assignment calls the local's
+    /// value rather than naming a function or capability (#719). A name some
+    /// function has is left alone: before the local is bound it means that
+    /// function, as a module-level `def` does in Python.
+    fn declare_python_locals(
+        &mut self,
+        meta: &HashMap<String, serde_json::Value>,
+        body: &[Statement],
+    ) {
+        if meta.get("scope").and_then(|s| s.as_str()) != Some("python") {
+            return;
+        }
+        let mut names = Vec::new();
+        crate::semantics::assigned_names(body, &mut names);
+        for name in names {
+            if !self.function_arity.contains_key(name) {
+                self.declared_vars.insert(name.to_string());
+            }
+        }
+    }
+
     fn emit_cell_init(
         &self,
         params: &[String],
@@ -565,6 +587,7 @@ impl Compiler {
             for (param_name, _) in &func.params {
                 self.declared_vars.insert(param_name.clone());
             }
+            self.declare_python_locals(&func.meta, &func.body);
             for (param_name, _) in &func.params {
                 instrs.push(self.create_instr(
                     "store",
@@ -3304,6 +3327,7 @@ impl Compiler {
                     &mut self.provably_primitive,
                     provably_primitive_vars(params, body, &self.boxed, &captures),
                 );
+                self.declare_python_locals(meta, body);
                 self.lambda_outer_vars.push(outer.clone());
                 self.lambda_aliases
                     .push(params.iter().map(|(n, _)| (n.clone(), None)).collect());
