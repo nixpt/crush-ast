@@ -915,7 +915,7 @@ impl FsHandle for MemHandle {
         let Node::File { bytes, .. } = lookup(&root, &self.names)? else {
             return Err(eisdir());
         };
-        let pos = (self.cursor as usize).min(bytes.len());
+        let pos = self.cursor.min(bytes.len() as u64) as usize;
         let avail = &bytes[pos..];
         let n = avail.len().min(buf.len());
         buf[..n].copy_from_slice(&avail[..n]);
@@ -937,7 +937,7 @@ impl FsHandle for MemHandle {
         if self.mode == OpenMode::Append {
             self.cursor = bytes.len() as u64;
         }
-        let pos = self.cursor as usize;
+        let pos = usize::try_from(self.cursor).unwrap_or(usize::MAX);
         let end = pos.saturating_add(data.len());
         if end > crate::stdlib::MAX_STDLIB_ALLOC_BYTES {
             return Err(io::Error::new(

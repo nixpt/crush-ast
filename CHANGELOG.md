@@ -24,6 +24,75 @@ hint): add them under [Unreleased] and the next bump keeps them.
   `System.out.print(ln)`. `int` arithmetic wraps at 32 bits. Anything outside
   the subset is a compile error naming the construct and the line (CRUSH-37).
 
+## [0.15.21] - 2026-12-28
+
+- Merge origin/main into fix/web-stray-provide-lang (merge-bump, before the version bump)
+- fix(crush-web): a stray provide_lang doesn't end the session
+
+
+
+## [0.15.20] - 2026-12-28
+
+- Merge origin/main into fix/web-eprint (merge-bump, before the version bump)
+- feat(crush-web): results carry io.eprint's text as stderr
+
+
+
+## [0.15.19] - 2026-12-28
+
+- Merge origin/main into fix/wasm32-index-wrap (merge-bump, before the version bump)
+- fix(vm,sdk): numbers of 2^32 and up don't wrap on wasm32
+
+
+
+## [0.15.18] - 2026-12-28
+
+- Merge origin/main into fix/web-deep-nesting (merge-bump, before the version bump)
+- fix(crush-web): deeply nested source is a compile error, not a dead module
+
+
+
+## [0.15.17] - 2026-12-28
+
+- Merge origin/main into agent/vedvyas/pad-width-bytes
+- fix(stdlib): count pad width in bytes against the allocation cap
+
+
+
+- `str.pad_left` / `str.pad_right`: the pad width is now counted in bytes against the 64 MiB allocation cap, as `str.repeat` does; a wide pad character that would go over the cap is an error.
+
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
+## [0.15.15] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
+- fix(python): a scope:python body knows every name it assigns (#719)
+- fix(python): a hoisted declaration binds nothing at run time (#719)
+- fix(python): declare block-assigned names in their function scope (#719)
+
+
+
+## [0.15.14] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-713-py-comprehension-scope (merge-bump, before the version bump)
+- fix(python): keep a comprehension's assigned name in the statement's own scope (#713)
+
+
+
+## [0.15.13] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
+- test(fastvm): spawn and watchdog take joined strings too
+- refactor(fastvm): rtv_str stays inside the fastvm module
+- fix(fastvm,jit): joining a float or an array to a string gives its printed text
+
+
+
 ## [0.15.12] - 2026-12-26
 
 - Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)

@@ -25,17 +25,20 @@ fn fresh_exc_temp() -> String {
     format!("__exc_{n}")
 }
 
-/// Wrap statements that a comprehension's expression-position lowering
-/// hoisted (see `lower_expr_hoist`) around the "real" statement they were
-/// hoisted out of. When nothing was hoisted, returns `actual` unchanged —
-/// existing non-comprehension code paths are untouched.
+/// Meta key marking the group `wrap_hoisted` builds, so `lower_block` can
+/// tell it from an `if True:` the user wrote.
+const HOISTED_META: &str = "py_hoisted";
+
+/// Group statements that a comprehension's expression-position lowering
+/// hoisted (see `lower_expr_hoist`) with the "real" statement they were
+/// hoisted out of, so one Python statement still lowers to one `Statement`.
+/// When nothing was hoisted, returns `actual` unchanged.
 ///
-/// CAST has no block-statement node; `Statement::If(true) { ... }` is an
-/// existing primitive that already compiles and runs (see `Statement::If`
-/// in `crush-frontend/compiler.rs`) and — because crush-vm has no lexical
-/// block scoping — a variable declared inside it is visible afterward just
-/// like any other flat-namespace local, which is exactly what letting the
-/// hoisted temp array's final assignment show through requires.
+/// CAST has no block-statement node, so the group is carried as a marked
+/// `Statement::If(true)`. It never reaches the CAST program: every statement
+/// list is built by `lower_block`/`push_lowered`, which splice it back. That
+/// matters because the semantic checker `crush-run` uses scopes an `if` body,
+/// so a target assigned inside one would be undefined after it (#713).
 fn wrap_hoisted(
     hoisted: Vec<Statement>,
     actual: Statement,
@@ -46,6 +49,8 @@ fn wrap_hoisted(
     }
     let mut then_body = hoisted;
     then_body.push(actual);
+    let mut group_meta = meta.clone();
+    group_meta.insert(HOISTED_META.to_string(), serde_json::json!(true));
     Statement::If {
         condition: Expression::BoolLiteral {
             value: true,
@@ -53,8 +58,31 @@ fn wrap_hoisted(
         },
         then_body,
         else_body: None,
-        meta: meta.clone(),
+        meta: group_meta,
     }
+}
+
+/// Append one lowered statement to a statement list, splicing a
+/// `wrap_hoisted` group into the list itself.
+pub(crate) fn push_lowered(out: &mut Vec<Statement>, stmt: Statement) {
+    match stmt {
+        Statement::If {
+            then_body, meta, ..
+        } if meta.contains_key(HOISTED_META) => out.extend(then_body),
+        other => out.push(other),
+    }
+}
+
+/// Lower a Python statement list to a CAST statement list.
+pub(crate) fn lower_block(
+    body: &[py_ast::Stmt],
+    ctx: &LowerCtx<'_>,
+) -> anyhow::Result<Vec<Statement>> {
+    let mut out = Vec::with_capacity(body.len());
+    for stmt in body {
+        push_lowered(&mut out, lower_stmt(stmt, ctx)?);
+    }
+    Ok(out)
 }
 
 thread_local! {
@@ -110,13 +138,22 @@ pub(crate) fn python_lambda_meta(
     meta
 }
 
+/// Meta saying a function follows Python scoping: the semantic checker then
+/// knows each name its body assigns throughout that body (#719).
+pub(crate) fn python_scope_meta(
+    mut meta: HashMap<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    meta.insert("scope".to_string(), serde_json::json!("python"));
+    meta
+}
+
 /// Lower the body of a `def`: one `def` level deeper, so a `def` in it is a
 /// closure over the body's locals (CRUSH-251), not a program-wide function.
 /// Also how an inline-lowered `@python` block's body is lowered (CRUSH-272).
 pub fn lower_def_body(body: &[py_ast::Stmt], ctx: &LowerCtx<'_>) -> anyhow::Result<Vec<Statement>> {
     let depth = DEF_DEPTH.with(|d| d.get());
     DEF_DEPTH.with(|d| d.set(depth + 1));
-    let lowered: anyhow::Result<Vec<Statement>> = body.iter().map(|s| lower_stmt(s, ctx)).collect();
+    let lowered = lower_block(body, ctx);
     DEF_DEPTH.with(|d| d.set(depth));
     lowered
 }
@@ -159,7 +196,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                     name: name.to_string(),
                     params,
                     body: lowered_body,
-                    meta,
+                    meta: python_scope_meta(meta),
                 });
             }
             // A nested `def` binds a closure to its name in the enclosing
@@ -306,19 +343,11 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
             test, body, orelse, ..
         }) => {
             let condition = lower_expr(test, ctx)?;
-            let then_body: Vec<Statement> = body
-                .iter()
-                .map(|s| lower_stmt(s, ctx))
-                .collect::<Result<Vec<_>, _>>()?;
+            let then_body: Vec<Statement> = lower_block(body, ctx)?;
             let else_body: Option<Vec<Statement>> = if orelse.is_empty() {
                 None
             } else {
-                Some(
-                    orelse
-                        .iter()
-                        .map(|s| lower_stmt(s, ctx))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )
+                Some(lower_block(orelse, ctx)?)
             };
             Ok(Statement::If {
                 condition,
@@ -334,10 +363,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 anyhow::bail!("while ... else is not yet supported");
             }
             let condition = lower_expr(test, ctx)?;
-            let body: Vec<Statement> = body
-                .iter()
-                .map(|s| lower_stmt(s, ctx))
-                .collect::<Result<Vec<_>, _>>()?;
+            let body: Vec<Statement> = lower_block(body, ctx)?;
             Ok(Statement::While {
                 condition: Box::new(condition),
                 body,
@@ -359,10 +385,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 _ => anyhow::bail!("for loop target must be a name"),
             };
             let iterable = lower_expr(iter, ctx)?;
-            let body: Vec<Statement> = body
-                .iter()
-                .map(|s| lower_stmt(s, ctx))
-                .collect::<Result<Vec<_>, _>>()?;
+            let body: Vec<Statement> = lower_block(body, ctx)?;
             Ok(Statement::For {
                 variable,
                 iterable: Box::new(iterable),
@@ -479,7 +502,7 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                 name: name.to_string(),
                 params,
                 body: lowered_body,
-                meta,
+                meta: python_scope_meta(meta),
             })
         }
         py_ast::Stmt::AsyncFor { .. } => anyhow::bail!("async for not yet supported"),
@@ -622,10 +645,7 @@ fn lower_try(
         );
     }
 
-    let lowered_body: Vec<Statement> = body
-        .iter()
-        .map(|s| lower_stmt(s, ctx))
-        .collect::<Result<Vec<_>, _>>()?;
+    let lowered_body: Vec<Statement> = lower_block(body, ctx)?;
 
     let mut guarded = if handlers.is_empty() {
         lowered_body
@@ -647,10 +667,7 @@ fn lower_try(
         return Ok(guarded.remove(0));
     }
 
-    let finally_stmts: Vec<Statement> = finalbody
-        .iter()
-        .map(|s| lower_stmt(s, ctx))
-        .collect::<Result<Vec<_>, _>>()?;
+    let finally_stmts: Vec<Statement> = lower_block(finalbody, ctx)?;
     let error_var = fresh_exc_temp();
     let mut on_error = finally_stmts.clone();
     on_error.push(Statement::Throw {
@@ -734,6 +751,9 @@ fn lower_except_chain(
 
     let mut branch_body = Vec::new();
     if let Some(bind_name) = name {
+        // Python unbinds the name after the handler, so it is the handler's own.
+        let mut bind_meta = meta.clone();
+        bind_meta.insert("binding".to_string(), serde_json::json!("block"));
         branch_body.push(Statement::VarDecl {
             name: bind_name.to_string(),
             value: Expression::Var {
@@ -741,12 +761,10 @@ fn lower_except_chain(
                 meta: meta.clone(),
             },
             type_hint: CastType::Any,
-            meta: meta.clone(),
+            meta: bind_meta,
         });
     }
-    for s in body {
-        branch_body.push(lower_stmt(s, ctx)?);
-    }
+    branch_body.extend(lower_block(body, ctx)?);
 
     match type_ {
         None => {
@@ -1021,11 +1039,7 @@ fn lower_match(
             );
         }
         let pattern = lower_match_pattern(&case.pattern)?;
-        let mut body: Vec<Statement> = case
-            .body
-            .iter()
-            .map(|s| lower_stmt(s, ctx))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut body: Vec<Statement> = lower_block(&case.body, ctx)?;
         // `crush-frontend/compiler.rs`'s `Expression::Match` compilation
         // treats an arm's *last* statement specially: if it's an `ExprStmt`,
         // it compiles that expression directly (no `pop`) so its value
