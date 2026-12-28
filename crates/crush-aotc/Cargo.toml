@@ -9,8 +9,8 @@ rust-version.workspace = true
 description = "Crush AOT compiler: CASM → C source → shared library (.so)"
 
 [dependencies]
-casm = { path = "../casm", version = "0.15.29" }
-crush-frontend = { path = "../crush-frontend", version = "0.15.29" }
+casm = { path = "../casm", version = "0.15.30" }
+crush-frontend = { path = "../crush-frontend", version = "0.15.30" }
 anyhow = "1.0"
 tempfile = "3"
 

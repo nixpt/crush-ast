@@ -11,6 +11,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.30] - 2026-12-28
+
+- Merge origin/main into fix/python-and-or-value (merge-bump, before the version bump)
+- test(python): keep closures out of the corpus the AOT backends share
+- Merge branch 'fix/python-walrus' into fix/python-and-or-value
+- fix(python): `and` and `or` yield an operand, not a bool
+
+
+
 ## [0.15.29] - 2026-12-28
 
 - Merge origin/main into fix/python-walrus (merge-bump, before the version bump)
