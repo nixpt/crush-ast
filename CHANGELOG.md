@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.33] - 2026-12-28
+
+- Merge origin/main into fix/c-go-int-literals (merge-bump, before the version bump)
+- fix(c,go): integer literals keep their base: 010 is 8, not 10
+
+
+
 ## [0.15.32] - 2026-12-28
 
 - Merge origin/main into fix/c-switch-default (merge-bump, before the version bump)
