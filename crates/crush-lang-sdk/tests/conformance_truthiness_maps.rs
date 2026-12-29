@@ -2,7 +2,7 @@
 //! interpreter, PortableVm and FastVM. `differential_run` compares only accept
 //! or reject for FastVM, so the values are asserted here.
 //!
-//! The JIT is tested in `crush-jit`, AOT in `crush-aot`.
+//! The JIT shares FastVM's lowering and is not run here; neither is AOT.
 
 use crush_lang_sdk::differential::{FastOutcome, Norm, StackOutcome, differential_run};
 use crush_vm::vm::Value;

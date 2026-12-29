@@ -11,7 +11,47 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
-- An empty map `{}` is falsy on FastVM and the JIT, as on the interpreter and PortableVm. It was truthy (#842).
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on.
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+- an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
+## [0.15.48] - 2026-12-28
+
+- Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
+- fix(lexer): names may contain combining marks
+
+
+
+## [0.15.47] - 2026-12-28
+
+- Merge origin/main into fix/non-ascii-function-names (merge-bump, before the version bump)
+- fix(vm): assemble functions with non-ASCII names
+
+
+
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
+
+## [0.15.45] - 2026-12-28
+
+- Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
+- fix(frontend): the reported type error no longer changes from run to run
+
+
 
 ## [0.15.44] - 2026-12-28
 

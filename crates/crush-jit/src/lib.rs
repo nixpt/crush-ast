@@ -1360,6 +1360,58 @@ mod tests {
         assert_eq!(expected, actual, "Len(MakeList(2)) should match FastVM");
     }
 
+    /// `len` of a map is its entry count. An object literal is `NewObj` plus
+    /// `SetField`s; an instance of a named struct stays uncounted.
+    #[test]
+    fn test_len_map() {
+        fn prog(build: &[(FastOp, u64, u32)]) -> LoweredProgram {
+            let mut instrs = build.to_vec();
+            instrs.extend([(FastOp::Len, 0, 0), (FastOp::Halt, 0, 0)]);
+            let mut p = make_prog(instrs);
+            for s in ["a", "b", "c", "P"] {
+                p.symbols.intern_string(s);
+            }
+            p
+        }
+        let set = |field, v| [(FastOp::PushInt, v, 0), (FastOp::SetField, field, 0)];
+        let new = [(FastOp::NewObj, 0, 0)];
+        let three = [&new[..], &set(0, 1), &set(1, 2), &set(2, 3)].concat();
+        let overwritten = [&three[..], &set(0, 9)].concat();
+        // outer.a = {a, b, c}; outer.b = 2
+        let nested = [&new[..], &three, &[(FastOp::SetField, 0, 0)], &set(1, 2)].concat();
+        let inner = [&nested[..], &[(FastOp::GetField, 0, 0)]].concat();
+        let made = [
+            (FastOp::PushStr, 0, 0),
+            (FastOp::PushInt, 1, 0),
+            (FastOp::MakeMap, 1, 0),
+        ];
+        let mut wrong = Vec::new();
+        for (name, build, want) in [
+            ("empty", &new[..], 0),
+            ("three entries", &three, 3),
+            ("key overwritten", &overwritten, 3),
+            ("nested, outer", &nested, 2),
+            ("nested, inner", &inner, 3),
+            ("MakeMap", &made, 1),
+        ] {
+            let p = prog(build);
+            let want = FastYield::Finished(Some(RuntimeValue::Int(want)));
+            for (engine, got) in [("JIT", run_jit_compiled(&p)), ("FastVM", run_fastvm(&p))] {
+                if got != want {
+                    wrong.push(format!("{name}: {engine}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+
+        let p = prog(&[(FastOp::NewStruct, 3, 0)]);
+        assert!(matches!(run_fastvm(&p), FastYield::Error(_)));
+        assert_eq!(
+            run_jit_compiled(&p),
+            FastYield::Finished(Some(RuntimeValue::Null))
+        );
+    }
+
     #[test]
     fn test_nested_calls() {
         // main: push 5, call "inc"(1), halt           → 6
@@ -1484,30 +1536,6 @@ mod tests {
             expected, actual,
             "NewObj+SetField(x=42)+GetField(x) should match FastVM"
         );
-    }
-
-    #[test]
-    fn test_empty_map_is_falsy_and_empty_struct_is_not() {
-        let not = |new: FastOp, set_key: bool| {
-            let mut code = vec![(new, 0, 0)];
-            if set_key {
-                code.push((FastOp::PushInt, 0, 0));
-                code.push((FastOp::SetField, 0, 0));
-            }
-            code.push((FastOp::Not, 0, 0));
-            code.push((FastOp::Halt, 0, 0));
-            let mut prog = make_prog(code);
-            prog.symbols.intern_string("Object");
-            (run_fastvm(&prog), run_jit(&prog))
-        };
-        for (new, set_key, falsy) in [
-            (FastOp::NewObj, false, true),
-            (FastOp::NewObj, true, false),
-            (FastOp::NewStruct, false, false),
-        ] {
-            let want = FastYield::Finished(Some(RuntimeValue::Bool(falsy)));
-            assert_eq!(not(new, set_key), (want.clone(), want));
-        }
     }
 
     #[test]

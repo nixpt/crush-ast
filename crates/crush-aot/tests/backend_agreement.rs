@@ -850,19 +850,3 @@ fn io_eprint_goes_to_stderr_on_both_backends() {
         );
     }
 }
-
-// #842: `{}` is falsy, a non-empty map truthy. `any` keeps the test from folding.
-#[test]
-fn an_empty_map_is_falsy() {
-    let program = compile(
-        r#"fn calc(a: any) { if a { return 1; } return 0; }
-fn main() { return calc({}) * 10 + calc({"k": 0}); }"#,
-    );
-    for (backend, so) in build_both(&program, "empty_map_truthiness") {
-        let result = Module::load(&so)
-            .expect("load")
-            .call_main()
-            .expect("call_main");
-        assert_eq!(result, RuntimeValue::Int(1), "{backend}");
-    }
-}

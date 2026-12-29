@@ -389,13 +389,6 @@ fn typeof_of_a_struct() -> LowerError {
     ))
 }
 
-/// The class name of the `Object` a map literal starts as (`NewObj`). Empty, so
-/// no struct can have it: only such an object is a map to [`is_truthy`], and a
-/// struct stays truthy whatever its name.
-///
-/// [`is_truthy`]: super::operations::is_truthy
-pub const MAP_CLASS: &str = "";
-
 /// Separates the parts of a sealed struct's class name ([`sealed_class`]).
 const SEALED_SEP: char = '\u{1f}';
 
@@ -429,9 +422,9 @@ pub fn check_sealed_write(class_name: &str, field: &str) -> Result<(), String> {
     }
 }
 
-/// The struct map a Kind's instance starts as: `NewStruct` with its
-/// [`sealed_class`], or with its name for a Kind that isn't sealed; `None` when
-/// `kind` names no Kind (a plain `NewObj`).
+/// The struct a Kind's instance starts as: `NewStruct` with its
+/// [`sealed_class`], or with its name for a Kind that isn't sealed, so an empty
+/// one is not an empty map; `None` when `kind` names no Kind (a plain `NewObj`).
 fn sealed_new(
     module: Option<&crush_cosm::CosmModule>,
     kind: Option<&str>,

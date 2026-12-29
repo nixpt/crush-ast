@@ -12,8 +12,7 @@ pub mod types;
 
 pub use instructions::{
     ExecLangSite, FastInstr, FastOp, HostCallSite, InterfaceCallSite, LowerError, LoweredProgram,
-    MAP_CLASS, SymbolTables, check_sealed_write, lower_bytecode_program, lower_program,
-    sealed_class,
+    SymbolTables, check_sealed_write, lower_bytecode_program, lower_program, sealed_class,
 };
 pub use types::{FastError, FastFrame, FastYield, HostRequest, ROOT_FRAME_PC, UNASSIGNED_LOCAL};
 
