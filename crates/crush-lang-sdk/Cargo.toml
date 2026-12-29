@@ -141,6 +141,8 @@ libc = "0.2"
 getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
+# Path only, so publishing the SDK does not depend on crush-jit's publish order.
+crush-jit = { path = "../crush-jit" }
 crush-cast = { workspace = true }
 crush-frontend = { workspace = true }
 crush-cosm = { workspace = true }

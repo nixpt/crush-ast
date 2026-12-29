@@ -1806,6 +1806,7 @@ dependencies = [
  "crush-diagnostics",
  "crush-frontend",
  "crush-index",
+ "crush-jit",
  "crush-lang-js",
  "crush-lang-python",
  "crush-lang-rust",
