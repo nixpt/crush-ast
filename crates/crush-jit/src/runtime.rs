@@ -437,6 +437,11 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                 Some(ref_idx) => match arena.get(ref_idx) {
                     Some(Object::Array(a)) => a.len(),
                     Some(Object::Map(m)) => m.len(),
+                    // An object literal is built as a plain `Object` here; an
+                    // instance of a named struct has its own class and is not counted.
+                    Some(Object::Object {
+                        class_name, fields, ..
+                    }) if class_name == "Object" => fields.len(),
                     // CRUSH-114: shared byte-length semantics with every backend.
                     Some(Object::Str(s)) => crush_vm::str_len::str_len(s) as usize,
                     Some(Object::Tuple(t)) => t.len(),

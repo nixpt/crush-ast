@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+
 ## [0.15.49] - 2026-12-28
 
 - Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)

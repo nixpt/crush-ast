@@ -683,6 +683,11 @@ pub fn execute_one(
                 let len = match arena.get(ptr) {
                     Some(Object::Array(a)) => a.len(),
                     Some(Object::Map(m)) => m.len(),
+                    // An object literal is built as a plain `Object` here; an
+                    // instance of a named struct has its own class and is not counted.
+                    Some(Object::Object {
+                        class_name, fields, ..
+                    }) if class_name == "Object" => fields.len(),
                     // CRUSH-114: shared byte-length semantics with every backend.
                     Some(Object::Str(s)) => crate::str_len::str_len(s) as usize,
                     Some(Object::Bytes(b)) => b.len(),
