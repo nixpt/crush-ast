@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
 ## [0.15.52] - 2026-12-30
 
 - test(sdk): conformance cases for truthiness and short-circuit
