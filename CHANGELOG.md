@@ -11,7 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.58] - 2026-12-30
+
 - an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+- fix(vm,jit): an empty instance of an unsealed kind is truthy on FastVM and the JIT
 
 ## [0.15.57] - 2026-12-30
 
