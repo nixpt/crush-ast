@@ -895,7 +895,8 @@ coll_cap!(CollLenCap, "len", 1, |args: &[Value]| {
         Value::Array(a) => a.borrow().len() as i64,
         // Characters, as `len` and `str.len` count them (#632).
         Value::Str(s) => crush_vm::str_len::str_len(s),
-        _ => return Err("collections.len: expected array or string".to_string()),
+        Value::Map(m) => m.borrow().len() as i64,
+        _ => return Err("collections.len: expected array, map, or string".to_string()),
     };
     Ok(Some(Value::Int(len)))
 });

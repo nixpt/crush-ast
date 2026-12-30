@@ -11,6 +11,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.57] - 2026-12-30
+
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on.
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+- fix(vm,jit): len of a map is its entry count
+
 ## [0.15.56] - 2026-12-30
 
 - test(sdk): conformance cases for formatting values as text
@@ -38,6 +47,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [0.15.50] - 2026-12-30
 
 - fix(crush-web): a very long flat chain is a compile error, not a dead module
+>>>>>>> origin/main
 
 ## [0.15.49] - 2026-12-28
 
