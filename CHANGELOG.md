@@ -17,6 +17,35 @@ hint): add them under [Unreleased] and the next bump keeps them.
   The JIT used to run on.
 - fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
 
+## [0.15.56] - 2026-12-30
+
+- test(sdk): conformance cases for formatting values as text
+
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
+## [0.15.52] - 2026-12-30
+
+- test(sdk): conformance cases for truthiness and short-circuit
+
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+>>>>>>> origin/main
+
 ## [0.15.49] - 2026-12-28
 
 - Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
