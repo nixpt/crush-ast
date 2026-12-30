@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.56] - 2026-12-30
+
+- test(sdk): conformance cases for formatting values as text
+
 ## [0.15.55] - 2026-12-30
 
 - test(sdk): conformance cases for functions, recursion and closures
