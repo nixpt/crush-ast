@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
 ## [0.15.53] - 2026-12-30
 
 - ci(artifacts): dry_run builds the release artifacts without a tag
