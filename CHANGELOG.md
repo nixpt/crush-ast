@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
 ## [0.15.54] - 2026-12-30
 
 - feat(crush-run): --version prints the package version
