@@ -11,6 +11,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.58] - 2026-12-30
+
+- an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+- fix(vm,jit): an empty instance of an unsealed kind is truthy on FastVM and the JIT
+
 ## [0.15.57] - 2026-12-30
 
 - fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
@@ -47,6 +52,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [0.15.50] - 2026-12-30
 
 - fix(crush-web): a very long flat chain is a compile error, not a dead module
+>>>>>>> origin/main
 >>>>>>> origin/main
 
 ## [0.15.49] - 2026-12-28
