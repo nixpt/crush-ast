@@ -35,7 +35,7 @@
 | M4     | Cross-project integration                          | Surfer migration + exosphere reconcile                                                | Partial  |
 | Publish | crates.io lane                                    | All 35 crates via `version.workspace`; `walker-core` published; taxon renames          | CRUSH-104 Done (PR #90); releases automated, v0.8.0 tagged 2026-10-30 (`crush-lang-sdk`/`crush-vm`/`crush-cast` 0.8.0 on crates.io; full crate coverage not re-checked) |
 | **M5** | **AI-native compiler layer**                       | Annotations as CAST nodes; `crush-index` live; AI opcodes execute                      | Annotations + index + `codebase.*` caps exist; AI opcodes run only as echo stubs / a local toolchain engine — no model is ever called (see `docs/design/ai-native-status.md`). CRUSH-27–33 Done; CRUSH-34 In Progress; CRUSH-234 open (provider, grant flag) |
-| **M6** | **Walker parity & multi-language completeness**    | 11 walker lowering gaps closed; LanguageAdapter unification; Java/Kotlin                | Active: CRUSH-36/37 In Progress; CRUSH-35/38/103 Backlog |
+| **M6** | **Walker parity & multi-language completeness**    | 11 walker lowering gaps closed; LanguageAdapter unification; Java/Kotlin                | Active: CRUSH-37 Done (Java); CRUSH-36 In Progress; CRUSH-35/38/103 Backlog |
 | **M7** | **Runtime hardening & ops tooling**                | Fuel + determinism + firewall + snapshot + V8/RustPython lanes                         | Proposed (CRUSH-47 RustPython Declined 2026-10-15) |
 | **M8** | **Platform & architecture maturation (CRUSH-22)**  | CI multi-OS + multi-arch; Android API; `wasm32` first-class                              | Proposed |
 | **M9** | **Cross-project convergence & STDLIB restoration** | Surfer migrated; exosphere/nakshatra converged; stdlib remainder CRUSH-151..155 landed | Partial: CRUSH-55 Closed 2026-10-12; CRUSH-56/57 Superseded; CRUSH-54/58 Backlog |
@@ -130,7 +130,8 @@ that this is the single highest-leverage work in the whole project right now.
       fixes `crates/cli/src/main.rs`'s `py`/`pyw` `→` `python_walker` mapping
       (which references a non-existent crate today)
 - [ ] Java + Kotlin walkers landed (CRUSH-21 sub-tickets for language family);
-      tree-sitter-java/tree-sitter-kotlin grammar integration
+      tree-sitter-java/tree-sitter-kotlin grammar integration (Java landed,
+      CRUSH-37; Kotlin is CRUSH-38)
 - [ ] WASM + Dart + Zig walker crates reach `1.0` (currently `0.1.0` per the
       Publish-lane version drift)
 
@@ -140,7 +141,8 @@ that this is the single highest-leverage work in the whole project right now.
   Walker Lowering Progress table; the 5 already-closed ops do not need
   re-work)
 - [CRUSH-36] `LanguageAdapter` trait unification + 6-crate migration
-- [CRUSH-37] `crush-lang-java` walker (tree-sitter-java)
+- [CRUSH-37] `crush-lang-java` walker (tree-sitter-java): done, subset in
+  `crates/crush-lang-java/README.md`
 - [CRUSH-38] `crush-lang-kotlin` walker (tree-sitter-kotlin)
 - [CRUSH-103] (ex-CRUSH-39, an ID burned by unrelated branch work; see BACKLOG-INDEX ledger) Walker→AOT pipeline maturation for all 12 walkers (currently only
   c/python/basic-js have direct AOT paths)

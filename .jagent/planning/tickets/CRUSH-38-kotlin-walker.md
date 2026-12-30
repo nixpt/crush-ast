@@ -3,9 +3,9 @@
 | Field | Value |
 |-------|-------|
 | **ID** | CRUSH-38 |
-| **Title** | Kotlin tree-sitter walker + KotlinAdapter registry entry (M6 second tier-2 walker; shares tree-sitter-java grammar with CRUSH-37) |
+| **Title** | Kotlin tree-sitter walker + KotlinAdapter registry entry (M6 second tier-2 walker; own grammar; lowering structure as in CRUSH-37) |
 | **Hash** | (to be populated when in-progress work commits) |
-| **Status** | Backlog — ready to begin after CRUSH-37 Commit 1 (`9708954`) + Cargo.lock chore (`d2cda40`) lands the Java skeleton; CRUSH-37 Commit 2 (real Java parsing) is NOT a hard prereq because Kotlin can use `tree-sitter-kotlin` (a separate crate) directly without depending on the Java parser. |
+| **Status** | In review: `crates/crush-lang-kotlin`, stacked on CRUSH-37 (#767) |
 | **Phase** | M6 — Walker parity & multi-language completeness |
 | **Assignee** | Buffy |
 | **Depends on** | CRUSH-36 Sub-Commit 1 (`9d3c6f0`) — `Frontend: LanguageAdapter` supertrait-tie + Fix #6 blanket. CRUSH-37 Commit 1 (`9708954`) — the canonical pattern (3-type architecture + F1/F2/F3 process notes) for any new walker crate. |
@@ -18,7 +18,7 @@
 The ROADMAP M6 done conditions name "tier-2 walker expansion" as a primary M6 goal. Kotlin is the natural second tier-2 expansion target because:
 
 1. **Ecosystem coverage** — Kotlin is the second-largest JVM language after Java. Adding Kotlin makes the high-value JVM corpus (Java + Kotlin) fully representable in CRUSH.
-2. **Grammar-sharing with Java (CRUSH-37)** — `tree-sitter-kotlin` is a fork/extension of `tree-sitter-java`. Both grammars share the tree-sitter-java dep tree. The Kotlin walker uses `tree-sitter-kotlin` (a separate crate on crates.io) for the actual grammar, but the binary dependencies are minimal.
+2. **Reuse from Java (CRUSH-37)**: `tree-sitter-kotlin` is a separate grammar, not built on `tree-sitter-java`. The Kotlin walker can reuse the structure of `crates/crush-lang-java/src/lower.rs` (typed lowering, loud refusal), not its grammar or node names.
 3. **JVM-runtime path (CRUSH-39)** — Kotlin is the canonical JVM-target language for the planned CRUSH-39 JVM-runtime AOT target. The walker→AOT path benefits from a real Kotlin corpus to anchor against.
 4. **Pre-step-pattern continuation** — establishing that the CRUSH-37 canonical pattern (3-type architecture + F1/F2/F3 process notes) generalizes to NEW walker crates. This is the structural template test for the M6 walker expansion pattern.
 
@@ -68,7 +68,7 @@ Use NO-DOT extension format: `TreeSitterFrontend::new(adapter, "kotlin", &["kotl
 |------|-------------|
 | `tree-sitter-kotlin` workspace dep | Add `tree-sitter-kotlin = "0.3"` (or compatible version) to `Cargo.toml` workspace.dependencies + `crates/crush-lang-kotlin/Cargo.toml`. |
 | Replace BOTH `unreachable!()` stubs | `KotlinWalker::language()` + macro `$ts_lang` → `tree_sitter_kotlin::LANGUAGE.into()` (mirror CRUSH-37 Commit 2 F2). |
-| Real Kotlin AST → CAST IR conversion | Implement `KotlinWalker::walk()` mirroring Go's `visit_statement`/`visit_expression` template (`crates/crush-lang-go/src/lib.rs:105-300`). The Kotlin AST node kinds are similar to Java but with Kotlin-specific constructs (data classes, sealed classes, extension functions, `object` expressions, coroutines). |
+| Real Kotlin AST → CAST IR conversion | Implement `KotlinWalker::walk()` mirroring Go's `visit_statement`/`visit_expression` template (`crates/crush-lang-go/src/lib.rs:105-300`). The Kotlin grammar has its own node kinds, and the language has Kotlin-specific constructs (data classes, sealed classes, extension functions, `object` expressions, coroutines). |
 | End-to-end parse test | Mirror Go's `test_treesitter_frontend_adapter` style: parse a Kotlin `hello.kt` source, assert `(report, program)` tuple is correct. |
 | 5 differential fixtures | Tests across the 5 most common Kotlin patterns: data class declaration, top-level function with extension receiver, sealed class hierarchy, `object` expression, lambda with receiver. Verify `crush-diff` produces identical AST across all 5 execution tiers (fastvm / jit / aot-rust / aot-c / walker-output). |
 | Remove parse() panic test | Mirror CRUSH-37 Commit 2: once the `$ts_lang` is real, the panic test is no longer needed. Remove the `parse_panics_on_unreachable_dummy_lang` test (or replace with a successful parse test). |
@@ -124,7 +124,7 @@ Read existing `mod tests` shape in `crates/crush-lang-java/src/lib.rs` BEFORE wr
 
 FF1: if Kotlin's coroutine support is needed (CRUSH-38-COROUTINES scope), the differential fixtures need to include `suspend fun` + `Flow` + `launch` patterns. Current scope is grammar-only — coroutines are a follow-up.
 
-FF2: tree-sitter-kotlin version pin — pin to a `tree-sitter = "0.25"`-compatible version. Verify compatibility with the existing `tree-sitter-java` dep tree (shared dep).
+FF2: tree-sitter-kotlin version pin — pin to a `tree-sitter = "0.25"`-compatible version. It shares no grammar with `tree-sitter-java`.
 
 FF3: data class + sealed class + object expression + extension functions are the 4 most Kotlin-specific constructs. Include them in the Commit 2 differential fixtures.
 

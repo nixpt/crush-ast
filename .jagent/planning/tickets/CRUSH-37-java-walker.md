@@ -5,11 +5,11 @@
 | **ID** | CRUSH-37 |
 | **Title** | Java tree-sitter walker + JavaAdapter registry entry (M6 first new tier-2 walker) |
 | **Hash** | (to be populated when in-progress work commits) |
-| **Status** | In review: real parsing and lowering in `crates/crush-lang-java` (branch `task/CRUSH-37`); docs follow |
+| **Status** | Done: PR #767 (parsing and lowering) and its stacked docs PR; subset in `crates/crush-lang-java/README.md` |
 | **Phase** | M6 — Walker parity & multi-language completeness |
 | **Assignee** | bhasha |
 | **Depends on** | CRUSH-36 Sub-Commit 1 (`9d3c6f0`) — `Frontend: LanguageAdapter` supertrait-tie + Fix #6 blanket. The blanket auto-derives `LanguageAdapter` for any new `impl Frontend`, so this ticket needs only the Frontend impl, not a separate LanguageAdapter impl. |
-| **Blocks** | CRUSH-38 (Kotlin walker — shares the Java tree-sitter grammar; this ticket is a hard prereq). Also: CRUSH-39 (walker→AOT for all 12+ walkers — Java is walker #11 of the 12+ tier-1+2 catalog). |
+| **Blocks** | CRUSH-38 (Kotlin walker: reuses this walker's lowering structure, not its grammar). Also: CRUSH-39 (walker→AOT for all 12+ walkers — Java is walker #11 of the 12+ tier-1+2 catalog). |
 | **Estimated effort** | ~12h work, ~3 commits (Commit 1: skeleton + JavaWalker + JavaFrontend + JavaAdapter + registry insertion + active tests; Commit 2: differential fixtures vs existing Go/C/Zig/Dart walkers + per-extension `can_handle` tests; Commit 3: docs + cross-references). |
 | **Branch** | `task/CRUSH-37` |
 
@@ -18,7 +18,7 @@
 The ROADMAP M6 done conditions name "tier-2 walker expansion" as a primary M6 goal. Java is the natural first tier-2 expansion target because:
 
 1. **Ecosystem coverage** — JVM is the second-largest source-code corpus targeted by Crush today, after the existing 6 (Go/C/Zig/Dart/Wasm) + 6 frontend-language (Bash/Custom/Nepali/Python/Rust/Js) crates, totaling 11. Adding Java makes 12.
-2. **Grammar-sharing prereq for Kotlin (CRUSH-38)** — tree-sitter-java is the upstream grammar for tree-sitter-kotlin. Landing Java first unblocks Kotlin with minimal new work (can reuse Java grammar with kotlin extensions).
+2. **Groundwork for Kotlin (CRUSH-38)**: tree-sitter-kotlin is a separate grammar, not built on tree-sitter-java. CRUSH-38 can reuse the structure of the Java lowering, not its grammar.
 3. **JVM-runtime path (CRUSH-39)** — Java is the canonical JVM-target language for the planned CRUSH-39 JVM-runtime AOT target. The walker→AOT path benefits from a real JVM corpus to anchor against.
 
 ## Scope (Commit 1 — the skeleton, ready to begin immediately)
@@ -68,7 +68,7 @@ Per the CRUSH-36 Sub-Commit 1 ticket Process notes (referenced from Commit `9d3c
 ## Cross-references
 
 - CRUSH-36 (this ticket's prereq): Sub-Commit 1 commit `9d3c6f0` + ticket-update commit `32d9f98`. The cascade closure pattern is documented there.
-- CRUSH-38 (this ticket's primary down-stream): Kotlin walker — shares the tree-sitter-java grammar; unblocks immediately upon CRUSH-37 Done.
+- CRUSH-38 (this ticket's primary down-stream): Kotlin walker; its own grammar (tree-sitter-kotlin), can reuse the Java lowering's structure.
 - CRUSH-39 (this ticket's secondary down-stream): walker→AOT for all 12 walkers — Java walker makes the count 12.
 - ROADMAP M6 spec: `.jagent/planning/ROADMAP.md` M6 section.
 - Build-order diagram: `.jagent/planning/ROADMAP.md` Build-order section.
