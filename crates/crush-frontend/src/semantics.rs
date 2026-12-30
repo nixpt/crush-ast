@@ -103,6 +103,15 @@ fn statement_kind_name(stmt: &Statement) -> String {
         .to_string()
 }
 
+/// The program's functions in name order. The checker stops at the first
+/// error, so a walk in `HashMap` order would report a different one from run
+/// to run when several functions have one.
+fn functions_by_name(program: &Program) -> Vec<(&String, &Function)> {
+    let mut functions: Vec<_> = program.functions.iter().collect();
+    functions.sort_unstable_by_key(|&(name, _)| name);
+    functions
+}
+
 pub struct SemanticAnalyzer {
     structs: HashMap<String, HashMap<String, Type>>,
     /// Every struct / trait / kind name the program declares, known before any
@@ -198,7 +207,7 @@ impl SemanticAnalyzer {
         self.collect_definitions(program)?;
 
         // Pass 2: Check function bodies
-        for func in program.functions.values() {
+        for (_, func) in functions_by_name(program) {
             self.check_function(func)
                 .map_err(|e| in_source_file(e, func))?;
         }
@@ -246,7 +255,8 @@ impl SemanticAnalyzer {
 
     fn collect_definitions(&mut self, program: &Program) -> Result<()> {
         self.collect_declared_kinds(program);
-        for func in program.functions.values() {
+        let functions = functions_by_name(program);
+        for (_, func) in &functions {
             for stmt in &func.body {
                 if let Statement::StructDef { name, fields, .. } = stmt {
                     let mut field_map = HashMap::new();
@@ -260,7 +270,7 @@ impl SemanticAnalyzer {
             }
         }
 
-        for (name, func) in &program.functions {
+        for &(name, func) in &functions {
             let mut arg_types = Vec::new();
             for (_name, cast_type) in &func.params {
                 arg_types.push(self.parse_cast_type(cast_type)?);
@@ -279,8 +289,7 @@ impl SemanticAnalyzer {
         // previous whole-program fixed point was capped at 10 iterations,
         // so a call chain deeper than ~12 functions could nondeterministically
         // fail to converge depending on HashMap order.)
-        let mut names: Vec<&String> = program.functions.keys().collect();
-        names.sort();
+        let names: Vec<&String> = functions.iter().map(|&(name, _)| name).collect();
         let index_of: HashMap<&str, usize> = names
             .iter()
             .enumerate()
@@ -675,10 +684,15 @@ impl SemanticAnalyzer {
             Expression::StringLiteral { .. } => Ok(Type::String),
             Expression::BoolLiteral { .. } => Ok(Type::Bool),
             Expression::NullLiteral { .. } => Ok(Type::Null),
-            Expression::Var { name, .. } => match self.resolve_var(name) {
+            Expression::Var { name, meta } => match self.resolve_var(name) {
                 Some(ty) => Ok(ty),
-                // A function's name used as a value (CRUSH-251).
-                None if self.functions.contains_key(name) => Ok(Type::Any),
+                // A function's name used as a value (CRUSH-251), unless it is
+                // a module's builtin probe (CRUSH-802).
+                None if self.functions.contains_key(name)
+                    && !meta.contains_key(crate::import_system::BUILTIN_PROBE_META) =>
+                {
+                    Ok(Type::Any)
+                }
                 // A built-in has no function value (#257): say so, with the
                 // lambda that gives it one, instead of "Undefined variable".
                 None => match crate::walker_intrinsics::builtin(name) {
@@ -903,8 +917,18 @@ impl SemanticAnalyzer {
                         }
                     });
                 }
-                let func_type = if let Some((arg_types, ret_type)) =
-                    self.functions.get(function).cloned()
+                // A module's builtin probe call is never another file's
+                // function of the same name (CRUSH-802).
+                let builtin_probe = meta.contains_key(crate::import_system::BUILTIN_PROBE_META);
+                // A local or parameter of the name is what gets called, as the
+                // compiler does: never a function of the merged program, which
+                // may be another file's (#807).
+                let bound = !source_global && self.resolve_var(function).is_some();
+                let func_type = if let Some((arg_types, ret_type)) = self
+                    .functions
+                    .get(function)
+                    .filter(|_| !builtin_probe && !bound)
+                    .cloned()
                 {
                     Some((arg_types, ret_type))
                 } else if let Some(Type::Function(arg_types, ret_type)) = self.resolve_var(function)

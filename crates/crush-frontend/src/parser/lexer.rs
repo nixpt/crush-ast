@@ -3,6 +3,7 @@
 //! Handwritten recursive descent parser for Crush source code.
 //! Converts text into AST for compilation.
 
+use casm::ident::{is_ident_continue, is_ident_start};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone)]
@@ -354,7 +355,8 @@ fn comment_style(lang: &str) -> CommentStyle {
 
 /// `#` starts a Bash/Zsh comment only where a word could start: at the
 /// body's opening brace, after whitespace, or after a word separator.
-/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count).
+/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count). The
+/// caller rules out `${…}`, where `#` never starts a comment.
 fn hash_starts_a_word(prev: Option<char>) -> bool {
     match prev {
         None => true,
@@ -733,7 +735,7 @@ impl Lexer {
     fn read_at_identifier(&mut self) -> String {
         let mut value = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            if is_ident_continue(ch) || ch == '-' {
                 value.push(ch);
                 self.advance();
             } else {
@@ -749,7 +751,7 @@ impl Lexer {
         let mut value = String::new();
 
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' {
+            if is_ident_continue(ch) {
                 value.push(ch);
                 self.advance();
             } else {
@@ -1051,7 +1053,7 @@ impl Lexer {
     fn read_output_ident(&mut self) -> Option<String> {
         let mut name = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' {
+            if is_ident_continue(ch) {
                 name.push(ch);
                 self.advance();
             } else {
@@ -1156,6 +1158,10 @@ impl Lexer {
         let comments = comment_style(lang);
         let mut body = String::new();
         let mut depth: usize = 1;
+        // Depths at which a shell `${` opened. Inside a parameter expansion
+        // `#` is an operator or plain text (`${#x}`, `${x:-a #b}`), never a
+        // comment.
+        let mut expansions: Vec<usize> = Vec::new();
         // The last character scanned outside a string or comment, for the
         // word-start check `CommentStyle::HashAtWordStart` needs.
         let mut prev: Option<char> = None;
@@ -1164,11 +1170,17 @@ impl Lexer {
             match ch {
                 '{' => {
                     depth += 1;
+                    if comments == CommentStyle::HashAtWordStart && prev == Some('$') {
+                        expansions.push(depth);
+                    }
                     body.push(ch);
                     self.advance();
                     prev = Some(ch);
                 }
                 '}' => {
+                    if expansions.last() == Some(&depth) {
+                        expansions.pop();
+                    }
                     depth -= 1;
                     if depth == 0 {
                         self.advance();
@@ -1200,7 +1212,9 @@ impl Lexer {
                     prev = None;
                 }
                 '#' if comments == CommentStyle::Hash
-                    || (comments == CommentStyle::HashAtWordStart && hash_starts_a_word(prev)) =>
+                    || (comments == CommentStyle::HashAtWordStart
+                        && expansions.is_empty()
+                        && hash_starts_a_word(prev)) =>
                 {
                     self.consume_line_comment(&mut body);
                     prev = None;
@@ -1366,7 +1380,7 @@ impl Lexer {
                 col: location.col,
                 msg: "bytes literals (b\"...\") are not supported yet; use a string, or an array of byte values".to_string(),
             }),
-            c if c.is_alphabetic() || c == '_' => Ok(self.read_identifier()),
+            c if is_ident_start(c) => Ok(self.read_identifier()),
             '+' => {
                 self.advance();
                 Ok(Token::Plus(location))

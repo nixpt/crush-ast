@@ -632,6 +632,16 @@ fn div_zero_f() -> ! {
     std::process::exit(1);
 }
 
+#[allow(dead_code)]
+fn floor_operands(a: &RuntimeValue, b: &RuntimeValue) -> (f64, f64) {
+    let f = |v: &RuntimeValue| match v {
+        RuntimeValue::Int(i) => *i as f64,
+        RuntimeValue::Float(f) => *f,
+        _ => arith_type_error(a, b),
+    };
+    (f(a), f(b))
+}
+
 fn cmp_type_error(a: &RuntimeValue, b: &RuntimeValue) -> ! {
     eprintln!("crush(aot): type error: comparison on non-numeric operands ({:?}, {:?})", a, b);
     std::process::exit(1);
@@ -800,6 +810,10 @@ fn py_str_repr(s: &str) -> String {
     out.push_str("#[allow(dead_code)]\nmod float_text_core {\n");
     out.push_str(crush_vm::float_text::SOURCE);
     out.push_str("}\nuse float_text_core::crush_float_to_text;\n\n");
+    // Floor division and modulo likewise (`math.floordiv` / `math.floormod`).
+    out.push_str("#[allow(dead_code)]\nmod floor_core {\n");
+    out.push_str(crush_vm::arithmetic::FLOOR_CORE_SRC);
+    out.push_str("}\n\n");
 }
 
 // ���─ Function emission ───────────────────────────────────────────────────────
@@ -1584,11 +1598,11 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "math.floordiv" => {
-                    out.push_str(&format!("{ind}{{ let (__a,__b)=pop2(&mut stack); let r=match (&__a,&__b) {{ (RuntimeValue::Int(x),RuntimeValue::Int(y))=>{{ if *y==0 {{ div_zero() }} else {{ let mut q=x.checked_div(*y).unwrap_or_else(|| arith_overflow()); let rem=x.checked_rem(*y).unwrap_or_else(|| arith_overflow()); if rem!=0 && (x^y)<0 {{ q-=1; }} RuntimeValue::Int(q) }} }}, (RuntimeValue::Float(x),RuntimeValue::Float(y))=>{{ if *y==0.0 {{ div_zero_f() }} else {{ RuntimeValue::Float((x/y).floor()) }} }}, (RuntimeValue::Int(x),RuntimeValue::Float(y))=>{{ if *y==0.0 {{ div_zero_f() }} else {{ RuntimeValue::Float((*x as f64 / y).floor()) }} }}, (RuntimeValue::Float(x),RuntimeValue::Int(y))=>{{ if *y==0 {{ div_zero() }} else {{ RuntimeValue::Float((x / *y as f64).floor()) }} }}, _=>arith_type_error(&__a,&__b) }}; stack.push(r); }}\n"));
+                    out.push_str(&format!("{ind}{{ let (__a,__b)=pop2(&mut stack); let r=match (&__a,&__b) {{ (RuntimeValue::Int(_),RuntimeValue::Int(0))=>div_zero(), (RuntimeValue::Int(x),RuntimeValue::Int(y))=>{{ let q=x.checked_div(*y).unwrap_or_else(|| arith_overflow()); RuntimeValue::Int(if x%y!=0 && (x^y)<0 {{ q-1 }} else {{ q }}) }}, _=>match floor_operands(&__a,&__b) {{ (_,y) if y==0.0 => div_zero_f(), (x,y)=>RuntimeValue::Float(floor_core::divmod_float(x,y).0) }} }}; stack.push(r); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "math.floormod" => {
-                    out.push_str(&format!("{ind}{{ let (__a,__b)=pop2(&mut stack); let r=match (&__a,&__b) {{ (RuntimeValue::Int(x),RuntimeValue::Int(y))=>{{ if *y==0 {{ div_zero() }} else {{ let mut q=x.checked_div(*y).unwrap_or_else(|| arith_overflow()); let rem=x.checked_rem(*y).unwrap_or_else(|| arith_overflow()); if rem!=0 && (x^y)<0 {{ q-=1; }} RuntimeValue::Int(x - y*q) }} }}, (RuntimeValue::Float(x),RuntimeValue::Float(y))=>{{ if *y==0.0 {{ div_zero_f() }} else {{ RuntimeValue::Float(x - y*(x/y).floor()) }} }}, (RuntimeValue::Int(x),RuntimeValue::Float(y))=>{{ if *y==0.0 {{ div_zero_f() }} else {{ let xf=*x as f64; RuntimeValue::Float(xf - y*(xf/y).floor()) }} }}, (RuntimeValue::Float(x),RuntimeValue::Int(y))=>{{ if *y==0 {{ div_zero() }} else {{ let yf=*y as f64; RuntimeValue::Float(x - yf*(x/yf).floor()) }} }}, _=>arith_type_error(&__a,&__b) }}; stack.push(r); }}\n"));
+                    out.push_str(&format!("{ind}{{ let (__a,__b)=pop2(&mut stack); let r=match (&__a,&__b) {{ (RuntimeValue::Int(_),RuntimeValue::Int(0))=>div_zero(), (RuntimeValue::Int(x),RuntimeValue::Int(y))=>{{ if x.checked_rem(*y).is_none() {{ arith_overflow() }} RuntimeValue::Int(floor_core::mod_int(*x,*y)) }}, _=>match floor_operands(&__a,&__b) {{ (_,y) if y==0.0 => div_zero_f(), (x,y)=>RuntimeValue::Float(floor_core::divmod_float(x,y).1) }} }}; stack.push(r); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 _ => unsupported = Some(format!("cap_call '{cap_name}'")),
