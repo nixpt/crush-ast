@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+
 ## [0.15.49] - 2026-12-28
 
 - Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
