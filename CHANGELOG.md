@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
 ## [0.15.50] - 2026-12-30
 
 - fix(crush-web): a very long flat chain is a compile error, not a dead module
