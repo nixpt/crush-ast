@@ -70,6 +70,10 @@ module unusable until the page reloads. `build.rs` links an 8 MiB stack to give
 that limit room, so a build that bypasses it (`RUSTFLAGS` with its own
 `-zstack-size`) should keep at least that much.
 
+For the same reason a flat chain is limited to 1000 links here: `a + b + …`,
+`x.f().f()…`, `if … else if …`. Native has no such limit. Neither limit covers
+code inside a lowered `@python` / `@javascript` block, which has its own parser.
+
 ### `io.read` in the browser
 
 A browser has no stdin, so where `io.read` gets its lines depends on the entry
