@@ -11,6 +11,93 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
+## [0.15.52] - 2026-12-30
+
+- test(sdk): conformance cases for truthiness and short-circuit
+
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
+## [0.15.48] - 2026-12-28
+
+- Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
+- fix(lexer): names may contain combining marks
+
+
+
+## [0.15.47] - 2026-12-28
+
+- Merge origin/main into fix/non-ascii-function-names (merge-bump, before the version bump)
+- fix(vm): assemble functions with non-ASCII names
+
+
+
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
+
+## [0.15.45] - 2026-12-28
+
+- Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
+- fix(frontend): the reported type error no longer changes from run to run
+
+
+
+## [0.15.44] - 2026-12-28
+
+- Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
+- fix(rust): a labelled break or continue is refused unless it names the innermost loop
+
+
+
+## [0.15.43] - 2026-12-28
+
+- Merge origin/main into fix/python-exception-text (merge-bump, before the version bump)
+- fix(python): a raise runs its argument once, and print(e) shows the message
+
+
+
+## [0.15.42] - 2026-12-28
+
+- Merge origin/main into fix/go-println-spaces (merge-bump, before the version bump)
+- fix(go): fmt.Println puts spaces between its operands, fmt.Print writes no newline
+
+
+
+## [0.15.41] - 2026-12-28
+
+- Merge origin/main into fix/floormod-overflow (merge-bump, before the version bump)
+- fix(vm,aot): floor division and modulo match CPython at the edges
+
+
+
 ## [0.15.40] - 2026-12-28
 
 - Merge origin/main into fix/js-compound-target-once (merge-bump, before the version bump)
