@@ -21,10 +21,15 @@ fn main() {
     let n = 0
     while n < 2 { let x = "s"; n = n + 1; print(x) }
     print(x)
+    for helper in 5..7 { print(helper) }
+    print(match 8 { x => { let x = x + 1; x } })
+    print(x)
+    let helper = helper(1)
+    print(helper)
 }
 "#;
 
-const EXPECTED: &str = "11\n1\n0\n10\n20\n9\n5\n2\ns\ns\n1\n";
+const EXPECTED: &str = "11\n1\n0\n10\n20\n9\n5\n2\ns\ns\n1\n5\n6\n9\n1\n2\n";
 
 fn cc_available() -> bool {
     Command::new("gcc")

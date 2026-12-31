@@ -60,4 +60,22 @@ though they are `expect-error` examples that have never compiled here.
 
 - `get(xs, i, default)` for arrays, an optional extra in #626: `map_get` takes maps only.
 - `key in m` as syntax, optional in #626: a language decision, and the message now names the function.
-- CRUSH-772: `let x = x + 1` when a closure captures the new `x`.
+
+## Follow-up (2026-12-31, on merging v0.16.8)
+
+Found by reading and by about 3,000 random programs checked against a lexically scoped reference:
+
+- [x] A `@lang` output stored under another name (`x__2`) was recorded by the optimizer as `x`, so a loop
+      condition or a later read was folded to a stale constant. Same slip in the "provably an array" pass.
+- [x] The scope pass runs twice, and the second run dropped the storage names of `@lang` blocks. It now
+      starts from the names the first run gave; a test runs it twice.
+- [x] A closure capturing a `catch` or `match` variable over an outer variable of that name became a compile
+      error naming `e__2`. These variables are now captured like a `let`, one per run.
+- [x] A closure capturing a variable only a `@lang` block declares read an unset slot.
+- [x] A range loop variable (`for helper in 0..2`) or `@lang` output named like a function read the function.
+- [x] `let helper = helper(1)` in a function's own scope read the unset variable.
+- [x] A `@python`, `@javascript` or `@bash` block that reads a variable whose Crush block has ended is a
+      compile error; it used to get the leaked value.
+- [x] `crush-debug`: `print x` also shows an inner block's `x`, and finds a name only blocks bind. Which one is
+      in scope isn't recorded in the debug info, so both are shown.
+- [x] CRUSH-772.

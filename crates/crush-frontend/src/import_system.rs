@@ -1189,7 +1189,12 @@ impl Locals {
         if pattern.get("type").and_then(Value::as_str) == Some("Identifier") {
             self.insert(pattern.get("name"));
         }
-        for field in pattern.get("fields").and_then(Value::as_array).into_iter().flatten() {
+        for field in pattern
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(field) = field.get(1) {
                 self.insert_pattern(field);
             }
@@ -1361,7 +1366,10 @@ fn rewrite_value(
                 Some("Assign") => locals.insert(obj.get("target")),
                 Some("LangBlock") => {
                     let outputs = obj.get("outputs").and_then(Value::as_array);
-                    outputs.into_iter().flatten().for_each(|o| locals.insert(Some(o)));
+                    outputs
+                        .into_iter()
+                        .flatten()
+                        .for_each(|o| locals.insert(Some(o)));
                 }
                 _ => {}
             }

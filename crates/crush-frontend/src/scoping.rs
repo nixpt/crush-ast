@@ -14,7 +14,8 @@
 //!
 //! - it shadows an outer binding (`let x = 1; if c { let x = 2 }`);
 //! - the name is used where no binding is in scope, so it names a function, a
-//!   module or a capability there (`if c { let helper = 5 }  helper(1)`);
+//!   module or a capability there (`if c { let helper = 5 }  helper(1)`, or
+//!   `let helper = helper(1)`);
 //! - a closure captures it and another block binds the same name.
 //!
 //! Every other local keeps its name, so most programs come out untouched.
@@ -31,7 +32,26 @@ use crush_cast::{Expression, Pattern, Program, Statement};
 /// The meta key on a `LangBlock` whose Crush variables were renamed: source
 /// name → storage name. The block's text uses the source names, so they stay
 /// in `variables` and `polyglot_outputs`.
-pub(crate) const LANG_BLOCK_STORAGE: &str = "crush_storage";
+const LANG_BLOCK_STORAGE: &str = "crush_storage";
+
+/// The local a `LangBlock` with this `meta` means by `name`.
+pub(crate) fn stored_name<'a>(
+    meta: &'a HashMap<String, serde_json::Value>,
+    name: &'a str,
+) -> &'a str {
+    meta.get(LANG_BLOCK_STORAGE)
+        .and_then(|names| names.get(name))
+        .and_then(|stored| stored.as_str())
+        .unwrap_or(name)
+}
+
+/// The locals a `LangBlock` with this `meta` writes.
+pub(crate) fn stored_outputs(meta: &HashMap<String, serde_json::Value>) -> Vec<String> {
+    crate::semantics::polyglot_outputs(meta)
+        .iter()
+        .map(|name| stored_name(meta, name).to_string())
+        .collect()
+}
 
 /// Resolve every Crush function of `program`. Running it again changes
 /// nothing: a resolved program has no name with two meanings left.
@@ -57,6 +77,7 @@ fn resolve_function(params: &[String], body: &mut [Statement], globals: &HashSet
         let taken = facts.names;
         Resolver::new(Mode::Rename {
             targets,
+            free: facts.free,
             taken,
             globals,
         })
@@ -76,9 +97,6 @@ fn resolve_function(params: &[String], body: &mut [Statement], globals: &HashSet
 struct Facts {
     /// Every name bound or used, so a storage name can avoid them all.
     names: HashSet<String>,
-    /// Bound by a `let`, loop, `catch` or pattern below the function's own
-    /// scope: the bindings that may be renamed.
-    nested: HashSet<String>,
     /// Bound while an outer binding of the same name was in scope.
     shadowing: HashSet<String>,
     /// Used where no binding was in scope.
@@ -96,8 +114,8 @@ impl Facts {
         if self.walker {
             return HashSet::new();
         }
-        self.nested
-            .iter()
+        self.scopes
+            .keys()
             .filter(|name| {
                 self.shadowing.contains(*name)
                     || self.free.contains(*name)
@@ -119,6 +137,8 @@ enum Mode<'a> {
     Collect(Facts),
     Rename {
         targets: HashSet<String>,
+        /// Names that mean a function, module or capability somewhere here.
+        free: HashSet<String>,
         /// Names this function uses, storage names included.
         taken: HashSet<String>,
         globals: &'a HashSet<String>,
@@ -200,9 +220,6 @@ impl<'a> Resolver<'a> {
             Mode::Collect(facts) => {
                 note(&mut facts.names, name);
                 *facts.scopes.entry(name.clone()).or_default() += 1;
-                if nested {
-                    facts.nested.insert(name.clone());
-                }
                 if shadows {
                     facts.shadowing.insert(name.clone());
                 }
@@ -210,9 +227,10 @@ impl<'a> Resolver<'a> {
             }
             Mode::Rename {
                 targets,
+                free,
                 taken,
                 globals,
-            } if nested && targets.contains(name) => {
+            } if targets.contains(name) && (nested || free.contains(name)) => {
                 let storage = (2..)
                     .map(|n| format!("{name}__{n}"))
                     .find(|candidate| !taken.contains(candidate) && !globals.contains(candidate))
@@ -384,16 +402,19 @@ impl<'a> Resolver<'a> {
             Statement::LangBlock {
                 variables, meta, ..
             } => {
+                // This pass runs twice, so start from the names a first run gave.
                 let mut storage = serde_json::Map::new();
                 for name in variables.iter() {
-                    if let Some(stored) = self.lookup(name) {
+                    let mut stored = stored_name(meta, name).to_string();
+                    self.reference(&mut stored);
+                    if stored != *name {
                         storage.insert(name.clone(), stored.into());
                     }
                 }
                 // An output writes the variable in scope, or declares one.
                 for name in crate::semantics::polyglot_outputs(meta) {
-                    let mut stored = name.clone();
-                    if self.scopes.iter().any(|s| s.names.contains_key(&name)) {
+                    let mut stored = stored_name(meta, &name).to_string();
+                    if self.scopes.iter().any(|s| s.names.contains_key(&stored)) {
                         self.reference(&mut stored);
                     } else {
                         self.bind(&mut stored);
@@ -594,6 +615,59 @@ impl<'a> Resolver<'a> {
             }
             Pattern::Literal { value } => self.expression(value),
             Pattern::Wildcard => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mark `x` and `helper` as read and written by every `@python` block, as
+    /// the SDK's polyglot pass does.
+    fn marshal(statements: &mut [Statement]) {
+        for statement in statements {
+            match statement {
+                Statement::LangBlock {
+                    variables, meta, ..
+                } => {
+                    *variables = vec!["x".into(), "helper".into()];
+                    let outputs = serde_json::json!(["x", "helper"]);
+                    meta.insert("polyglot_outputs".into(), outputs);
+                }
+                Statement::If { then_body, .. } => marshal(then_body),
+                Statement::While { body, .. } | Statement::For { body, .. } => marshal(body),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn resolving_twice_changes_nothing() {
+        for source in [
+            "fn helper(n) { return n }
+             let x = 1
+             if x == 1 {
+                 let helper = 5
+                 let x = x + 1
+                 @python -> (x, helper) { pass }
+                 while x < 3 { let x = helper; @python { pass } }
+             }
+             helper(x)",
+            "let x = 1
+             let f = || x
+             for x in [1, 2] { let x = x * 2; f = || { let x = x; return x } }
+             try { throw x } catch x { print(x) }
+             print(match x { x => { let x = x; x } })
+             if true { let x = 3; print(x) } else { let x = 4; print(x) }",
+        ] {
+            let mut program = crate::parse_source(source).expect("parse");
+            marshal(&mut program.functions.get_mut("main").expect("main").body);
+            resolve(&mut program);
+            let once = serde_json::to_value(&program).expect("json");
+            assert!(once.to_string().contains("x__2"), "{once}");
+            resolve(&mut program);
+            assert_eq!(serde_json::to_value(&program).expect("json"), once);
         }
     }
 }

@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-772 |
 | **Priority** | P3 |
-| **Status** | Backlog |
+| **Status** | Done — fixed in the CRUSH-771 PR |
 | **Phase** | Correctness spine |
 | **Assignee** | unassigned |
 | **Dependencies** | none; related to CRUSH-251, CRUSH-771 |
@@ -35,9 +35,14 @@ CRUSH-771 gives a variable of its own.
 
 ## Success criteria
 
-- [ ] The program above prints `2` on the scheduler and PortableVm.
-- [ ] A closure that calls itself by its own name (`let f = |n| … f(n - 1)`) still works, and closures
+- [x] The program above prints `2` on the scheduler and PortableVm.
+- [x] A closure that calls itself by its own name (`let f = |n| … f(n - 1)`) still works, and closures
       made in different loop iterations still keep their own binding.
+
+## Resolution (2026-12-31)
+
+As proposed below. Walker declarations (JS `let` / `const`) keep the cell first: there
+`const o = {f: () => o}` captures the new `o`.
 
 ## Technical approach
 

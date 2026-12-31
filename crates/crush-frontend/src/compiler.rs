@@ -331,11 +331,23 @@ impl Compiler {
             .collect();
         boxed_locals.sort();
         for l in boxed_locals {
+            self.emit_fresh_cell(l, instrs, meta);
+        }
+    }
+
+    /// Give `name`, if closures capture it, a new empty cell.
+    fn emit_fresh_cell(
+        &self,
+        name: &str,
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) {
+        if self.boxed.contains(name) {
             instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
             instrs.push(self.create_instr("cell_new", serde_json::json!({}), meta));
             instrs.push(self.create_instr(
                 "store",
-                serde_json::json!({"name": l, "raw": true}),
+                serde_json::json!({"name": name, "raw": true}),
                 meta,
             ));
         }
@@ -1080,6 +1092,9 @@ impl Compiler {
             instrs.push(self.create_instr("store", serde_json::json!({"name": variable}), meta));
             self.compile_expr(end, instrs)?;
             instrs.push(self.create_instr("store", serde_json::json!({"name": &end_var}), meta));
+            // A local, as in the array path below: a function of that name
+            // must not take it.
+            self.declared_vars.insert(variable.clone());
 
             self.loop_stack.push(LoopInfo {
                 continue_target: 0,
@@ -1142,21 +1157,21 @@ impl Compiler {
                 // it runs (in a loop body: one per iteration), so closures
                 // made in different iterations don't share it. The cell is
                 // made before the initializer, so a lambda that refers to its
-                // own name captures this binding. Other walker declarations
-                // keep one binding: Python variables and JS `var` are
-                // function-scoped.
-                let block_binding = !meta.contains_key("lang")
-                    || meta.get("binding").and_then(|b| b.as_str()) == Some("block");
-                if self.boxed.contains(name.as_str()) && block_binding {
-                    instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
-                    instrs.push(self.create_instr("cell_new", serde_json::json!({}), meta));
-                    instrs.push(self.create_instr(
-                        "store",
-                        serde_json::json!({"name": name, "raw": true}),
-                        meta,
-                    ));
+                // own name captures this binding. Any other Crush initializer
+                // still reads the previous one (`let x = x + 1`), so there the
+                // cell comes after it. Other walker declarations keep one
+                // binding: Python variables and JS `var` are function-scoped.
+                let crush = !meta.contains_key("lang");
+                let block_binding =
+                    crush || meta.get("binding").and_then(|b| b.as_str()) == Some("block");
+                let reads_previous = crush && !matches!(value, Expression::Lambda { .. });
+                if block_binding && !reads_previous {
+                    self.emit_fresh_cell(name, instrs, meta);
                 }
                 self.compile_expr_with_name_hint(value, instrs, Some(name))?;
+                if reads_previous {
+                    self.emit_fresh_cell(name, instrs, meta);
+                }
                 self.emit_value_copy(instrs, meta);
                 instrs.push(self.create_typed_instr(OpCode::Store(name.clone()), meta)?);
             }
@@ -1471,6 +1486,10 @@ impl Compiler {
                 let handler_start = instrs.len();
                 instrs[enter_try_idx].args = serde_json::json!({"target": handler_start});
 
+                // Like a `let`: each run of the handler has its own.
+                if !is_python(meta) {
+                    self.emit_fresh_cell(error_var, instrs, meta);
+                }
                 instrs.push(self.create_instr(
                     "store",
                     serde_json::json!({"name": error_var}),
@@ -1509,13 +1528,7 @@ impl Compiler {
                 };
                 // The block names a variable as the source does; the local may
                 // be stored under another name (`crate::scoping`).
-                let storage = |name: &str| -> String {
-                    meta.get(crate::scoping::LANG_BLOCK_STORAGE)
-                        .and_then(|names| names.get(name))
-                        .and_then(|stored| stored.as_str())
-                        .unwrap_or(name)
-                        .to_string()
-                };
+                let storage = |name| crate::scoping::stored_name(meta, name);
                 // Push variables onto stack for injection into the sandbox
                 for var_name in variables {
                     instrs.push(self.create_instr(
@@ -1584,6 +1597,7 @@ impl Compiler {
                 // the VM pushes exactly `out_count` values (reverse order) and
                 // every one is stored to its name.
                 for name in &output_names {
+                    self.declared_vars.insert(storage(name).to_string());
                     instrs.push(self.create_instr(
                         "store",
                         serde_json::json!({"name": storage(name)}),
@@ -3502,8 +3516,13 @@ impl Compiler {
                     }
 
                     let mut current_fail_jumps = Vec::new();
-                    self.compile_pattern(&arm.pattern, &temp_var, instrs, &mut current_fail_jumps)?;
                     let bindings = self.declare_pattern_bindings(&arm.pattern);
+                    if !is_python(meta) {
+                        for name in &bindings {
+                            self.emit_fresh_cell(name, instrs, meta);
+                        }
+                    }
+                    self.compile_pattern(&arm.pattern, &temp_var, instrs, &mut current_fail_jumps)?;
 
                     if arm.body.is_empty() {
                         instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
@@ -4261,10 +4280,8 @@ fn provably_primitive_vars(
                     scan_expr(target, bindings, disqualified);
                     scan_expr(value, bindings, disqualified);
                 }
-                Statement::LangBlock { outputs, .. } => {
-                    for out in outputs {
-                        disqualified.insert(out.clone());
-                    }
+                Statement::LangBlock { meta, .. } => {
+                    disqualified.extend(crate::scoping::stored_outputs(meta));
                 }
                 _ => {}
             }
@@ -4331,7 +4348,7 @@ fn provably_primitive_vars(
 /// lambdas (collected in `lambdas`) or nested `def`s (their own scopes).
 #[derive(Default)]
 struct Level<'a> {
-    /// `let`s and loop variables: always local to the scope.
+    /// `let`s, loop, `catch` and `match` variables, `@lang` outputs: always local to the scope.
     decls: HashSet<String>,
     /// Plain assignment targets: local unless an enclosing scope has the name
     /// (then the assignment writes the enclosing variable).
@@ -4358,6 +4375,15 @@ fn scan_level<'a>(v: &'a serde_json::Value, level: &mut Level<'a>) {
                 }
                 Some("Assign") => {
                     level.assigns.extend(field("target").map(str::to_string));
+                }
+                Some("LangBlock") => {
+                    let meta = o.get("meta").cloned().unwrap_or_default();
+                    let meta = serde_json::from_value(meta).unwrap_or_default();
+                    level.decls.extend(crate::scoping::stored_outputs(&meta));
+                }
+                // A `match` arm's binding.
+                Some("Identifier") => {
+                    level.decls.extend(field("name").map(str::to_string));
                 }
                 Some("Var") => {
                     level.refs.extend(field("name").map(str::to_string));
@@ -4392,6 +4418,7 @@ fn scan_level<'a>(v: &'a serde_json::Value, level: &mut Level<'a>) {
                 _ => {}
             }
             level.decls.extend(field("variable").map(str::to_string));
+            level.decls.extend(field("error_var").map(str::to_string));
             o.values().for_each(|c| scan_level(c, level));
         }
         _ => {}
@@ -4406,6 +4433,12 @@ fn lambda_params(lambda: &serde_json::Value) -> Vec<String> {
         .flatten()
         .filter_map(|p| p.get(0).and_then(|n| n.as_str()).map(str::to_string))
         .collect()
+}
+
+/// Whether the Python walker made this node: Python's `except … as e` and
+/// `case x` bind function-wide variables, not ones of their block.
+fn is_python(meta: &HashMap<String, serde_json::Value>) -> bool {
+    meta.get("lang").and_then(|l| l.as_str()) == Some("python")
 }
 
 /// Python scoping (CRUSH-251 step 4): the Python walker marks a lambda it

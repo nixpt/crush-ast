@@ -20,6 +20,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   trailing commas and comments (#627). List and map literals already did.
 - fix(frontend): `collections.has_key` / `collections.get` and the like point at `has_key(map, key)` and
   `map_get(map, key, default)`, and `"a" in m` says to call `has_key` (#626).
+- fix(frontend): closures can capture `catch` and `match` variables and `@lang` outputs; `let x = x + 1`
+  works when a closure captures the new `x` (CRUSH-772); `for f in 0..n` and `let f = f(1)` work when `f`
+  is also a function's name.
 
 ## [0.16.8] - 2026-12-31
 

@@ -630,9 +630,7 @@ impl Optimizer {
                     out.insert(name.clone());
                 }
                 Statement::LangBlock { meta, .. } => {
-                    for var in crate::semantics::polyglot_outputs(meta) {
-                        out.insert(var);
-                    }
+                    out.extend(crate::scoping::stored_outputs(meta));
                 }
                 Statement::If {
                     then_body,
