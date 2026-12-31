@@ -210,6 +210,8 @@ impl Args {
             })
             .fs(self.fs)
             .fs_read_only(self.fs_read_only)
+            // `--cap fs.read` etc. grant single fs capabilities, as in `crush run` (#731).
+            .fs_caps(self.caps.iter().cloned())
             .fs_root(self.fs_root.to_string_lossy())
             .env(self.env)
             .time(self.time)
