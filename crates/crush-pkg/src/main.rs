@@ -100,6 +100,7 @@ fn load_manifest() -> anyhow::Result<(Manifest, PathBuf)> {
 
 #[derive(Parser)]
 #[command(name = "crush-pkg")]
+#[command(version)]
 #[command(about = "Crush Package Manager — build, run, and manage Crush programs")]
 #[command(
     long_about = "Crush Package Manager — build, run, and manage Crush programs.\n\n\

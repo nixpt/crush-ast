@@ -11,6 +11,241 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.95] - 2026-12-31
+
+- fix(cli): every tool prints the crate version; doc counts (#732)
+
+## [0.15.94] - 2026-12-31
+
+- vm-bench: a stopped worker takes its compilers with it
+
+## [0.15.93] - 2026-12-30
+
+- fix(python): wheels carry the workspace version (CRUSH-482, #394, #395)
+
+## [0.15.92] - 2026-12-30
+
+- fix(crush-web): pin wasm-bindgen exactly and check excluded lockfiles in CI (CRUSH-780)
+
+## [0.15.91] - 2026-12-30
+
+- fix(frontend): name an unknown character in the lexer error; pin that none lexes as an identifier (CRUSH-343)
+
+## [0.15.90] - 2026-12-30
+
+- test(corpus): fix the six stale conformance annotations (CRUSH-790, #667)
+
+## [0.15.89] - 2026-12-30
+
+- **Breaking:** a string literal with an escape the lexer doesn't know (`"\d"`, `"\$"`, `"\0"`,
+  `"\b"`, `"\f"`, a backslash before a line break, …) is now a compile error that names the escape and
+  its line and column (#648). It used to drop the backslash and keep the rest, so `"a\qb"` silently
+  became `"aqb"`. Write `\\` for a literal backslash. `\xHH` is new (ASCII `\x01`–`\x7F`); the
+  supported escapes are `\n \t \r \\ \" \' \xHH \uXXXX \u{X…} \UXXXXXXXX`.
+- fix(frontend): refuse unknown string escapes; add \xHH (#648)
+
+## [0.15.88] - 2026-12-30
+
+- fix(crush-run): a quota error names the flag that raises it (#723)
+
+## [0.15.87] - 2026-12-30
+
+### Changed
+
+- Behaviour change (#808): a failure of the network itself under `net.*` /
+  `tcp.*` (connection refused or reset, broken pipe, DNS resolution, TLS
+  handshake, a response cut short) can now be caught by `try`, like a timeout.
+  Uncaught, it still ends the run with the same `<call>: <cause>` message. A
+  missing grant, a sandbox denial, a bad argument and an HTTP error status from
+  the verbs that fail on one stay fatal.
+- API: new variants `HostCapError::Network`, `VmError::CapNetwork` and
+  `FastError::CapNetwork`. Exhaustive matches on these enums need a new arm
+  (minor release).
+- fix(net): a network failure under net.* / tcp.* is catchable (#808)
+
+## [0.15.86] - 2026-12-30
+
+- tools: add `vm-bench` (not published), a capsule-level speed benchmark across the interpreter, portable, FastVM, JIT and AOT engines. It compares stdout byte for byte across them (exit 1 on a mismatch) and has a baseline-vs-branch mode. See `tools/vm-bench/README.md`.
+- tools: `vm-bench` timeouts and Ctrl-C now kill the worker's whole process group, so an AOT build leaves no compiler running; the README covers `jit-fallback` rows and how long `compare` takes to build.
+
+- tools: add vm-bench, a capsule speed benchmark across the engines
+
+## [0.15.85] - 2026-12-30
+
+- crush-gui: `crush-gui run app.crush` resolves `import` like `crush-run` (the program's directory, then `CRUSH_PATH`); before, any program with an import was refused.
+- fix(crush-gui): resolve imports in crush-gui run
+
+## [0.15.84] - 2026-12-30
+
+- fix(frontend): two modules with the same import path no longer stop a compile with
+  `duplicate function "util"` (CRUSH-801). It hit a program using two packages that each have a
+  `util.crush`. **Compiled output changes** for such programs only: the second file's functions are
+  named `util::2::f` in CASM and CVM1 (`util#2::f` in CASM before, cut to `util` in CVM1).
+- fix(frontend): two modules under one import path no longer collide (CRUSH-801)
+
+## [0.15.83] - 2026-12-30
+
+- fix(pkg): `crush-pkg check` counts every function of the package's own in the compiled program,
+  not only what one entry function reaches, so a library's `pub fn`s and code `main` never calls can no longer
+  use an undeclared capability and pass (#618, #617). A dependency's functions count when the
+  package reaches them. New: `crush_vm::capabilities_used_from_roots`.
+- fix(pkg): check counts every function of the package's own source (#618, #617)
+
+## [0.15.82] - 2026-12-30
+
+- fix(jit): a capability call with no capability at its index returns `FastError::InvalidCapability`, the same error FastVM returns, not `ExecutionError` with the same text (#472, #436). Hosts that matched the JIT's `ExecutionError` for this case need to match `InvalidCapability`.
+- fix(jit): refuse a missing capability with FastVM's InvalidCapability (#472)
+
+## [0.15.81] - 2026-12-30
+
+- AOT: `a.arr_set(i, v)` and `a.arr_get(i)` on a receiver known only at run time raise the VM's
+  array-index errors on AOT Rust and AOT C (#447). AOT C used to truncate the index to `int` there,
+  so `a.arr_set(4294967296, 7)` overwrote `a[0]`. The other array-write paths already raised.
+- fix(aot): array index errors on every AOT write path (#447)
+
+## [0.15.80] - 2026-12-30
+
+- fix(vm): an extra argument to the array built-ins `push`, `append`, `arr_get` or `arr_set` is an
+  arity error (#702). The scheduler and PortableVm silently dropped it, so `xs.push(2, 3)` gave
+  `[1, 2]`. FastVM and the JIT report the same arity error instead of treating the call as an
+  unknown host capability. Push one value per call.
+- fix(vm): an array built-in refuses a wrong argument count (#702)
+
+## [0.15.79] - 2026-12-30
+
+- fix(sdk): maps returned by host caps print in the same key order on every run (#770): the
+  `ai_native.*`, `concurrency_native.*` and `dom_native.*` stubs (`ok`, `kind`, `echo`, as the
+  AOT stubs already do), `net.http_request` results and their `headers` (as the server sent them),
+  `db.query` rows (column order) and `text_as_value` (order of the text). They were built through a
+  `HashMap`, whose order changes from run to run.
+- fix(sdk): host cap result maps keep a fixed key order
+
+## [0.15.78] - 2026-12-30
+
+- docs(cast): the `Scope` docs no longer state the first, lexical limits (#769). A `scope { ... }`
+  joins tasks spawned by helpers and lambdas, and a `try` around it catches a child's error. The
+  text now also says what is still not covered: spawns made inside a child task, sibling
+  cancellation, and child errors when `throw`/`return`/`break`/`continue` leaves the scope.
+- docs(cast): Scope is dynamic; drop the lexical v1 limits
+
+## [0.15.77] - 2026-12-30
+
+- chore(milestones): statuses back in the summary; crush-lang-python/js on crates.io
+
+## [0.15.76] - 2026-12-30
+
+- test(sdk): pin struct method names against array member calls (#435)
+
+## [0.15.75] - 2026-12-30
+
+- fix(frontend,js): compare a map with null; JS ?. works on a map and on null (#714)
+
+## [0.15.74] - 2026-12-30
+
+- fix: optimizer mutated vars (#726), crypto.sha256 bytes (#727), @python dedent (#728), crush-diff feature gate (#730)
+
+## [0.15.73] - 2026-12-30
+
+- fix(compiler): unwind try and scope guards in LIFO order on break/continue/return (#725)
+
+## [0.15.72] - 2026-12-30
+
+- fix(vm,jit,aot): compare int == float exactly
+
+## [0.15.71] - 2026-12-30
+
+- test(sdk): update conformance_collections map len expectations for #854
+
+## [0.15.70] - 2026-12-30
+
+- test(sdk): pin parameter passing for arrays, maps and ints (#683)
+
+## [0.15.69] - 2026-12-30
+
+- ci: advisory aarch64 check and core tests on ubuntu-24.04-arm
+
+## [0.15.68] - 2026-12-30
+
+- docs: release checklist (docs/RELEASE.md)
+
+## [0.15.67] - 2026-12-30
+
+- test(crush-lang-sdk): conformance_numeric_edges, numeric edges on three engines
+
+## [0.15.66] - 2026-12-30
+
+- test(sdk): conformance cases for string ops on non-ASCII text
+
+## [0.15.65] - 2026-12-30
+
+- test(math): conformance cases for the math.* stdlib edges
+
+## [0.15.64] - 2026-12-30
+
+- fix(c): a compound assignment never runs its target twice
+
+## [0.15.63] - 2026-12-30
+
+- fix(go): grouped parameters and named results
+
+## [0.15.62] - 2026-12-30
+
+- fix(c): a double stored in an int is converted or refused, never kept
+
+## [0.15.61] - 2026-12-30
+
+- test(sdk): conformance cases for arrays and maps
+
+## [0.15.60] - 2026-12-30
+
+- test(frontend): a match binding with a struct's name is the matched value
+
+## [0.15.59] - 2026-12-30
+
+- docs: build and run crush-run on Android (Termux)
+
+## [0.15.58] - 2026-12-30
+
+- an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+- fix(vm,jit): an empty instance of an unsealed kind is truthy on FastVM and the JIT
+
+## [0.15.57] - 2026-12-30
+
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on.
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+- fix(vm,jit): len of a map is its entry count
+
+## [0.15.56] - 2026-12-30
+
+- test(sdk): conformance cases for formatting values as text
+
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
+## [0.15.52] - 2026-12-30
+
+- test(sdk): conformance cases for truthiness and short-circuit
+
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+
 ## [0.15.49] - 2026-12-28
 
 - Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
@@ -342,6 +577,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(sdk): collections.sort_by no longer panics on mixed or missing keys
 
 
+>>>>>>> origin/main
+>>>>>>> origin/main
 
 ## [0.15.5] - 2026-12-21
 

@@ -10,7 +10,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-crush-ffi = { path = "../crush-ffi", version = "0.15.49" }
+crush-ffi = { path = "../crush-ffi", version = "0.15.95" }
 
 [lib]
 crate-type = ["cdylib"]

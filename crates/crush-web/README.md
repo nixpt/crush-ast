@@ -70,6 +70,10 @@ module unusable until the page reloads. `build.rs` links an 8 MiB stack to give
 that limit room, so a build that bypasses it (`RUSTFLAGS` with its own
 `-zstack-size`) should keep at least that much.
 
+For the same reason a flat chain is limited to 1000 links here: `a + b + …`,
+`x.f().f()…`, `if … else if …`. Native has no such limit. Neither limit covers
+code inside a lowered `@python` / `@javascript` block, which has its own parser.
+
 ### `io.read` in the browser
 
 A browser has no stdin, so where `io.read` gets its lines depends on the entry
@@ -227,6 +231,15 @@ only debug info; `--remove-name-section` drops the ~1.3 MB `name` section. A ful
 symbol strip would also remove `target_features`, and wasm-bindgen would then
 fall back from externref to its older glue. With `polyglot-javascript` this gives
 a 5.0 MB `.wasm`, 1.5 MB gzipped.
+
+`wasm-bindgen` is pinned exactly in `Cargo.toml`, because the CLI and the crate
+must be the same version. To move it, change the pin, refresh the lock and
+install the matching CLI together.
+
+This crate's `Cargo.lock` is separate from the workspace's. After changing a
+dependency of any crate it builds, run
+`python3 scripts/check-excluded-locks.py --write` from the repo root and commit
+the result; CI fails while the lock is stale.
 
 ## Testing
 
