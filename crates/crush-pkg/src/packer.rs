@@ -37,17 +37,21 @@ pub fn pack(source_dir: &Path, output_path: &Path) -> anyhow::Result<()> {
         .unix_permissions(0o755);
 
     let base = source_dir.canonicalize()?;
+    // The archive usually lands in the package root (`crush-pkg pack` with no
+    // `-o`); it must not pack itself.
+    let archive = output_file.canonicalize()?;
 
     for entry in walkdir::WalkDir::new(&base)
         .into_iter()
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if is_excluded_path(path) {
+        // Relative to the package: a package kept under some `dist/` or
+        // `target/` directory is not excluded by where it lives.
+        let relative = path.strip_prefix(&base)?;
+        if is_excluded_path(relative) || path == archive {
             continue;
         }
-
-        let relative = path.strip_prefix(&base)?;
         let name = relative.to_string_lossy().replace('\\', "/");
 
         if path.is_dir() {
@@ -157,6 +161,41 @@ mod tests {
         assert!(out_dir.join("crush.toml").exists());
         // Excluded dir should not be present
         assert!(!out_dir.join("target").exists());
+    }
+
+    fn packed_names(archive: &Path) -> Vec<String> {
+        let mut zip = zip::ZipArchive::new(File::open(archive).unwrap()).unwrap();
+        let mut names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn pack_leaves_its_own_archive_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("crush.toml"), "").unwrap();
+        std::fs::write(dir.path().join("README.md"), "r").unwrap();
+        let archive = dir.path().join("test.crush-pack");
+        // Twice: the second run finds the first run's archive in place.
+        for _ in 0..2 {
+            pack(dir.path(), &archive).unwrap();
+            assert_eq!(packed_names(&archive), ["README.md", "crush.toml"]);
+        }
+    }
+
+    #[test]
+    fn a_package_under_an_excluded_name_is_packed() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("dist/target/demo");
+        std::fs::create_dir_all(package.join("target")).unwrap();
+        std::fs::write(package.join("target/junk"), "junk").unwrap();
+        std::fs::write(package.join("crush.toml"), "").unwrap();
+        std::fs::write(package.join("README.md"), "r").unwrap();
+        let archive = dir.path().join("demo.crush-pack");
+        pack(&package, &archive).unwrap();
+        assert_eq!(packed_names(&archive), ["README.md", "crush.toml"]);
     }
 
     #[test]

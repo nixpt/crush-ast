@@ -1,0 +1,4 @@
+# A module for imports.crush: no ui, no grants.
+pub fn label(n) {
+    return "Tally: " + n;
+}

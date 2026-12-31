@@ -72,6 +72,7 @@ pub fn dispatch(
             timeout_ms,
             message,
         }) => Err(VmError::cap_timed_out(gate, timeout_ms, message)),
+        Err(HostCapError::Network { message }) => Err(VmError::cap_network(gate, message)),
         Err(HostCapError::Exit(code)) => Err(VmError::Exit(code)),
     }
 }

@@ -1773,6 +1773,10 @@ fn execute_one(
                     let len = arr_rc.borrow().len();
                     push!(Value::Int(len as i64));
                 }
+                Value::Map(map_rc) => {
+                    let len = map_rc.borrow().len();
+                    push!(Value::Int(len as i64));
+                }
                 // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
                 // length, shared with str.len and every other backend via crate::str_len).
                 Value::Str(s) => {
@@ -1780,7 +1784,7 @@ fn execute_one(
                 }
                 other => {
                     return Err(VmError::TypeError {
-                        expected: "array or string",
+                        expected: "array, map, or string",
                         got: other.type_name(),
                     });
                 }
@@ -2293,7 +2297,13 @@ fn execute_one(
             // built-in `SubprocessExecutor`. Every green task shares this
             // `host_caps`, so spawned tasks use the same executor.
             let outputs = crate::lang_exec::declared_outputs(&spec);
+            let grants = crate::lang_exec::effective_grants(
+                host_caps,
+                |name| declared.contains(name),
+                quotas,
+            );
             let request = crate::lang_exec::PolyglotRequest {
+                grants: &grants,
                 lang,
                 code: code_str,
                 vars: &env_vars,
@@ -3043,6 +3053,7 @@ fn dispatch_cap(
             "js.truthy" => Ok(Some(crate::js_ops::truthy(&args[0]))),
             "js.loose_eq" => crate::js_ops::loose_eq(&args[0], &args[1]).map(Some),
             "js.strict_eq" => crate::js_ops::strict_eq(&args[0], &args[1]).map(Some),
+            "js.length" => crate::js_ops::length(&args[0]).map(Some),
             "js.format" => crate::js_ops::format(&args).map(Some),
             "conv.text" => crate::num_text::text_as(&args[0], &args[1]).map(Some),
             "lang.marshal" => crate::marshal::marshal_cap(&args),
@@ -3201,6 +3212,9 @@ pub(crate) fn map_host_cap_result(
             timeout_ms,
             message,
         }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+        Err(crate::host::HostCapError::Network { message }) => {
+            Err(VmError::cap_network(cap, message))
+        }
         Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
     }
 }

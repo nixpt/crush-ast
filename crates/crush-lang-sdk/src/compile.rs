@@ -798,6 +798,8 @@ fn prepare_stmts(
                         }
                         if !inputs.is_empty() || !output_names.is_empty() {
                             *code = rewrite_python_marshaling(code, &inputs, &output_names);
+                        } else {
+                            *code = dedent(code);
                         }
                         *variables = inputs;
                     }
@@ -1500,6 +1502,8 @@ fn bash_var_refs(code: &str) -> Vec<String> {
     let mut i = 0;
     let mut in_single_quote = false;
     let mut in_double_quote = false;
+    // Open `${`s: a `#` inside one is an operator or text, not a comment.
+    let mut expansions = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
         // Single quotes suppress expansion and take no escapes: every byte
@@ -1520,7 +1524,7 @@ fn bash_var_refs(code: &str) -> Vec<String> {
         // A `#` at the start of a word begins a comment to end of line
         // (#645 review): `# it's a comment` must not open a quote region and
         // swallow the references on the lines below.
-        if b == b'#' && starts_a_comment(bytes, i) {
+        if b == b'#' && expansions == 0 && starts_a_comment(bytes, i) {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -1546,15 +1550,18 @@ fn bash_var_refs(code: &str) -> Vec<String> {
                 match next {
                     Some(b'{') => {
                         // ${name} — also ${name:-default} etc.; take up to
-                        // the first non-identifier char.
-                        let mut j = i + 2;
+                        // the first non-identifier char. `${#name}` is the
+                        // length of `name`, so it references it too.
+                        expansions += 1;
+                        let start = i + 2 + usize::from(bytes.get(i + 2) == Some(&b'#'));
+                        let mut j = start;
                         while j < bytes.len()
                             && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
                         {
                             j += 1;
                         }
-                        if j > i + 2 {
-                            let name = &code[i + 2..j];
+                        if j > start {
+                            let name = &code[start..j];
                             // Skip positional/special params like $1, $#, $@
                             if name
                                 .chars()
@@ -1587,6 +1594,10 @@ fn bash_var_refs(code: &str) -> Vec<String> {
                         i += 1;
                     }
                 }
+            }
+            b'}' => {
+                expansions = expansions.saturating_sub(1);
+                i += 1;
             }
             _ => {
                 i += 1;
@@ -2707,6 +2718,23 @@ mod tests {
         assert_eq!(dedent("a"), "a");
     }
 
+    #[test]
+    #[cfg(feature = "polyglot-python")]
+    fn test_single_line_python_block_dedented() {
+        let mut program = crush_frontend::parse_source(
+            "fn main() {\n  @python { print(2 + 3) }\n}\n",
+        )
+        .unwrap();
+        prepare_polyglot_blocks(&mut program).unwrap();
+        let main = program.functions.get("main").unwrap();
+        let body = main.body.iter().find_map(|s| match s {
+            crush_cast::Statement::LangBlock { code, .. } => Some(code.as_str()),
+            _ => None,
+        });
+        assert_eq!(body.map(str::trim), Some("print(2 + 3)"));
+        assert!(!body.unwrap().starts_with(' '));
+    }
+
     /// CRUSH-226: a compiled `@lang` block declares its gate, so the VM's
     /// declared-caps check passes for anything this compiler produced.
     #[test]
@@ -3007,6 +3035,16 @@ mod tests {
         assert_eq!(
             bash_var_refs(r#"echo "$(date +$g)" `echo $h`"#),
             vec!["g".to_string(), "h".to_string()]
+        );
+        // `${#name}` needs `name`; `${#}`, `${#1}` and `${#@}` name nothing.
+        assert_eq!(
+            bash_var_refs(r#"echo ${#a} "${#b}" ${#} ${#1} ${#@}"#),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        // Inside `${…}` a `#` opens no comment; after the `}` it can again.
+        assert_eq!(
+            bash_var_refs("echo ${a:-x #y} $b #$c"),
+            vec!["a".to_string(), "b".to_string()]
         );
         // A lone backslash at the end cannot overflow the scan.
         assert_eq!(bash_var_refs("echo $i \\"), vec!["i".to_string()]);
