@@ -191,6 +191,21 @@ pub(crate) fn js_cap(
     }
 }
 
+/// `value` as a condition: JS truthiness (`js.truthy`), not crush's, where an
+/// empty array or object is falsy and NaN truthy. `is_bool` says the source
+/// expression is always a boolean, which needs no conversion.
+pub(crate) fn js_condition(
+    value: Expression,
+    is_bool: bool,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    if is_bool {
+        value
+    } else {
+        js_cap("js.truthy", vec![value], meta)
+    }
+}
+
 /// JS `x.length` of a string or array. Not [`length_of`]: a JS string counts
 /// UTF-16 code units (`'😀'.length` is 2), crush's `len` counts characters
 /// (CRUSH-748).
