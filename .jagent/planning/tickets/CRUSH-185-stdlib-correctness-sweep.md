@@ -17,6 +17,7 @@ Small wrong results found while exercising each default stdlib cap:
 
 - `path.normalize("/../etc")` → `etc` (absolute becomes relative; `ParentDir` pops
   `RootDir`, `stdlib.rs:~937`). `path.normalize("a/../../b")` → `b` (expected `../b`).
+  **Fixed** 2026-12-24: `/etc` and `../b`.
   `system.path_normalize` always makes paths absolute (`sbl/sbl_core.crush:11`) — at least document it.
 - `conv.to_bool("false")` → true.
 - `time.parse("2026-01-01", "%Y-%m-%d")` → "not enough for unique date and time" (date-only formats unsupported).

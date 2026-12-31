@@ -35,6 +35,11 @@ name = "crush-debug"
 path = "src/bin/crush-debug.rs"
 required-features = ["debug"]
 
+[[bin]]
+name = "crush-diff"
+path = "src/bin/crush-diff.rs"
+required-features = ["native-plugins"]
+
 [features]
 # `crush-debug` / `crush debug`: the interactive debugger (CRUSH-317). Pulls
 # crush-debugger, whose crush-vm dependency has default features, so the wasm
@@ -99,19 +104,19 @@ polyglot-javascript-swc = ["polyglot-javascript", "crush-lang-js/swc-backend"]
 polyglot-typescript = ["polyglot-javascript-swc", "crush-lang-js/ts"]
 
 [dependencies]
-crush-vm = { path = "../crush-vm", version = "0.15.5", default-features = false }
+crush-vm = { path = "../crush-vm", version = "0.15.94", default-features = false }
 kaal.workspace = true
 crush-cast.workspace = true
 casm.workspace = true
 crush-frontend.workspace = true
-crush-debugger = { path = "../crush-debugger", version = "0.15.5", optional = true }
+crush-debugger = { path = "../crush-debugger", version = "0.15.94", optional = true }
 crush-diagnostics.workspace = true
-crush-lang-python = { path = "../crush-lang-python", version = "0.15.5", optional = true }
-crush-lang-rust = { path = "../crush-lang-rust", version = "0.15.5", optional = true }
-crush-lang-js = { path = "../crush-lang-js", version = "0.15.5", optional = true, default-features = false }
+crush-lang-python = { path = "../crush-lang-python", version = "0.15.94", optional = true }
+crush-lang-rust = { path = "../crush-lang-rust", version = "0.15.94", optional = true }
+crush-lang-js = { path = "../crush-lang-js", version = "0.15.94", optional = true, default-features = false }
 crush-walker-core-no-tree-sitter.workspace = true
-crush-net = { path = "../crush-net", version = "0.15.5", optional = true, default-features = false }
-crush-ptx = { path = "../crush-ptx", version = "0.15.5", optional = true }
+crush-net = { path = "../crush-net", version = "0.15.94", optional = true, default-features = false }
+crush-ptx = { path = "../crush-ptx", version = "0.15.94", optional = true }
 cudarc = { version = "0.11", features = ["driver", "nvrtc", "cuda-12040"], optional = true }
 crush-index.workspace = true
 crush-caison.workspace = true
@@ -141,6 +146,8 @@ libc = "0.2"
 getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
+# Path only, so publishing the SDK does not depend on crush-jit's publish order.
+crush-jit = { path = "../crush-jit" }
 crush-cast = { workspace = true }
 crush-frontend = { workspace = true }
 crush-cosm = { workspace = true }

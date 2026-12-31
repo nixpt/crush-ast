@@ -37,7 +37,11 @@
 //!   `struct facet` with a method `facet_parse`) is a compile error, not an
 //!   overwrite. (`.` is not an option: the compiler reads a dotted call name as
 //!   a capability call on a receiver.) A second file imported under an
-//!   already-used module path gets a `#2`, `#3`, … suffix on its prefix.
+//!   already-used module path gets a numbered segment on its prefix
+//!   (`util::2::title`, then `util::3::…`). A path segment is an identifier and
+//!   can't be a number, so no import path spells that prefix. It must stay a
+//!   name the CVM1 assembler reads whole: `#` and `;` start a comment there
+//!   (CRUSH-801).
 //! - **Binding.** `import a.b` binds the qualifier `b` (the last segment);
 //!   `import a.b as x` binds `x`. `q.f(…)` then calls the module's `f`; a name
 //!   the module doesn't define is a compile error. A selective list
@@ -432,7 +436,7 @@ struct Module {
     /// Its import path as first written (`util.strings`).
     path: String,
     /// The prefix its functions are merged under (`util::strings`, or
-    /// `util::strings#2` for a second file imported under the same path).
+    /// `util::strings::2` for a second file imported under the same path).
     prefix: String,
     /// The file it was loaded from.
     file: String,
@@ -989,7 +993,7 @@ impl Resolver<'_> {
         let mut prefix = base.clone();
         let mut n = 2;
         while self.prefixes.contains(&prefix) {
-            prefix = format!("{base}#{n}");
+            prefix = format!("{base}::{n}");
             n += 1;
         }
         self.prefixes.insert(prefix.clone());
@@ -1111,6 +1115,23 @@ impl Resolver<'_> {
     }
 }
 
+/// Meta key on a `has_key` / `map_get` call, spawn or value use in an imported
+/// module whose file defines and binds neither: it is the builtin, whatever the
+/// merged program holds. A file's own function of that name shadows the builtin in that file only
+/// (CRUSH-802), and the compiler sees one program, so it is decided here.
+pub(crate) const BUILTIN_PROBE_META: &str = "builtin_probe";
+
+/// Set [`BUILTIN_PROBE_META`] on `node`, a probe use in a module's file that
+/// names none of the file's functions or selective imports.
+fn mark_builtin_probe(node: &mut serde_json::Map<String, Value>) {
+    let meta = node
+        .entry("meta")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.insert(BUILTIN_PROBE_META.to_string(), Value::Bool(true));
+    }
+}
+
 /// Rewrite the calls in `func` that name module functions (see
 /// [`rewrite_value`]).
 fn rewrite_function(
@@ -1157,7 +1178,8 @@ fn collect_locals(v: &Value, out: &mut HashSet<String>) {
         Value::Object(obj) => {
             let field = |k: &str| obj.get(k).and_then(Value::as_str).map(str::to_string);
             match obj.get("type").and_then(Value::as_str) {
-                Some("VarDecl") => out.extend(field("name")),
+                // `Identifier` is a `match` arm's binding.
+                Some("VarDecl") | Some("Identifier") => out.extend(field("name")),
                 Some("Assign") => out.extend(field("target")),
                 Some("For") => out.extend(field("variable")),
                 Some("TryCatch") => out.extend(field("error_var")),
@@ -1200,19 +1222,31 @@ fn rewrite_value(
             let ty = obj.get("type").and_then(Value::as_str).map(str::to_string);
             match ty.as_deref() {
                 Some("Call") | Some("Spawn") => {
-                    if let Some(name) = obj.get("function").and_then(Value::as_str)
-                        && !locals.contains(name)
-                        && let Some(m) = scope.bare(name, modules)
-                    {
-                        obj.insert("function".to_string(), Value::String(m));
+                    if let Some(name) = obj.get("function").and_then(Value::as_str) {
+                        match scope.bare(name, modules) {
+                            Some(m) if !locals.contains(name) => {
+                                obj.insert("function".to_string(), Value::String(m));
+                            }
+                            // The root file's calls need no mark: every other
+                            // file's functions are merged under mangled names.
+                            None if scope.own.is_some()
+                                && matches!(name, "has_key" | "map_get") =>
+                            {
+                                mark_builtin_probe(obj);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Some("Var") => {
                     if let Some(name) = obj.get("name").and_then(Value::as_str)
                         && !locals.contains(name)
-                        && let Some(m) = scope.bare(name, modules)
                     {
-                        obj.insert("name".to_string(), Value::String(m));
+                        if let Some(m) = scope.bare(name, modules) {
+                            obj.insert("name".to_string(), Value::String(m));
+                        } else if scope.own.is_some() && matches!(name, "has_key" | "map_get") {
+                            mark_builtin_probe(obj);
+                        }
                     }
                 }
                 Some("CapabilityCall") => {
