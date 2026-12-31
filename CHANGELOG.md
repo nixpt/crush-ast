@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.66] - 2026-12-30
+
+- test(sdk): conformance cases for string ops on non-ASCII text
+
 ## [0.15.65] - 2026-12-30
 
 - test(math): conformance cases for the math.* stdlib edges
