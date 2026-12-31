@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.94] - 2026-12-31
+
+- vm-bench: a stopped worker takes its compilers with it
+
 ## [0.15.93] - 2026-12-30
 
 - fix(python): wheels carry the workspace version (CRUSH-482, #394, #395)
