@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.7] - 2026-12-31
+
+- feat(crush-pkg): report capability use per dependency
+
 ## [0.16.6] - 2026-12-31
 
 ### Security
