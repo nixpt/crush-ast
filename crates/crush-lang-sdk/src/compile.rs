@@ -601,11 +601,13 @@ fn prepare_blocks(
         warnings: &mut warnings,
         crush_functions: program.functions.keys().cloned().collect(),
         lowered: Vec::new(),
+        ended: HashSet::new(),
         owner: HashMap::new(),
     };
     for (name, func) in program.functions.iter_mut() {
         // What this function's blocks become is owned like it (V3b, #522).
         pass.owner = func.meta.clone();
+        pass.ended.clear();
         let mut known_locals: HashSet<String> =
             func.params.iter().map(|(name, _)| name.clone()).collect();
         let mut uses = if name == "main" {
@@ -664,6 +666,8 @@ struct Pass<'a> {
     crush_functions: HashSet<String>,
     /// Functions made from lowered blocks, added to the program at the end.
     lowered: Vec<(String, crush_cast::Function)>,
+    /// Variables of the current function whose Crush block has ended.
+    ended: HashSet<String>,
     /// The meta of the function whose blocks are being lowered: a lowered
     /// block and its helpers take its owner (`package` / `module`, V3b #522),
     /// so a block inside another package's function never runs as the root
@@ -700,6 +704,86 @@ fn polyglot_use(stmt: &crush_cast::Statement) -> Option<&crush_cast::ImportState
         } => Some(import),
         _ => None,
     }
+}
+
+/// [`prepare_stmts`] for a nested block, whose variables (and `variable`, a
+/// loop's) end with it (#634).
+fn prepare_block(
+    body: &mut Vec<crush_cast::Statement>,
+    variable: Option<&String>,
+    known_locals: &HashSet<String>,
+    uses: &[crush_cast::ImportStatement],
+    pass: &mut Pass<'_>,
+) -> anyhow::Result<()> {
+    let mut inner = known_locals.clone();
+    inner.extend(variable.cloned());
+    prepare_stmts(body, &mut inner, &mut uses.to_vec(), pass)?;
+    pass.ended
+        .extend(inner.into_iter().filter(|n| !known_locals.contains(n)));
+    Ok(())
+}
+
+/// Refuse a block that reads a Crush variable whose own block has ended: it
+/// would find nothing (Python, JavaScript) or an empty string (bash).
+/// Names `code` may get elsewhere are left to the guest language.
+fn refuse_ended_local(
+    lang: &str,
+    code: &str,
+    line: Option<&serde_json::Value>,
+    reads: &[String],
+    known_locals: &HashSet<String>,
+    ended: &HashSet<String>,
+) -> anyhow::Result<()> {
+    let guest_has = |name: &str| match lang {
+        "python" => PYTHON_BUILTINS.split_whitespace().any(|n| n == name),
+        "bash" | "sh" => shell_mentions_plainly(code, name),
+        _ => JAVASCRIPT_GLOBALS.split_whitespace().any(|n| n == name),
+    };
+    let Some(name) = reads
+        .iter()
+        .find(|n| ended.contains(*n) && !known_locals.contains(*n) && !guest_has(n))
+    else {
+        return Ok(());
+    };
+    let at = line
+        .and_then(|l| l.as_u64())
+        .map(|l| format!("line {l}: "))
+        .unwrap_or_default();
+    anyhow::bail!(
+        "{at}@{lang} block reads `{name}`, but that Crush variable ended with the block it was \
+         declared in; declare it before that block (`let {name} = …`) and assign it inside"
+    )
+}
+
+/// Python's builtin functions and constants that make plausible variable names.
+const PYTHON_BUILTINS: &str = "\
+    abs all any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile \
+    complex copyright credits delattr dict dir divmod enumerate eval exec exit filter float \
+    format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass \
+    iter len license list locals map max memoryview min next object oct open ord pow print \
+    property quit range repr reversed round set setattr slice sorted staticmethod str sum \
+    super tuple type vars zip";
+
+/// The same for Node's globals.
+const JAVASCRIPT_GLOBALS: &str = "\
+    Array BigInt Boolean Buffer Date Error Infinity Intl JSON Map Math NaN Number Object \
+    Promise Proxy Reflect RegExp Set String Symbol URL WeakMap WeakSet arguments atob btoa \
+    clearInterval clearTimeout console crypto decodeURI decodeURIComponent encodeURI \
+    encodeURIComponent escape eval exports fetch global globalThis isFinite isNaN module \
+    navigator parseFloat parseInt performance process queueMicrotask require setImmediate \
+    setInterval setTimeout structuredClone undefined unescape";
+
+/// Whether shell `code` has `name` as a word other than `$name` / `${name}`:
+/// it may assign it (`name=1`, `for name in`, `read name`).
+fn shell_mentions_plainly(code: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(name).any(|(at, _)| {
+        let before = &code[..at];
+        !before.ends_with(word)
+            && !code[at + name.len()..].starts_with(word)
+            && !before.ends_with('$')
+            && !before.ends_with("${")
+    })
 }
 
 fn prepare_stmts(
@@ -775,6 +859,14 @@ fn prepare_stmts(
                             top_level_bound,
                             bound_anywhere,
                         } = free_vars;
+                        refuse_ended_local(
+                            lang,
+                            code,
+                            meta.get("line"),
+                            &reads,
+                            known_locals,
+                            &pass.ended,
+                        )?;
                         let inputs: Vec<String> = reads
                             .into_iter()
                             .filter(|name| known_locals.contains(name))
@@ -816,6 +908,14 @@ fn prepare_stmts(
                             top_level_bound,
                             bound_anywhere,
                         } = free_vars;
+                        refuse_ended_local(
+                            lang,
+                            code,
+                            meta.get("line"),
+                            &reads,
+                            known_locals,
+                            &pass.ended,
+                        )?;
                         let inputs: Vec<String> = reads
                             .into_iter()
                             .filter(|name| known_locals.contains(name))
@@ -864,9 +964,18 @@ fn prepare_stmts(
                 lang,
                 code,
                 variables,
+                meta,
                 ..
             } if lang == "bash" || lang == "sh" => {
                 let refs = bash_var_refs(code);
+                refuse_ended_local(
+                    lang,
+                    code,
+                    meta.get("line"),
+                    &refs,
+                    known_locals,
+                    &pass.ended,
+                )?;
                 let inputs: Vec<String> = refs
                     .into_iter()
                     .filter(|name| known_locals.contains(name))
@@ -878,17 +987,16 @@ fn prepare_stmts(
                 else_body,
                 ..
             } => {
-                prepare_stmts(then_body, known_locals, &mut uses.clone(), pass)?;
+                prepare_block(then_body, None, known_locals, uses, pass)?;
                 if let Some(else_body) = else_body {
-                    prepare_stmts(else_body, known_locals, &mut uses.clone(), pass)?;
+                    prepare_block(else_body, None, known_locals, uses, pass)?;
                 }
             }
             Statement::While { body, .. } => {
-                prepare_stmts(body, known_locals, &mut uses.clone(), pass)?
+                prepare_block(body, None, known_locals, uses, pass)?;
             }
             Statement::For { variable, body, .. } => {
-                known_locals.insert(variable.clone());
-                prepare_stmts(body, known_locals, &mut uses.clone(), pass)?;
+                prepare_block(body, Some(variable), known_locals, uses, pass)?;
             }
             _ => {}
         }
@@ -1009,6 +1117,14 @@ fn lower_block(
 
     let (reads, top_level_bound, bound_anywhere) =
         block_free_variables(lang, &code).map_err(|e| refuse(e.to_string()))?;
+    refuse_ended_local(
+        lang,
+        &code,
+        meta.get("line"),
+        &reads,
+        known_locals,
+        &pass.ended,
+    )?;
     let inputs: Vec<String> = reads
         .iter()
         .filter(|n| known_locals.contains(*n))

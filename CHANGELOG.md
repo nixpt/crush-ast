@@ -15,7 +15,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
   outer `x`, and a `let helper` in one block hid the function `helper` for the rest of the function
   (`int is not callable`, or `Undefined function` for an imported one). **If a loop used `let` to update
   an outer variable** (`while i < n { let i = i + 1 }`), drop the `let`: it now makes a new variable each
-  time round, and the loop never ends.
+  time round, and the loop never ends. A `@python`, `@javascript` or `@bash` block that reads a variable
+  whose block has ended is a compile error: declare the variable before that block and assign it inside.
 - feat(parser): call arguments, parameter lists, grouped expressions and indexes span lines, with
   trailing commas and comments (#627). List and map literals already did.
 - fix(frontend): `collections.has_key` / `collections.get` and the like point at `has_key(map, key)` and

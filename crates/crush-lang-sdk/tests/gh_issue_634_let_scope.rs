@@ -472,6 +472,48 @@ fn a_renamed_polyglot_output_is_not_taken_for_an_array() {
     assert_eq!(push("let x = 0"), push(""));
 }
 
+/// The block would find no `x`: `NameError` in Python, but an empty string in
+/// a shell.
+#[cfg(feature = "polyglot-python")]
+#[test]
+fn a_polyglot_block_reading_a_block_local_after_its_block_is_an_error() {
+    let lower = crush_lang_sdk::compile::CompileOptions {
+        polyglot: crush_lang_sdk::compile::PolyglotMode::Lower,
+    };
+    let compile = |source: &str| {
+        let exec = crush_lang_sdk::compile::compile_crush_source(source)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        let lowered = crush_lang_sdk::compile::compile_crush_to_casm_with_options(source, &lower)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        assert_eq!(exec, lowered, "{source}");
+        exec
+    };
+    for (lang, read) in [("python", "print(x)"), ("bash", "echo \"[$x]\"")] {
+        for block in [
+            "if 1 == 1 { let x = 5 }",
+            "for x in [1] { }",
+            "while 1 == 2 { let x = 5 }",
+        ] {
+            let error = compile(&format!("{block}\n@{lang} {{ {read} }}")).expect_err("no x");
+            assert!(
+                error.starts_with(&format!("line 2: @{lang} block reads `x`, but")),
+                "{error}"
+            );
+        }
+        compile(&format!(
+            "let x = 1\nif x == 1 {{ let x = 5 }}\n@{lang} {{ {read} }}"
+        ))
+        .expect("the outer x is in scope");
+    }
+    // The guest has its own `len`, and the script its own `i`.
+    compile("for len in [1] { }\n@python { print(len([1])) }").expect("Python's len");
+    compile("for i in [1] { }\n@bash { for i in 1 2; do echo $i; done }").expect("the shell's i");
+    // An output of that name is a new variable.
+    compile("if 1 == 1 { let x = 5 }\n@python -> x { x = 1 }\nprint(x)").expect("a new x");
+}
+
 #[test]
 fn closures_capture_catch_and_match_variables() {
     // `e` over an outer `e` used to share its cell; without an outer one it
