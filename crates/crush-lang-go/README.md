@@ -28,10 +28,10 @@ Transforms Go source code into CRUSH's universal Abstract Syntax Tree format, en
 **No silent drops.** Every statement or expression the walker does not lower is
 a loud error, never a `null` or a dropped statement (CRUSH-198).
 
-**Note:** Go's `fmt.Println(a, b)` joins its arguments with spaces; the Crush
-`io.print` it maps to concatenates them. `fmt.Println(a)` (one argument) matches
-Go exactly; multi-argument spacing is a known divergence (a Go-aware print cap
-is a follow-up).
+**Printing:** `fmt.Println` separates its arguments with spaces and `fmt.Print`
+writes no newline, as in Go. `fmt.Print` with two neighbouring arguments whose
+types the walker can't tell is rejected, because Go puts a space there only when
+neither is a string. Floats still print Crush's way (`2.0`, where Go prints `2`).
 
 ## Usage
 

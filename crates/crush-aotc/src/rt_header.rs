@@ -106,12 +106,21 @@ static inline void cv_require_numeric(CrushValue a, CrushValue b) {
         : (cv_to_double(a) op cv_to_double(b) ? CV_TRUE : CV_FALSE) \
 )
 
+/* Exact int == float, as on the VMs: the int is never rounded to double.
+   NaN, the infinities and anything outside int64 fail the range test, so the
+   cast is defined; a fraction fails the round trip. */
+static inline int cv_int_eq_float(int64_t i, double f) {
+    if (!(f >= -9223372036854775808.0 && f < 9223372036854775808.0)) return 0;
+    int64_t t = (int64_t)f;
+    return (double)t == f && t == i;
+}
+
 /* Equality semantics matching the scheduler:
  *   - null == null
  *   - bool == bool (value)
  *   - int == int (value)
  *   - float == float (value, including NaN bitwise equality)
- *   - int == float and float == int (numeric promotion)
+ *   - int == float and float == int (exact, no rounding of the int)
  *   - string == string (content via strcmp)
  *   - cross-type -> false
  */
@@ -123,9 +132,9 @@ static inline CrushValue cv_cmp_eq(CrushValue a, CrushValue b) {
         if (cv_is_int(a) && cv_is_int(b)) {
             return cv_as_int(a) == cv_as_int(b) ? CV_TRUE : CV_FALSE;
         }
-        double fa = cv_is_int(a) ? (double)cv_as_int(a) : cv_as_float(a);
-        double fb = cv_is_int(b) ? (double)cv_as_int(b) : cv_as_float(b);
-        return fa == fb ? CV_TRUE : CV_FALSE;
+        if (cv_is_int(a)) return cv_int_eq_float(cv_as_int(a), cv_as_float(b)) ? CV_TRUE : CV_FALSE;
+        if (cv_is_int(b)) return cv_int_eq_float(cv_as_int(b), cv_as_float(a)) ? CV_TRUE : CV_FALSE;
+        return cv_as_float(a) == cv_as_float(b) ? CV_TRUE : CV_FALSE;
     }
     /* String equality. */
     if (cv_is_string(a) && cv_is_string(b)) {
