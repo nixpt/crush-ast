@@ -4,10 +4,14 @@
 //! pipeline and is compared with `<name>.out`, produced by the gcc build of
 //! the same file. `expected_outputs_match_gcc` re-derives the `.out` files
 //! with gcc when it is on PATH, so they can't go stale.
+//!
+//! crush-ast#712: the corpus also runs through `compile_cast_program`, the
+//! route `crush-run` takes, which type-checks the CAST first.
 
 use std::path::{Path, PathBuf};
 
 use crush_lang_c::sdk::{c_to_cast, casm_to_vm, cast_to_casm};
+use crush_lang_sdk::compile::{CompileOptions, compile_cast_program};
 
 fn corpus() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gcc_corpus");
@@ -22,7 +26,16 @@ fn corpus() -> Vec<PathBuf> {
 }
 
 fn run_crush(source: &str) -> anyhow::Result<String> {
-    let vm = casm_to_vm(&cast_to_casm(&c_to_cast(source, "t.c")?)?)?;
+    run_vm(casm_to_vm(&cast_to_casm(&c_to_cast(source, "t.c")?)?)?)
+}
+
+/// `c_walker x.c > x.cast.json; crush-run run x.cast.json`, in process.
+fn run_cli_route(source: &str) -> anyhow::Result<String> {
+    let cast = c_to_cast(source, "t.c")?;
+    run_vm(compile_cast_program(cast, &CompileOptions::default())?)
+}
+
+fn run_vm(vm: crush_vm::Program) -> anyhow::Result<String> {
     let quotas = crush_vm::Quotas {
         max_steps: 10_000_000,
         ..Default::default()
@@ -66,12 +79,21 @@ fn loud_exception(name: &str) -> Option<(&'static str, &'static str)> {
 
 #[test]
 fn crush_output_matches_gcc() {
+    check_corpus(run_crush);
+}
+
+#[test]
+fn cli_route_output_matches_gcc() {
+    check_corpus(run_cli_route);
+}
+
+fn check_corpus(run: fn(&str) -> anyhow::Result<String>) {
     let mut failures = Vec::new();
     for path in corpus() {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let source = std::fs::read_to_string(&path).unwrap();
         let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
-        let outcome = match run_crush(&source) {
+        let outcome = match run(&source) {
             Ok(got) if got == expected => None,
             Ok(got) => Some(format!("wrong output: gcc {expected:?}, crush {got:?}")),
             Err(e) => Some(format!("loud: {e:#}")),
