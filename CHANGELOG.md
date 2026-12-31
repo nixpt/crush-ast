@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.93] - 2026-12-30
+
+- fix(python): wheels carry the workspace version (CRUSH-482, #394, #395)
+
 ## [0.15.92] - 2026-12-30
 
 - fix(crush-web): pin wasm-bindgen exactly and check excluded lockfiles in CI (CRUSH-780)
