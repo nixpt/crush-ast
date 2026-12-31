@@ -97,6 +97,10 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "COSM objects aren't supported on the AOT backends yet (CRUSH-zorro-43)",
     ),
     (
+        "ctrl_catch_no_binding",
+        "CRUSH-zorro-19: try/throw has no AOT lowering",
+    ),
+    (
         "ctrl_finally",
         "CRUSH-zorro-7: try/finally has no AOT lowering (silently wrong on the VM)",
     ),
