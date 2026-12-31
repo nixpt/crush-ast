@@ -1002,7 +1002,12 @@ fn collect_completion_symbols(state: &ReplState, config: &ReplConfig) -> Vec<Str
             continue;
         }
         if let Some((prefix, rest)) = name.rsplit_once("::") {
-            let qual = prefix.rsplit("::").next().unwrap_or(prefix);
+            // The number that tells a second file under one module path apart
+            // (`util::2::f`, CRUSH-801) is not something a user can type.
+            let qual = prefix
+                .rsplit("::")
+                .find(|s| !s.starts_with(|c: char| c.is_ascii_digit()))
+                .unwrap_or(prefix);
             syms.push(qual.to_string());
             syms.push(format!("{qual}.{rest}"));
         } else {
@@ -1115,6 +1120,13 @@ impl<'a> LineReader<'a> {
 
 pub fn run(mut config: ReplConfig) -> anyhow::Result<()> {
     check_stdlib_available(&config)?;
+    // With --term a snippet can put the terminal in raw mode; restore it when
+    // the session ends, errors, panics or is signalled, as `crush-run` does (#731).
+    #[cfg(feature = "term")]
+    let _term_guard = config
+        .grants
+        .term
+        .then(crate::term::TermGuard::install);
     crate::theme::init_styling();
     let stdin = io::stdin();
     let mut state = ReplState::new();

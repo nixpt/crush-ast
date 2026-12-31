@@ -72,6 +72,35 @@ fn crush_version_prints_and_succeeds() {
     assert!(stdout.starts_with("crush "));
 }
 
+/// #732: `crushc --version` printed a hardcoded `0.2.0` and `crush-run`,
+/// `crush-compile` and `crush-repl` had no `--version` at all. Each now
+/// prints the crate version, like `crush`.
+#[test]
+fn sibling_tools_print_the_crate_version() {
+    let want = env!("CARGO_PKG_VERSION");
+    for (name, bin) in [
+        ("crushc", env!("CARGO_BIN_EXE_crushc")),
+        ("crush-run", env!("CARGO_BIN_EXE_crush-run")),
+        ("crush-compile", env!("CARGO_BIN_EXE_crush-compile")),
+        ("crush-repl", env!("CARGO_BIN_EXE_crush-repl")),
+    ] {
+        let output = Command::new(bin)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap_or_else(|e| panic!("failed to execute {name}: {e}"));
+        assert!(
+            output.status.success(),
+            "{name} --version: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("{name} {want}")
+        );
+    }
+}
+
 #[cfg(unix)]
 fn fake_tool(dir: &std::path::Path, name: &str, version: &str) {
     use std::os::unix::fs::PermissionsExt;
