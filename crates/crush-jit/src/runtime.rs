@@ -103,6 +103,15 @@ thread_local! {
     static ERROR_MESSAGE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    static INVALID_CAP_INDEX: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The capability index of the last [`ERR_INVALID_CAP`] error on this thread.
+pub(crate) fn invalid_cap_index() -> u32 {
+    INVALID_CAP_INDEX.get()
+}
+
 fn set_error_message(msg: String) {
     ERROR_MESSAGE.with(|m| *m.borrow_mut() = Some(msg));
 }
@@ -158,6 +167,10 @@ pub(crate) const ERR_PANIC: i32 = 10;
 /// `ctx.error` when a local access or a call would use a call frame outside
 /// `ctx.locals` / `ctx.call_stack`.
 pub(crate) const ERR_FRAME: i32 = 11;
+/// `ctx.error` for a capability call on an index with no capability; the
+/// index is in [`invalid_cap_index`]. The engine reports it as FastVM's
+/// `InvalidCapability` (#436).
+pub(crate) const ERR_INVALID_CAP: i32 = 12;
 
 /// Default no-op helper (used when no helper is registered).
 unsafe extern "C" fn jit_helper_noop(_ctx: *mut JitContext, _opcode: i64, _arg: i64) {}
@@ -985,8 +998,8 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
             // instead of pushing null and carrying on. `CapCall` is lowered
             // through `emit_helper_call_checked`, so the error halts here.
             let invalid = |ctx: &mut JitContext| {
-                set_error_message(format!("Invalid capability index: {cap_idx}"));
-                ctx.error = ERR_COSM;
+                INVALID_CAP_INDEX.set(cap_idx as u32);
+                ctx.error = ERR_INVALID_CAP;
                 ctx.push(JitValue::null());
             };
 

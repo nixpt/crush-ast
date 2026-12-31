@@ -11,7 +11,7 @@ pub mod value;
 use crate::compiler::{CompileError, JitCompiler, JitProgram};
 use crate::runtime::{JitContext, jit_runtime_helper};
 use crate::value::JitValue;
-use crush_vm::fastvm::{Capability, FastVM, FastYield, Hal, LoweredProgram};
+use crush_vm::fastvm::{Capability, FastError, FastVM, FastYield, Hal, LoweredProgram};
 use crush_vm::memory::Arena;
 use crush_vm::value::RuntimeValue;
 use std::cell::RefCell;
@@ -56,6 +56,16 @@ impl JitEngine {
                 "JIT context out of range (stack, call or handler index)".to_string(),
             ))
         })
+    }
+
+    /// The error a stopped run returns. A refused capability call is FastVM's
+    /// own `InvalidCapability`; every other flag is an `ExecutionError`.
+    fn run_error(ctx: &JitContext) -> FastError {
+        if ctx.error == crate::runtime::ERR_INVALID_CAP {
+            FastError::InvalidCapability(crate::runtime::invalid_cap_index())
+        } else {
+            FastError::ExecutionError(Self::error_message(ctx))
+        }
     }
 
     fn error_message(ctx: &JitContext) -> String {
@@ -239,9 +249,7 @@ impl JitEngine {
         }
 
         if ctx.error != 0 {
-            use crush_vm::fastvm::FastError;
-            let msg = Self::error_message(ctx);
-            return Ok(FastYield::Error(FastError::ExecutionError(msg)));
+            return Ok(FastYield::Error(Self::run_error(ctx)));
         }
 
         if ctx.budget == 0 {
@@ -321,9 +329,7 @@ impl JitEngine {
         }
 
         if ctx.error != 0 {
-            use crush_vm::fastvm::FastError;
-            let msg = Self::error_message(ctx);
-            return Ok(FastYield::Error(FastError::ExecutionError(msg)));
+            return Ok(FastYield::Error(Self::run_error(ctx)));
         }
 
         if ctx.budget == 0 {
@@ -1659,9 +1665,8 @@ mod tests {
         let result = run_jit(&prog);
         assert!(
             matches!(
-                &result,
-                FastYield::Error(crush_vm::fastvm::FastError::ExecutionError(m))
-                    if m.contains("Invalid capability index: 0")
+                result,
+                FastYield::Error(crush_vm::fastvm::FastError::InvalidCapability(0))
             ),
             "CapCall without caps should fail closed, got {:?}",
             result

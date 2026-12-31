@@ -11,6 +11,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.82] - 2026-12-30
+
+- fix(jit): a capability call with no capability at its index returns `FastError::InvalidCapability`, the same error FastVM returns, not `ExecutionError` with the same text (#472, #436). Hosts that matched the JIT's `ExecutionError` for this case need to match `InvalidCapability`.
+- fix(jit): refuse a missing capability with FastVM's InvalidCapability (#472)
+
 ## [0.15.81] - 2026-12-30
 
 - AOT: `a.arr_set(i, v)` and `a.arr_get(i)` on a receiver known only at run time raise the VM's
