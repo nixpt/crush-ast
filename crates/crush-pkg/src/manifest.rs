@@ -33,8 +33,24 @@ pub struct Manifest {
     pub service: Option<ServiceConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<Dependency>,
+    /// `[[grants]]`: capabilities for a dependency of a dependency, named by
+    /// its chain from a direct dependency (per-dependency limits). Only the
+    /// root capsule's grants count; a dependency's own are ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<RuntimeSection>,
+}
+
+/// A `[[grants]]` row: `via` is the chain of dependency names from a direct
+/// dependency of the root to the package granted (`["http", "tls"]` grants
+/// `tls`, which `http` depends on), and `caps` uses the `[capabilities]`
+/// forms (`fs.read`, `fs`, `fs.read:/etc/ssl`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub via: Vec<String>,
+    #[serde(default)]
+    pub caps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -166,6 +182,12 @@ pub struct Dependency {
     pub rev: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The capabilities this dependency may use, in the `[capabilities]`
+    /// forms. Only counts in the root capsule's manifest. Missing means the
+    /// dependency is to get none once limits are enforced; for now
+    /// `crush-pkg check` only warns (per-dependency limits, stage 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<Vec<String>>,
 }
 
 impl Dependency {
@@ -742,6 +764,7 @@ fn standard_manifest(name: &str, entry: &str, category: Option<&str>) -> Manifes
         env: HashMap::new(),
         service: None,
         dependencies: Vec::new(),
+        grants: Vec::new(),
         runtime: None,
     }
 }
@@ -945,6 +968,7 @@ network = true
             env: HashMap::new(),
             service: None,
             dependencies: Vec::new(),
+            grants: Vec::new(),
             runtime: None,
         };
         let toml = m.to_toml_string().unwrap();

@@ -61,6 +61,7 @@ use crate::bytecode::{Program, instruction_size};
 use crate::host::HostCaps;
 use crate::scheduler::{
     array_get, need_array, need_array_index, need_list, need_set, need_tuple, need_vector,
+    wrap_index,
 };
 use crate::vm::{Quotas, Value, VmError, VmResult};
 
@@ -187,6 +188,9 @@ pub struct PortableVm {
     ip: usize,
     /// Total instruction steps executed.
     steps: usize,
+    /// Steps charged for host capability calls (`HostCap::cost`, CRUSH-800).
+    /// Kept apart from `steps`: the wall-clock check runs every so many instructions.
+    host_steps: usize,
     /// Wall-clock deadline for the run, armed on the first step (CRUSH-186).
     wall_deadline: Option<std::time::Instant>,
     /// Set by `jump_to` when the current instruction chose the next IP.
@@ -317,6 +321,7 @@ impl PortableVm {
             lang_yield: None,
             ip: start_ip,
             steps: 0,
+            host_steps: 0,
             wall_deadline: None,
             jumped: false,
             halted: false,
@@ -427,9 +432,10 @@ impl PortableVm {
         fresh
     }
 
-    /// Total instruction steps executed so far.
+    /// Total steps used so far: instructions executed, plus what the host
+    /// capabilities they called declare as their cost ([`HostCap::cost`](crate::HostCap::cost)).
     pub fn steps(&self) -> usize {
-        self.steps
+        self.steps.saturating_add(self.host_steps)
     }
 
     /// Allow or disallow privileged capabilities.
@@ -833,6 +839,10 @@ impl PortableVm {
             self.ip = next_ip;
         }
         self.steps += 1;
+        // Cycle collector: a safepoint between instructions (no borrows held).
+        if crate::cycles::due(self.steps) {
+            crate::cycles::collect();
+        }
         if !self.tasks.is_empty() && !self.halted {
             self.slice_remaining = self.slice_remaining.saturating_sub(1);
             if self.switch_requested || self.slice_remaining == 0 {
@@ -864,6 +874,9 @@ impl PortableVm {
 
     /// Run the VM until it halts or yields.
     pub fn run(&mut self) -> Result<VmResult, VmError> {
+        // Reads the cycle collector's settings; it collects (fully) once
+        // `run` returns. Values the VM still holds stay held.
+        let _cycles = crate::cycles::RunEnd::start();
         loop {
             if let Some(_yield) = self.step()? {
                 // Handle yield if needed
@@ -1352,7 +1365,12 @@ impl PortableVm {
                         &recorded_args,
                         crate::transcript::CapOutcome::of(&result),
                     );
-                    if let Some(v) = result? {
+                    let value = result?;
+                    if let Some(v) = value {
+                        let cost = self.result_cost(&cap, &v);
+                        // `steps` doesn't count this CAP_CALL yet.
+                        let used = self.steps + 1;
+                        crate::host_cost::charge(&mut self.host_steps, used, cost, &self.quotas)?;
                         self.push(v);
                     }
                 }
@@ -1396,15 +1414,15 @@ impl PortableVm {
                     captured.push(self.pop()?);
                 }
                 captured.reverse();
-                self.push(Value::Func(std::rc::Rc::new(crate::vm::FuncValue {
+                self.push(Value::new_func(crate::vm::FuncValue {
                     name: fname,
                     arity,
                     captured,
-                })));
+                }));
             }
             CELL_NEW => {
                 let v = self.pop()?;
-                self.push(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))));
+                self.push(Value::new_cell(v));
             }
             CELL_GET => {
                 let c = crate::vm::cell(&self.pop()?)?;
@@ -1585,6 +1603,9 @@ impl PortableVm {
                     Value::Array(arr_rc) => {
                         self.push(Value::Int(arr_rc.borrow().len() as i64));
                     }
+                    Value::Map(map_rc) => {
+                        self.push(Value::Int(map_rc.borrow().len() as i64));
+                    }
                     // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
                     // length, shared with str.len and every other backend via crate::str_len).
                     Value::Str(s) => {
@@ -1592,7 +1613,7 @@ impl PortableVm {
                     }
                     other => {
                         return Err(VmError::TypeError {
-                            expected: "array or string",
+                            expected: "array, map, or string",
                             got: other.type_name(),
                         });
                     }
@@ -2129,7 +2150,13 @@ impl PortableVm {
                         },
                         None => {
                             let outputs = crate::lang_exec::declared_outputs(&spec);
+                            let grants = crate::lang_exec::effective_grants(
+                                self.host_caps.as_ref(),
+                                |name| self.declared_caps.contains(name),
+                                &self.quotas,
+                            );
                             let request = crate::lang_exec::PolyglotRequest {
+                                grants: &grants,
                                 lang,
                                 code: code_str,
                                 vars: &env_vars,
@@ -2494,6 +2521,7 @@ impl PortableVm {
                 "js.truthy" => Ok(Some(crate::js_ops::truthy(&args[0]))),
                 "js.loose_eq" => crate::js_ops::loose_eq(&args[0], &args[1]).map(Some),
                 "js.strict_eq" => crate::js_ops::strict_eq(&args[0], &args[1]).map(Some),
+                "js.length" => crate::js_ops::length(&args[0]).map(Some),
                 "js.format" => crate::js_ops::format(&args).map(Some),
                 "conv.text" => crate::num_text::text_as(&args[0], &args[1]).map(Some),
                 "lang.marshal" => crate::marshal::marshal_cap(&args),
@@ -2639,10 +2667,11 @@ impl PortableVm {
             // and runs on targets such as `wasm32-unknown-unknown` without an OS
             // thread-parking scheduler loop. Non-blocking green-thread parking
             // (`start_async` / `WaitState::Cap`) lives in `scheduler.rs`.
-            return match handler.call_with_deadline(
-                args,
-                crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?,
-            ) {
+            let deadline_ms = crate::wall::remaining_ms_checked(self.quotas.max_wall_time_ms)?;
+            // Before the call: one the budget can't cover never runs.
+            let fixed = u64::from(handler.cost().fixed);
+            crate::host_cost::charge(&mut self.host_steps, self.steps + 1, fixed, &self.quotas)?;
+            return match handler.call_with_deadline(args, deadline_ms) {
                 // A host cap that returns nothing (`fs.write`, `akg.write`, …) still
                 // leaves Null: the compiler only knows the built-ins' arity, so it pops
                 // the result of every host call, and `let x = fs.write(..)` stores one
@@ -2657,6 +2686,9 @@ impl PortableVm {
                     timeout_ms,
                     message,
                 }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+                Err(crate::host::HostCapError::Network { message }) => {
+                    Err(VmError::cap_network(cap, message))
+                }
                 Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
             };
         }
@@ -2823,10 +2855,22 @@ impl PortableVm {
     }
 
     fn check_step_quota(&self) -> Result<(), VmError> {
-        if self.steps >= self.quotas.max_steps {
+        if self.steps() >= self.quotas.max_steps {
             return Err(VmError::StepQuota(self.quotas.max_steps));
         }
         Ok(())
+    }
+
+    /// What `cap` charges for the size of the `value` it returned
+    /// (CRUSH-800): nothing for a VM built-in, which wins over a host
+    /// capability of the same name.
+    fn result_cost(&self, cap: &str, value: &Value) -> u64 {
+        match self.host_caps.as_ref().and_then(|h| h.get(cap)) {
+            Some(handler) if !crate::caps::capabilities().contains_key(cap) => {
+                handler.cost().for_result(value)
+            }
+            _ => 0,
+        }
     }
 
     fn check_stack_quota(&self) -> Result<(), VmError> {
@@ -3017,7 +3061,7 @@ impl PortableVm {
         VmResult {
             output: self.out_parts.concat(),
             stderr: self.err_parts.concat(),
-            steps: self.steps,
+            steps: self.steps(),
             halted: self.halted,
             stack: self.stack.clone(),
             return_value: None,
@@ -3049,22 +3093,6 @@ fn need_num(v: Value) -> Result<Value, VmError> {
             expected: "numeric",
             got: v.type_name(),
         })
-    }
-}
-
-fn wrap_index(idx: i64, len: usize) -> Result<usize, VmError> {
-    if idx < 0 {
-        let wrapped = (idx + len as i64) as usize;
-        if wrapped >= len {
-            return Err(VmError::ArrayBounds { index: idx, len });
-        }
-        Ok(wrapped)
-    } else {
-        let u = idx as usize;
-        if u >= len {
-            return Err(VmError::ArrayBounds { index: idx, len });
-        }
-        Ok(u)
     }
 }
 

@@ -284,24 +284,20 @@ impl PartialEq for Snapshot {
 
 /// Copy a value without sharing any of its `Rc` cells.
 pub fn deep_copy(v: &Value) -> Value {
-    use std::cell::RefCell;
-    use std::rc::Rc;
     let vec = |xs: &Vec<Value>| xs.iter().map(deep_copy).collect::<Vec<_>>();
     match v {
         // A boxed variable (CRUSH-251): the debugger shows its value.
         Value::Cell(c) => deep_copy(&c.borrow()),
-        Value::Array(a) => Value::Array(Rc::new(RefCell::new(vec(&a.borrow())))),
-        Value::Vector(a) => Value::Vector(Rc::new(RefCell::new(vec(&a.borrow())))),
-        Value::Set(a) => Value::Set(Rc::new(RefCell::new(vec(&a.borrow())))),
-        Value::List(l) => Value::List(Rc::new(RefCell::new(
-            l.borrow().iter().map(deep_copy).collect(),
-        ))),
-        Value::Map(m) => Value::Map(Rc::new(RefCell::new(
+        Value::Array(a) => Value::new_array(vec(&a.borrow())),
+        Value::Vector(a) => Value::new_vector(vec(&a.borrow())),
+        Value::Set(a) => Value::new_set(vec(&a.borrow())),
+        Value::List(l) => Value::list_from(l.borrow().iter().map(deep_copy).collect()),
+        Value::Map(m) => Value::map_from(
             m.borrow()
                 .iter()
                 .map(|(k, v)| (k.clone(), deep_copy(v)))
                 .collect(),
-        ))),
+        ),
         Value::Tuple(t) => Value::Tuple(vec(t)),
         other => other.clone(),
     }
@@ -763,11 +759,11 @@ mod tests {
         use crate::vm::FuncValue;
         use std::{cell::RefCell, rc::Rc};
         let cell = Rc::new(RefCell::new(Value::Null));
-        let f = Value::Func(Rc::new(FuncValue {
+        let f = Value::new_func(FuncValue {
             name: "__lambda_0_f".into(),
             arity: 1,
             captured: vec![Value::Cell(cell.clone())],
-        }));
+        });
         *cell.borrow_mut() = f.clone();
         let r = Redactor::new(DebugVisibility::InspectRedacted);
         assert!(matches!(

@@ -333,6 +333,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # crush-vm-py is outside the workspace, so it can't inherit the version,
+      # and a pyproject.toml literal goes stale unnoticed (#394, #395).
+      - name: Python packages carry the workspace version
+        run: python3 scripts/check-python-versions.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: |
@@ -360,6 +364,7 @@ jobs:
             -p crush-vm-capi \
             -p crush-aotc \
             -p crush-python \
+            -p vm-bench \
             2>&1
       # CRUSH-206: the Python module must import under its documented name
       # (`crush`), not just compile. Build a real wheel and import it from a
@@ -392,8 +397,8 @@ jobs:
           fetch-depth: 0 # tickets-next considers every ref (run by hand, not here)
       - uses: nixpt/setup-crush@v1
         with:
-          version: "0.13.0"
-          sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
+          version: "0.16.0"
+          sha256: ecdd01aa739784ceaa62dd93a06ce34159501b6384b4962e89675d5fb5d80a1a
       - name: errand ci
         run: crush-run run --fs --process tools/errand/src/errand.crush -- ci
 
@@ -419,8 +424,8 @@ jobs:
       - run: cargo build -p crush-lang-sdk --bin crush-run
       - uses: nixpt/setup-crush@v1
         with:
-          version: "0.13.0"
-          sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
+          version: "0.16.0"
+          sha256: ecdd01aa739784ceaa62dd93a06ce34159501b6384b4962e89675d5fb5d80a1a
       - name: errand conformance
         run: crush-run run --fs --process tools/errand/src/errand.crush -- run conformance -- --runner target/debug/crush-run
 
@@ -762,25 +767,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/crush-web
-      # crush-web has its own Cargo.lock, so a new registry dependency in a path
-      # crate (flate2 for gzip, 2026-12) leaves it stale and the release's
-      # web package then refuses to build. Same check as artifacts.yml: refresh
-      # the lock and fail if any registry package would change. Path-crate
-      # versions moving with the workspace version are fine.
-      - name: crush-web's Cargo.lock covers its registry packages
-        working-directory: crates/crush-web
-        run: |
-          cargo fetch
-          if git diff -- Cargo.lock | grep -E '^[-+](source|checksum) '; then
-            echo "::error::crates/crush-web/Cargo.lock is stale: run 'cargo fetch' in crates/crush-web and commit the lock"
-            exit 1
-          fi
+      # crush-web and crush-vm-py have their own Cargo.lock, so a dependency
+      # change in a path crate leaves those stale and a --locked build (the
+      # release's web package) refuses to start. The script fails on that. Our
+      # own crates' versions lagging the merge-time bump only warns; --write
+      # refreshes them here, so everything below can run --locked (CRUSH-780).
+      - name: Excluded crates' Cargo.lock files are current
+        run: python3 scripts/check-excluded-locks.py --write
       - name: Native tests
         working-directory: crates/crush-web
         run: |
-          cargo test
-          cargo test --features polyglot-javascript
-          cargo test --features polyglot-python
+          cargo test --locked
+          cargo test --locked --features polyglot-javascript
+          cargo test --locked --features polyglot-python
       # The CLI must match the wasm-bindgen version in crush-web's Cargo.lock.
       - name: Install the matching wasm-bindgen CLI
         run: |
