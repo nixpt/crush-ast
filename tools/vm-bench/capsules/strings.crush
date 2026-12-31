@@ -1,0 +1,11 @@
+// String building.
+fn main() {
+    let i = 0;
+    let s = "";
+    while i < 2000 {
+        s = s + "x";
+        i = i + 1;
+    }
+    print(s == s);
+    print("done: " + i);
+}

@@ -645,6 +645,7 @@ fn run_from(
     mut err_sink: Option<&mut dyn FnMut(&str)>,
     start: Option<(&str, Vec<Value>)>,
 ) -> Result<VmResult, VmError> {
+    let _cycles = crate::cycles::RunEnd::start();
     // COSM K1.4: the program's Kinds, built (or refused, see `cosm_gate`)
     // before anything runs.
     let kinds = crate::cosm_rt::KindTable::load(program)?;
@@ -898,6 +899,10 @@ fn run_from(
             && wall_ticks.is_multiple_of(crate::wall::CHECK_EVERY)
         {
             crate::wall::check(deadline, limit_ms)?;
+        }
+        // Prototype cycle collector: a safepoint between instructions.
+        if crate::cycles::due(wall_ticks) {
+            crate::cycles::collect();
         }
         // CRUSH-165 hook: the scheduler's one instruction-dispatch point.
         #[cfg(feature = "transcript")]
@@ -1782,6 +1787,10 @@ fn execute_one(
                     let len = arr_rc.borrow().len();
                     push!(Value::Int(len as i64));
                 }
+                Value::Map(map_rc) => {
+                    let len = map_rc.borrow().len();
+                    push!(Value::Int(len as i64));
+                }
                 // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
                 // length, shared with str.len and every other backend via crate::str_len).
                 Value::Str(s) => {
@@ -1789,7 +1798,7 @@ fn execute_one(
                 }
                 other => {
                     return Err(VmError::TypeError {
-                        expected: "array or string",
+                        expected: "array, map, or string",
                         got: other.type_name(),
                     });
                 }
@@ -2149,15 +2158,15 @@ fn execute_one(
                 captured.push(pop!());
             }
             captured.reverse();
-            push!(Value::Func(std::rc::Rc::new(crate::vm::FuncValue {
+            push!(Value::new_func(crate::vm::FuncValue {
                 name: fname.clone(),
                 arity,
                 captured,
-            })));
+            }));
         }
         CELL_NEW => {
             let v = pop!();
-            push!(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))));
+            push!(Value::new_cell(v));
         }
         CELL_GET => {
             let c = crate::vm::cell(&pop!())?;
@@ -2316,7 +2325,13 @@ fn execute_one(
             // built-in `SubprocessExecutor`. Every green task shares this
             // `host_caps`, so spawned tasks use the same executor.
             let outputs = crate::lang_exec::declared_outputs(&spec);
+            let grants = crate::lang_exec::effective_grants(
+                host_caps,
+                |name| gate_check.is_declared(name),
+                quotas,
+            );
             let request = crate::lang_exec::PolyglotRequest {
+                grants: &grants,
                 lang,
                 code: code_str,
                 vars: &env_vars,
@@ -3066,6 +3081,7 @@ fn dispatch_cap(
             "js.truthy" => Ok(Some(crate::js_ops::truthy(&args[0]))),
             "js.loose_eq" => crate::js_ops::loose_eq(&args[0], &args[1]).map(Some),
             "js.strict_eq" => crate::js_ops::strict_eq(&args[0], &args[1]).map(Some),
+            "js.length" => crate::js_ops::length(&args[0]).map(Some),
             "js.format" => crate::js_ops::format(&args).map(Some),
             "conv.text" => crate::num_text::text_as(&args[0], &args[1]).map(Some),
             "lang.marshal" => crate::marshal::marshal_cap(&args),
@@ -3224,6 +3240,9 @@ pub(crate) fn map_host_cap_result(
             timeout_ms,
             message,
         }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+        Err(crate::host::HostCapError::Network { message }) => {
+            Err(VmError::cap_network(cap, message))
+        }
         Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
     }
 }
@@ -3426,8 +3445,6 @@ mod wall_clock_limit_tests {
     #[test]
     fn unrepresentable_exec_lang_output_is_a_polyglot_error_not_unknown_cap() {
         use crate::vm::{LangFailurePhase, MapStore, Value, VmError};
-        use std::cell::RefCell;
-        use std::rc::Rc;
 
         let spec: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
             "lang": "javascript",
@@ -3441,16 +3458,9 @@ mod wall_clock_limit_tests {
         let mut issues = MapStore::new();
         issues.insert("out".to_string(), Value::Str("undefined".to_string()));
         let mut result = MapStore::new();
-        result.insert(
-            CRUSH_OUTPUT_ISSUE_KEY.to_string(),
-            Value::Map(Rc::new(RefCell::new(issues))),
-        );
-        let err = exec_lang_outputs(
-            &spec,
-            &Value::Map(Rc::new(RefCell::new(result))),
-            "javascript",
-        )
-        .expect_err("an unrepresentable output must be refused");
+        result.insert(CRUSH_OUTPUT_ISSUE_KEY.to_string(), Value::map_from(issues));
+        let err = exec_lang_outputs(&spec, &Value::map_from(result), "javascript")
+            .expect_err("an unrepresentable output must be refused");
         match &err {
             VmError::LangRuntimeError {
                 phase,
@@ -3476,12 +3486,8 @@ mod wall_clock_limit_tests {
 
         // Without an issue description (a protocol mismatch) the message
         // still names the output — never a silent null.
-        let err = exec_lang_outputs(
-            &spec,
-            &Value::Map(Rc::new(RefCell::new(MapStore::new()))),
-            "javascript",
-        )
-        .expect_err("a missing output must be refused");
+        let err = exec_lang_outputs(&spec, &Value::map_from(MapStore::new()), "javascript")
+            .expect_err("a missing output must be refused");
         assert!(
             err.to_string()
                 .contains("did not produce its declared output `out`"),

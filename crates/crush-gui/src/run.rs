@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
+use crush_frontend::import_system::ImportOptions;
+use crush_lang_sdk::compile::CompileOptions;
 use crush_lang_sdk::effects::{MissingGrant, describe_missing};
 use crush_lang_sdk::{HostCapsBuilder, Runtime, RuntimeError};
 use crush_vm::{Quotas, VmError};
@@ -104,10 +106,16 @@ fn load(source: &Source) -> Result<(crush_vm::Program, String)> {
         Source::File(path) => {
             let name = path.display().to_string();
             match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-                "crush" => {
-                    let text = std::fs::read_to_string(path)?;
-                    Ok((crush_lang_sdk::compile::compile_crush_source(&text)?, name))
-                }
+                // Compiled as a file, so `import` resolves the way crush-run
+                // resolves it: the program's own directory, then CRUSH_PATH.
+                "crush" => Ok((
+                    crush_lang_sdk::compile::compile_crush_file(
+                        path,
+                        &ImportOptions::with_crush_path(Vec::new()),
+                        &CompileOptions::default(),
+                    )?,
+                    name,
+                )),
                 "cvm1" | "cvm" => Ok((crush_vm::Program::from_blob(&std::fs::read(path)?)?, name)),
                 other => anyhow::bail!(
                     "unsupported file extension: {other} (expected .crush or .cvm1 / .cvm)"
