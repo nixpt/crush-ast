@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.94] - 2026-12-31
+
+- vm-bench: a stopped worker takes its compilers with it
+
 ## [0.15.93] - 2026-12-30
 
 - fix(python): wheels carry the workspace version (CRUSH-482, #394, #395)
@@ -58,6 +62,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [0.15.86] - 2026-12-30
 
 - tools: add `vm-bench` (not published), a capsule-level speed benchmark across the interpreter, portable, FastVM, JIT and AOT engines. It compares stdout byte for byte across them (exit 1 on a mismatch) and has a baseline-vs-branch mode. See `tools/vm-bench/README.md`.
+- tools: `vm-bench` timeouts and Ctrl-C now kill the worker's whole process group, so an AOT build leaves no compiler running; the README covers `jit-fallback` rows and how long `compare` takes to build.
+
 - tools: add vm-bench, a capsule speed benchmark across the engines
 
 ## [0.15.85] - 2026-12-30

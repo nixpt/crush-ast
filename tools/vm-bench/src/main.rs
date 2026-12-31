@@ -3,6 +3,7 @@
 
 mod compare;
 mod engine;
+mod group;
 mod report;
 
 use std::fs::File;
@@ -147,7 +148,7 @@ fn measure(
     if count_steps {
         command.arg("--count-steps");
     }
-    let mut child = command.spawn().context("spawn worker")?;
+    let mut child = group::Group::spawn(&mut command).context("spawn worker")?;
     let deadline = Instant::now() + Duration::from_secs(options.timeout);
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -155,7 +156,6 @@ fn measure(
         }
         if Instant::now() >= deadline {
             child.kill()?;
-            child.wait()?;
             return Ok(Err(format!("timed out after {} s", options.timeout)));
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -289,6 +289,7 @@ fn measure_all(options: &Options, checkouts: Option<(&Path, &Path)>) -> Result<b
             scratch.0.clone()
         }
     };
+    group::install_signal_forwarding();
     let mut commits = Vec::new();
     let sides = match checkouts {
         None => {

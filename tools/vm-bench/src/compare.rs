@@ -10,9 +10,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-const SOURCES: [(&str, &str); 4] = [
+const SOURCES: [(&str, &str); 5] = [
     ("main.rs", include_str!("main.rs")),
     ("engine.rs", include_str!("engine.rs")),
+    ("group.rs", include_str!("group.rs")),
     ("report.rs", include_str!("report.rs")),
     ("compare.rs", include_str!("compare.rs")),
 ];
@@ -37,7 +38,7 @@ pub fn manifest(root: &Path) -> String {
     format!(
         "[package]\nname = \"vm-bench\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
          [workspace]\n\n[dependencies]\n{deps}\
-         anyhow = \"1.0\"\nclap = {{ version = \"4.0\", features = [\"derive\"] }}\n\
+         anyhow = \"1.0\"\nlibc = \"0.2\"\nclap = {{ version = \"4.0\", features = [\"derive\"] }}\n\
          serde = {{ version = \"1.0\", features = [\"derive\"] }}\n\
          serde_json = {{ version = \"1.0\", features = [\"float_roundtrip\"] }}\n\n\
          [profile.release]\nlto = \"thin\"\ncodegen-units = 1\nopt-level = 3\n"
@@ -97,6 +98,19 @@ pub fn build(root: &Path, side: &str, work: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_module_is_copied_into_the_generated_package() {
+        for line in include_str!("main.rs").lines() {
+            if let Some(name) = line.strip_prefix("mod ").and_then(|l| l.strip_suffix(';')) {
+                let file = format!("{name}.rs");
+                assert!(
+                    SOURCES.iter().any(|(source, _)| *source == file),
+                    "`compare` would not build: {file} is not in SOURCES"
+                );
+            }
+        }
+    }
 
     #[test]
     fn generated_manifest_names_every_dependency_of_this_package() {
