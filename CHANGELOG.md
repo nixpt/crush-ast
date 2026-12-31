@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.72] - 2026-12-30
+
+- fix(vm,jit,aot): compare int == float exactly
+
 ## [0.15.71] - 2026-12-30
 
 - test(sdk): update conformance_collections map len expectations for #854
