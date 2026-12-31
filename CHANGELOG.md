@@ -24,6 +24,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(frontend): closures can capture `catch` and `match` variables and `@lang` outputs; `let x = x + 1`
   works when a closure captures the new `x` (CRUSH-772); `for f in 0..n` and `let f = f(1)` work when `f`
   is also a function's name.
+- fix(crush-debug): `print x` also shows an inner block's `x`.
 
 ## [0.16.8] - 2026-12-31
 
