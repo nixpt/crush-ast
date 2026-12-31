@@ -11,10 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.78] - 2026-12-30
+
 - docs(cast): the `Scope` docs no longer state the first, lexical limits (#769). A `scope { ... }`
   joins tasks spawned by helpers and lambdas, and a `try` around it catches a child's error. The
   text now also says what is still not covered: spawns made inside a child task, sibling
   cancellation, and child errors when `throw`/`return`/`break`/`continue` leaves the scope.
+- docs(cast): Scope is dynamic; drop the lexical v1 limits
 
 ## [0.15.77] - 2026-12-30
 
