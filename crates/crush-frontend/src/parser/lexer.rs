@@ -3,6 +3,7 @@
 //! Handwritten recursive descent parser for Crush source code.
 //! Converts text into AST for compilation.
 
+use casm::ident::{is_ident_continue, is_ident_start};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone)]
@@ -375,7 +376,8 @@ fn comment_style(lang: &str) -> CommentStyle {
 
 /// `#` starts a Bash/Zsh comment only where a word could start: at the
 /// body's opening brace, after whitespace, or after a word separator.
-/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count).
+/// Not mid-word (`a#b`) and not after `$` (`$#` is the argument count). The
+/// caller rules out `${…}`, where `#` never starts a comment.
 fn hash_starts_a_word(prev: Option<char>) -> bool {
     match prev {
         None => true,
@@ -465,7 +467,29 @@ impl Lexer {
                     Some('\'') => value.push('\''),
                     Some('u') => value.push(self.read_unicode_escape(false, esc_line, esc_col)?),
                     Some('U') => value.push(self.read_unicode_escape(true, esc_line, esc_col)?),
-                    Some(c) => value.push(c),
+                    Some('x') => value.push(self.read_hex_escape(esc_line, esc_col)?),
+                    // An unknown escape used to drop the backslash and keep the
+                    // character (`"\q"` was `"q"`), so the string silently became
+                    // different text (#648). Refuse it instead.
+                    Some(c) => {
+                        // A backslash before a line break, tab or other control
+                        // character names it by code point, so the message stays
+                        // on one line.
+                        let escape = if c.is_control() || c.is_whitespace() {
+                            format!("a backslash before U+{:04X}", c as u32)
+                        } else {
+                            format!("`\\{c}`")
+                        };
+                        return Err(ParseError::UnexpectedToken {
+                            line: esc_line,
+                            col: esc_col,
+                            msg: format!(
+                                "unknown string escape {escape}; supported escapes are \
+                                 \\n \\t \\r \\\\ \\\" \\' \\xHH (ASCII) \\uXXXX \\u{{X...}} \\UXXXXXXXX \
+                                 (write `\\\\` for a literal backslash)"
+                            ),
+                        });
+                    }
                     None => {
                         return Err(ParseError::UnterminatedString {
                             line: start_line,
@@ -483,6 +507,45 @@ impl Lexer {
             line: start_line,
             col: start_col,
         })
+    }
+
+    /// Parse `\xHH`: exactly two hex digits naming an ASCII character
+    /// (`\x01`..`\x7F`), as in Rust. A byte above 0x7F would not be a valid
+    /// one-byte UTF-8 string, so it is refused with a pointer at `\u`.
+    fn read_hex_escape(&mut self, line: usize, col: usize) -> Result<char, ParseError> {
+        let mut hex = String::new();
+        for _ in 0..2 {
+            match self.advance() {
+                Some(c) if c.is_ascii_hexdigit() => hex.push(c),
+                _ => {
+                    return Err(ParseError::UnexpectedToken {
+                        line,
+                        col,
+                        msg: format!("invalid hex escape `\\x{hex}`: expected 2 hex digits"),
+                    });
+                }
+            }
+        }
+        let code = u8::from_str_radix(&hex, 16).map_err(|_| ParseError::UnexpectedToken {
+            line,
+            col,
+            msg: format!("invalid hex escape `\\x{hex}`"),
+        })?;
+        match code {
+            0 => Err(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: "NUL escape `\\x00` is not supported in string literals".to_string(),
+            }),
+            0x01..=0x7F => Ok(code as char),
+            _ => Err(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: format!(
+                    "hex escape `\\x{hex}` is above 0x7F; use `\\u{{{code:X}}}` for that code point"
+                ),
+            }),
+        }
     }
 
     /// Parse `\uXXXX`, `\u{X..XXXXXX}`, or `\UXXXXXXXX` Unicode scalar escape.
@@ -754,7 +817,7 @@ impl Lexer {
     fn read_at_identifier(&mut self) -> String {
         let mut value = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            if is_ident_continue(ch) || ch == '-' {
                 value.push(ch);
                 self.advance();
             } else {
@@ -770,7 +833,7 @@ impl Lexer {
         let mut value = String::new();
 
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' {
+            if is_ident_continue(ch) {
                 value.push(ch);
                 self.advance();
             } else {
@@ -1072,7 +1135,7 @@ impl Lexer {
     fn read_output_ident(&mut self) -> Option<String> {
         let mut name = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' {
+            if is_ident_continue(ch) {
                 name.push(ch);
                 self.advance();
             } else {
@@ -1177,6 +1240,10 @@ impl Lexer {
         let comments = comment_style(lang);
         let mut body = String::new();
         let mut depth: usize = 1;
+        // Depths at which a shell `${` opened. Inside a parameter expansion
+        // `#` is an operator or plain text (`${#x}`, `${x:-a #b}`), never a
+        // comment.
+        let mut expansions: Vec<usize> = Vec::new();
         // The last character scanned outside a string or comment, for the
         // word-start check `CommentStyle::HashAtWordStart` needs.
         let mut prev: Option<char> = None;
@@ -1185,11 +1252,17 @@ impl Lexer {
             match ch {
                 '{' => {
                     depth += 1;
+                    if comments == CommentStyle::HashAtWordStart && prev == Some('$') {
+                        expansions.push(depth);
+                    }
                     body.push(ch);
                     self.advance();
                     prev = Some(ch);
                 }
                 '}' => {
+                    if expansions.last() == Some(&depth) {
+                        expansions.pop();
+                    }
                     depth -= 1;
                     if depth == 0 {
                         self.advance();
@@ -1221,7 +1294,9 @@ impl Lexer {
                     prev = None;
                 }
                 '#' if comments == CommentStyle::Hash
-                    || (comments == CommentStyle::HashAtWordStart && hash_starts_a_word(prev)) =>
+                    || (comments == CommentStyle::HashAtWordStart
+                        && expansions.is_empty()
+                        && hash_starts_a_word(prev)) =>
                 {
                     self.consume_line_comment(&mut body);
                     prev = None;
@@ -1387,7 +1462,7 @@ impl Lexer {
                 col: location.col,
                 msg: "bytes literals (b\"...\") are not supported yet; use a string, or an array of byte values".to_string(),
             }),
-            c if c.is_alphabetic() || c == '_' => Ok(self.read_identifier()),
+            c if is_ident_start(c) => Ok(self.read_identifier()),
             '+' => {
                 self.advance();
                 Ok(Token::Plus(location))
@@ -2236,6 +2311,63 @@ mod tests {
                 "expected error for invalid escape {bad}"
             );
         }
+    }
+
+    /// #648: `\xHH` names an ASCII character, in both quote styles.
+    #[test]
+    fn test_lex_hex_escapes() {
+        let mut lexer = Lexer::new(r#""\x41\x7a" '\x21'"#);
+        let strings: Vec<String> = (0..2)
+            .map(|_| match lexer.next_token().unwrap() {
+                Token::String(s, _) => s,
+                other => panic!("expected a string, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(strings, ["Az", "!"]);
+    }
+
+    /// #648: an unknown escape used to drop the backslash (`"a\qb"` was
+    /// `"aqb"`). It is now a lex error that names the escape and its position.
+    #[test]
+    fn test_lex_unknown_escapes_error() {
+        for (bad, esc) in [
+            (r#""a\qb""#, "\\q"),
+            (r#"'a\qb'"#, "\\q"),
+            (r#""\d+""#, "\\d"),
+            (r#""\0""#, "\\0"),
+            (r#""\$x""#, "\\$"),
+        ] {
+            let err = Lexer::new(bad).next_token().unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("unknown string escape `{esc}`")),
+                "{bad}: {err}"
+            );
+            assert!(err.contains("line 1, column"), "{bad}: {err}");
+        }
+        for bad in [
+            r#""\x4""#,
+            r#""\xZZ""#,
+            r#""\x00""#,
+            r#""\x80""#,
+            r#""\xff""#,
+        ] {
+            assert!(
+                Lexer::new(bad).next_token().is_err(),
+                "expected error for invalid hex escape {bad}"
+            );
+        }
+        // A backslash before a line break is named, not printed raw.
+        let err = Lexer::new("\"a\\\nb\"")
+            .next_token()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("a backslash before U+000A"), "{err}");
+        assert!(!err.contains('\n'), "{err}");
+        let err = Lexer::new(r#""\xe9""#)
+            .next_token()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("\\u{E9}"), "{err}");
     }
 
     /// crush-ast#616: a `'` inside a JS comment must not open a string span.

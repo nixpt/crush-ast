@@ -574,7 +574,7 @@ fn lift(m: &MethodDef, body: &[Statement], owner: &HashMap<String, Value>) -> Fu
 pub const OWNER_META_KEYS: &[&str] = &["module", "package"];
 
 /// The meta key `import_system` puts on a merged `struct` / `impl` / `trait`:
-/// its module's merge prefix (`geo`, `geo#2`), the prefix of the module's
+/// its module's merge prefix (`geo`, `geo::2`), the prefix of the module's
 /// mangled function names. Read by [`inherit_declaration_owners`].
 pub const MODULE_PREFIX_META: &str = "module_prefix";
 

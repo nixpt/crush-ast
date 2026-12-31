@@ -184,11 +184,13 @@ How "used" is worked out, and where it can be wrong:
 - It reads the compiled bytecode, so it sees every lowering: a builtin that
   becomes a capability call counts, and capability names are always
   constants. There are no dynamic capability names.
-- Only code reachable from the entry function counts, so a dependency's
-  functions that are never called don't add anything. A function counts as
-  reachable if it's called, or if its name appears as a string constant
-  (that's how `spawn` names its target). A spawn target whose name is built
-  at run time is missed.
+- Every function of the package's own in the compiled program counts,
+  whether or not the entry function calls it, so a library's `pub fn`s and
+  dead code are checked too. A dependency's functions count only when the
+  package reaches them, so a dependency's functions that are never called
+  don't add anything. A function counts as reachable if it's called, or if
+  its name appears as a string constant (that's how `spawn` names its
+  target). A spawn target whose name is built at run time is missed.
 - It's per program, not per path: a capability behind an `if` that never
   runs still counts as used.
 

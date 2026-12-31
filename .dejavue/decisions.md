@@ -1475,3 +1475,13 @@ Author type: agent
 
 Rejected alternatives:
 - **Suggest the ASCII look-alike (`did you mean -?`)**: needs a confusables table for a message the code point already explains.
+## 2026-12-23T19:53:22-06:00 — CRUSH-790: conformance `expect-error` lines hold the message, not the stage tag or the position
+
+Reason:
+Five of the six stale corpus annotations (#667) had copied the whole diagnostic: `[runtime] Parse errors: ... at line 2, column 19 ...`. The stage tag differs between the two runners (`[compile]` from crush-run, `compile error:` from xtask), and the position moved as soon as the annotation line itself was added above the program. An `expect-error` now quotes the part of the message that names the fault, and nothing else. When a program starts to work, its annotation becomes `expect` lines rather than an `xfail` or a known-failures entry, so the corpus keeps checking the output.
+
+Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known-failures.txt
+
+Author type: agent
+
+
