@@ -11,6 +11,14 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.83] - 2026-12-30
+
+- fix(pkg): `crush-pkg check` counts every function of the package's own in the compiled program,
+  not only what one entry function reaches, so a library's `pub fn`s and code `main` never calls can no longer
+  use an undeclared capability and pass (#618, #617). A dependency's functions count when the
+  package reaches them. New: `crush_vm::capabilities_used_from_roots`.
+- fix(pkg): check counts every function of the package's own source (#618, #617)
+
 ## [0.15.82] - 2026-12-30
 
 - fix(jit): a capability call with no capability at its index returns `FastError::InvalidCapability`, the same error FastVM returns, not `ExecutionError` with the same text (#472, #436). Hosts that matched the JIT's `ExecutionError` for this case need to match `InvalidCapability`.
