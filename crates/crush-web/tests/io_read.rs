@@ -56,6 +56,25 @@ fn execute_with_keeps_output_printed_before_an_error() {
     assert_eq!(result.output, "before\n");
 }
 
+/// `io.eprint` used to vanish: no entry point reported it.
+#[test]
+fn io_eprint_is_reported_as_stderr() {
+    let source = "io.eprint(\"e1\")\nprint(\"o1\")\nlet line = io.read()\nio.eprint(\"e2\")\nlet xs = [1]\nprint(xs[5])\n";
+    let result = execute_with_options(source, &RunOptions::default());
+    assert!(!result.ok);
+    assert_eq!(result.output, "o1\n");
+    assert_eq!(result.stderr, "e1\ne2\n", "kept before an error");
+
+    // A session reports it per call, apart from the transcript.
+    let mut session = Session::with_options(source, &RunOptions::default());
+    let first = session.run_report();
+    assert_eq!((first.output.as_str(), first.stderr.as_str()), ("o1\n", "e1\n"));
+    let last = session.provide_report("x");
+    assert_eq!((last.output.as_str(), last.stderr.as_str()), ("", "e2\n"));
+    assert_eq!(session.run_report().stderr, "", "a finished session repeats nothing");
+    assert_eq!(session.transcript(), "o1\n");
+}
+
 #[test]
 fn execute_with_step_budget_and_compile_error() {
     let options = RunOptions {
