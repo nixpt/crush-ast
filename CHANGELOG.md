@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.76] - 2026-12-30
+
+- test(sdk): pin struct method names against array member calls (#435)
+
 ## [0.15.75] - 2026-12-30
 
 - fix(frontend,js): compare a map with null; JS ?. works on a map and on null (#714)

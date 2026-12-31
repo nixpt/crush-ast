@@ -10,7 +10,7 @@ repository.workspace = true
 [dependencies]
 crush-cast = { workspace = true }
 crush-walker-core = { workspace = true }
-crush-frontend = { path = "../crush-frontend", version = "0.15.75" }
+crush-frontend = { path = "../crush-frontend", version = "0.15.76" }
 anyhow = { workspace = true }
 
 [dev-dependencies]
