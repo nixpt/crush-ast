@@ -35,8 +35,8 @@ class ImportSmoke(unittest.TestCase):
 
     def test_module_imports_and_version_matches_crate(self):
         # Must equal crush_cast::CAST_VERSION; the crate's own unit test pins it.
-        self.assertEqual(cast_version(), "0.1.0")
-        self.assertEqual(crush.cast_version(), "0.1.0")
+        self.assertEqual(cast_version(), "0.2.0")
+        self.assertEqual(crush.cast_version(), "0.2.0")
 
     def test_validate_cast_verdicts(self):
         self.assertIs(validate_cast(VALID), True)

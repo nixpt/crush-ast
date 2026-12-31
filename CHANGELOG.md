@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-31
+
+### Breaking (embedders)
+
+- CAST is 0.2.0; a reader refuses a CAST file with a newer minor (0.x carries no compatibility promise).
+- feat(cast)!: refuse a CAST file with a newer minor; CAST_VERSION 0.2.0
+
 ## [0.15.99] - 2026-12-31
 
 - crush-vm: `PolyglotRequest::grants` carries the capabilities the program holds for the run, and `polyglot_access` derives from them what a confined `@lang` block may touch (#696). No built-in executor uses it yet.
