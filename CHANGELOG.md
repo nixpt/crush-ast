@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.64] - 2026-12-30
+
+- fix(c): a compound assignment never runs its target twice
+
 ## [0.15.63] - 2026-12-30
 
 - fix(go): grouped parameters and named results
