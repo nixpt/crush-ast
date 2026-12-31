@@ -56,6 +56,7 @@
 mod bindings;
 mod diagnostics;
 mod formatting;
+mod labels;
 pub mod lower_expr;
 pub mod lower_stmt;
 mod methods;
@@ -126,6 +127,7 @@ pub fn rust_to_cast(source: &str) -> anyhow::Result<Program> {
 }
 
 fn file_to_cast(file: syn::File, source: &str) -> anyhow::Result<Program> {
+    labels::check(&file)?;
     let ctx = LowerCtx::new(source, "<crush>", "rust");
     let main_body = Vec::new();
     let mut functions: HashMap<String, Function> = HashMap::new();

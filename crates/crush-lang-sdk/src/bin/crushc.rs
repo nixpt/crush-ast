@@ -36,7 +36,7 @@ use crush_lang_sdk::theme::JsonDiagnosticExt as _;
 
 #[derive(ClapParser)]
 #[command(name = "crushc")]
-#[command(author, version = concat!("0.2.0"))]
+#[command(author, version)]
 #[command(about = "Compile Crush source (or CAST) to CVM1 bytecode")]
 #[command(long_about = "\
 crushc compiles `.crush` source files — or CAST IR (`.cast.json`, `.cast`,\n\

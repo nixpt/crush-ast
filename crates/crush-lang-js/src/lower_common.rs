@@ -12,6 +12,7 @@ use crush_cast::{CastType, Expression, Statement};
 /// Make every `continue` that belongs to the enclosing loop run `prefix` first
 /// (a C-style `for`'s update, a `do-while`'s test). Nested loops and functions
 /// own their own `continue`s and are left alone.
+#[cfg_attr(not(feature = "swc-backend"), allow(dead_code))] // only lower_swc.rs calls it
 pub(crate) fn rewrite_continue(stmts: Vec<Statement>, prefix: &[Statement]) -> Vec<Statement> {
     if prefix.is_empty() {
         return stmts;
