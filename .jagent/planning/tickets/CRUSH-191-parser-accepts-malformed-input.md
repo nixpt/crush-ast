@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-191 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | M1 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
@@ -39,3 +39,11 @@ Found while feeding malformed input to `crushc`:
       error or a documented pass-through).
 - [ ] A parser recursion limit with a clean error.
 - [ ] Negative tests for each in `crush-frontend/tests/`.
+
+## Resolved so far
+
+- User-defined `fn len` / `fn print` (also `range`, `make_range`, `arr_get`,
+  `arr_set`): a bare call beside such a function in the same file is a parse
+  error with its location (`crush-frontend/tests/builtin_name_shadowing.rs`). An
+  imported module's calls of the builtin are no longer checked against the entry
+  file's function (`crush-lang-sdk/tests/builtin_name_shadowing.rs`).

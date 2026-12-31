@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
+  `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
+  the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
+  function still works as `m.len(x)` from another file, inside its own module, as a value and in
+  `spawn`; a variable of the name is still called. An imported module's `len(xs)` is no longer
+  checked against the entry file's `fn len`.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
