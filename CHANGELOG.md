@@ -11,6 +11,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
 - feat(js): on the opt-in boa lowering, the array methods that take a callback (`map`, `flatMap`,
   `filter`, `forEach`, `find`, `findIndex`, `some`, `every`, `reduce`, `reduceRight`, `sort(cmp)`)
   run as node runs them (VM only). `sort(cmp)` is stable. A new capability, `js.arity`, gives how

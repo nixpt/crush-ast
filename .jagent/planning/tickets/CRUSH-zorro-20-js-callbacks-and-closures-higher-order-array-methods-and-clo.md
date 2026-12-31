@@ -55,6 +55,6 @@ The closure half of this ticket already ran on boa (CRUSH-251 step 4b). This add
 - **Arguments:** JS passes `(element, index, array)` and ignores what the callback doesn't declare; a crush function takes exactly its parameters. The helper reads the count once per call with a new capability, `js.arity(f)`.
 - **`sort(cmp)`** is stable and in place. Below 64 elements it asks the comparator about the same pairs in the same order as node, which a corpus program pins.
 - **Loud, not wrong:** `find` without a match and a callback with more parameters than JS passes would need `undefined` (CRUSH-zorro-12). `forEach` on a value that could be a Map or Set, in a file that builds one, is refused, because those are arrays at run time.
-- **Corpus:** `hof_basic`, `hof_callbacks` and `hof_sort`, exact on the scheduler and `PortableVm`. AOT has no function values, so all three are loud there. `arr_hof` and `arr_sort` stay loud: they also call `join` and `sort()`, which are in PR #739.
+- **Corpus:** `hof_basic`, `hof_callbacks` and `hof_sort`, exact on the scheduler and `PortableVm`. AOT has no function values, so all three are loud there. `arr_hof` and `arr_sort`, which also call `join` and `sort()` from PR #739, match on boa once both are in.
 
 **Left:** `Array.from({length: n}, fn)`: its callback's first argument is `undefined`. An arrow's own `this` (`xs.map(x => this.f(x))`) is refused by the lowering as before; that is a separate gap. A callback that returns nothing gives `null` where node shows `undefined`, as any such call already does.

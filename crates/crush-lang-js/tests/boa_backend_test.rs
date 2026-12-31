@@ -491,8 +491,21 @@ fn test_boa_builtin_table_refusals() {
     // A planned row names the ticket that adds it.
     assert!(loud("console.log(parseInt('4'));").contains("`parseInt()` (CRUSH-zorro-17"));
     assert!(
-        loud("let s = 'a';\nconsole.log(s.toUpperCase());")
-            .contains("`.toUpperCase()` (CRUSH-zorro-14")
+        loud("let a = [1];\nconsole.log(a.map((x) => x));").contains("`.map()` (CRUSH-zorro-20")
+    );
+    // A callback-free String/Array method is a `js.method` call (CRUSH-zorro-14/15).
+    let cast =
+        serde_json::to_string(&test_lower("let s = 'a';\nconsole.log(s.toUpperCase());")).unwrap();
+    assert!(
+        cast.contains("js.method") && cast.contains("toUpperCase"),
+        "{cast}"
+    );
+    // Its arity is checked like any row's.
+    assert!(loud("console.log('a'.repeat());").contains("`.repeat()` with 0 argument(s)"));
+    // A Set is an array at run time; `concat` would splice its values in.
+    assert!(
+        loud("const s = new Set([1, 2]);\nconsole.log([0].concat(s).length);")
+            .contains("`.concat()` of a Map or Set")
     );
     // Not a row and not defined: refused here, not as an unknown function later.
     assert!(loud("nope(1);").contains("calling `nope`, which is not defined"));
@@ -2622,7 +2635,6 @@ fn test_boa_callback_method_refusals_at_walk_time() {
         ),
         ("[1].map();", "0 argument(s)"),
         ("[1].map(x => x, 1);", "2 argument(s)"),
-        ("[2, 1].sort();", "CRUSH-zorro-15"),
         // A Map or Set is an array at run time, so a `forEach` that could
         // reach one is refused.
         (
@@ -2633,6 +2645,12 @@ fn test_boa_callback_method_refusals_at_walk_time() {
         let err = loud(source);
         assert!(err.contains(needle), "`{source}`: {err}");
     }
+    // `sort()` without a comparator is the default order (`js.method`):
+    // elements compare as strings.
+    assert_eq!(
+        run_js("const a = [10, 9, 1, 2]; console.log(a.sort(), [3, 1].sort((x, y) => x - y));"),
+        "[ 1, 10, 2, 9 ] [ 1, 3 ]\n"
+    );
     // A `const` array and a literal are arrays whatever else the file builds.
     assert_eq!(
         run_js(

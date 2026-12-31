@@ -1489,21 +1489,31 @@ impl Lower<'_> {
         {
             return Err(self.unsupported("a spread argument (`f(...args)`)", Some(s.span())));
         }
-        // The default order compares elements as strings, which waits for the
-        // callback-free methods.
-        if row.name == "sort" && args.is_empty() {
-            return Err(self.unsupported("`.sort()` without a comparator (CRUSH-zorro-15)", span));
-        }
         if !row.arity.accepts(args.len()) {
             return Err(
                 self.unsupported(format!("`{shown}` with {} argument(s)", args.len()), span)
             );
         }
-        if let Lowering::Callback(hof) = row.lower {
+        // `sort()` without a comparator is the default order, a callback-free
+        // method; `sort(cmp)` is the helper.
+        let lower = match row.lower {
+            Lowering::Callback(Hof::Sort) if args.is_empty() => Lowering::JsMethod,
+            lower => lower,
+        };
+        if let Lowering::Callback(hof) = lower {
             return self.hof_method(hof, receiver, args, statement, span, m);
         }
+        // A Map or Set is an array at run time (CRUSH-288): `concat` would
+        // splice in its entries, where JS appends the collection itself.
+        if row.name == "concat"
+            && let Some(a) = args
+                .iter()
+                .find(|a| self.host_proof(a, Some(a.span())).is_some())
+        {
+            return Err(self.unsupported(format!("`{shown}` of a Map or Set"), Some(a.span())));
+        }
         let args = self.args(args)?;
-        Ok(match row.lower {
+        Ok(match lower {
             Lowering::Cap(name) => CastExpr::CapabilityCall {
                 name: name.to_string(),
                 args,
@@ -1567,6 +1577,19 @@ impl Lower<'_> {
                 }
             }
             Lowering::Callback(_) => unreachable!("lowered above"),
+            Lowering::JsMethod => {
+                let Some(recv) = receiver else {
+                    return Err(self.unsupported(format!("`{shown}` without a receiver"), span));
+                };
+                let mut call_args = Vec::with_capacity(args.len() + 2);
+                call_args.push(CastExpr::StringLiteral {
+                    value: row.name.to_string(),
+                    meta: m.clone(),
+                });
+                call_args.push(self.expr(recv)?);
+                call_args.extend(args);
+                js_cap("js.method", call_args, m)
+            }
             Lowering::Planned(_) => unreachable!("refused above"),
         })
     }
