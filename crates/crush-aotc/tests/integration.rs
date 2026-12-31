@@ -491,3 +491,43 @@ fn map_receiver_member_calls_are_refused() {
         );
     }
 }
+
+/// The C runtime's `int == float` never rounds the int. Tagged ints are 48-bit,
+/// so the helper is also called directly with `int64_t` operands.
+#[test]
+fn int_float_equality_is_exact() {
+    let program = crush_frontend::compile_crush_source("fn main() {}").unwrap();
+    let mut c_source = AotcCompiler::new(AotcOpts::default())
+        .compile(&program)
+        .unwrap();
+    c_source.push_str(
+        r#"
+#undef main
+int main(void) {
+    printf("%d%d%d%d%d%d%d%d\n",
+        cv_int_eq_float(2, 2.0),
+        cv_int_eq_float(2, 2.5),
+        cv_int_eq_float(9007199254740993LL, 9007199254740992.0),
+        cv_int_eq_float(INT64_MAX, 9223372036854775808.0),
+        cv_int_eq_float(INT64_MIN, -9223372036854775808.0),
+        cv_int_eq_float(0, 0.0 / 0.0),
+        cv_int_eq_float(INT64_MAX, 1.0 / 0.0),
+        cv_cmp_eq(cv_float(3.0), cv_int(3)) == CV_TRUE);
+    return 0;
+}
+"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (c_path, exe_path) = (dir.path().join("t.c"), dir.path().join("t"));
+    std::fs::write(&c_path, &c_source).unwrap();
+    let status = Command::new("cc")
+        .args(["-Dmain=crush_generated_main", "-o"])
+        .arg(&exe_path)
+        .arg(&c_path)
+        .arg("-lm")
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed:\n{c_source}");
+    let out = Command::new(&exe_path).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "10001001\n");
+}

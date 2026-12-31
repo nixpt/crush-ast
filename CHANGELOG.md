@@ -16,6 +16,161 @@ hint): add them under [Unreleased] and the next bump keeps them.
   text now also says what is still not covered: spawns made inside a child task, sibling
   cancellation, and child errors when `throw`/`return`/`break`/`continue` leaves the scope.
 
+## [0.15.77] - 2026-12-30
+
+- chore(milestones): statuses back in the summary; crush-lang-python/js on crates.io
+
+## [0.15.76] - 2026-12-30
+
+- test(sdk): pin struct method names against array member calls (#435)
+
+## [0.15.75] - 2026-12-30
+
+- fix(frontend,js): compare a map with null; JS ?. works on a map and on null (#714)
+
+## [0.15.74] - 2026-12-30
+
+- fix: optimizer mutated vars (#726), crypto.sha256 bytes (#727), @python dedent (#728), crush-diff feature gate (#730)
+
+## [0.15.73] - 2026-12-30
+
+- fix(compiler): unwind try and scope guards in LIFO order on break/continue/return (#725)
+
+## [0.15.72] - 2026-12-30
+
+- fix(vm,jit,aot): compare int == float exactly
+
+## [0.15.71] - 2026-12-30
+
+- test(sdk): update conformance_collections map len expectations for #854
+
+## [0.15.70] - 2026-12-30
+
+- test(sdk): pin parameter passing for arrays, maps and ints (#683)
+
+## [0.15.69] - 2026-12-30
+
+- ci: advisory aarch64 check and core tests on ubuntu-24.04-arm
+
+## [0.15.68] - 2026-12-30
+
+- docs: release checklist (docs/RELEASE.md)
+
+## [0.15.67] - 2026-12-30
+
+- test(crush-lang-sdk): conformance_numeric_edges, numeric edges on three engines
+
+## [0.15.66] - 2026-12-30
+
+- test(sdk): conformance cases for string ops on non-ASCII text
+
+## [0.15.65] - 2026-12-30
+
+- test(math): conformance cases for the math.* stdlib edges
+
+## [0.15.64] - 2026-12-30
+
+- fix(c): a compound assignment never runs its target twice
+
+## [0.15.63] - 2026-12-30
+
+- fix(go): grouped parameters and named results
+
+## [0.15.62] - 2026-12-30
+
+- fix(c): a double stored in an int is converted or refused, never kept
+
+## [0.15.61] - 2026-12-30
+
+- test(sdk): conformance cases for arrays and maps
+
+## [0.15.60] - 2026-12-30
+
+- test(frontend): a match binding with a struct's name is the matched value
+
+## [0.15.59] - 2026-12-30
+
+- docs: build and run crush-run on Android (Termux)
+
+## [0.15.58] - 2026-12-30
+
+- an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+- fix(vm,jit): an empty instance of an unsealed kind is truthy on FastVM and the JIT
+
+## [0.15.57] - 2026-12-30
+
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on.
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+- fix(vm,jit): len of a map is its entry count
+
+## [0.15.56] - 2026-12-30
+
+- test(sdk): conformance cases for formatting values as text
+
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
+## [0.15.52] - 2026-12-30
+
+- test(sdk): conformance cases for truthiness and short-circuit
+
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+>>>>>>> origin/main
+
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
+## [0.15.48] - 2026-12-28
+
+- Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
+- fix(lexer): names may contain combining marks
+
+
+
+## [0.15.47] - 2026-12-28
+
+- Merge origin/main into fix/non-ascii-function-names (merge-bump, before the version bump)
+- fix(vm): assemble functions with non-ASCII names
+
+
+
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
+
+## [0.15.45] - 2026-12-28
+
+- Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
+- fix(frontend): the reported type error no longer changes from run to run
+
+
+>>>>>>> origin/main
+
 ## [0.15.44] - 2026-12-28
 
 - Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)

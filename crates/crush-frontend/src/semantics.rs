@@ -103,6 +103,15 @@ fn statement_kind_name(stmt: &Statement) -> String {
         .to_string()
 }
 
+/// The program's functions in name order. The checker stops at the first
+/// error, so a walk in `HashMap` order would report a different one from run
+/// to run when several functions have one.
+fn functions_by_name(program: &Program) -> Vec<(&String, &Function)> {
+    let mut functions: Vec<_> = program.functions.iter().collect();
+    functions.sort_unstable_by_key(|&(name, _)| name);
+    functions
+}
+
 pub struct SemanticAnalyzer {
     structs: HashMap<String, HashMap<String, Type>>,
     /// Every struct / trait / kind name the program declares, known before any
@@ -198,7 +207,7 @@ impl SemanticAnalyzer {
         self.collect_definitions(program)?;
 
         // Pass 2: Check function bodies
-        for func in program.functions.values() {
+        for (_, func) in functions_by_name(program) {
             self.check_function(func)
                 .map_err(|e| in_source_file(e, func))?;
         }
@@ -246,7 +255,8 @@ impl SemanticAnalyzer {
 
     fn collect_definitions(&mut self, program: &Program) -> Result<()> {
         self.collect_declared_kinds(program);
-        for func in program.functions.values() {
+        let functions = functions_by_name(program);
+        for (_, func) in &functions {
             for stmt in &func.body {
                 if let Statement::StructDef { name, fields, .. } = stmt {
                     let mut field_map = HashMap::new();
@@ -260,7 +270,7 @@ impl SemanticAnalyzer {
             }
         }
 
-        for (name, func) in &program.functions {
+        for &(name, func) in &functions {
             let mut arg_types = Vec::new();
             for (_name, cast_type) in &func.params {
                 arg_types.push(self.parse_cast_type(cast_type)?);
@@ -279,8 +289,7 @@ impl SemanticAnalyzer {
         // previous whole-program fixed point was capped at 10 iterations,
         // so a call chain deeper than ~12 functions could nondeterministically
         // fail to converge depending on HashMap order.)
-        let mut names: Vec<&String> = program.functions.keys().collect();
-        names.sort();
+        let names: Vec<&String> = functions.iter().map(|&(name, _)| name).collect();
         let index_of: HashMap<&str, usize> = names
             .iter()
             .enumerate()
@@ -762,15 +771,17 @@ impl SemanticAnalyzer {
                     "==" | "!=" | "<" | ">" | "<=" | ">=" => {
                         // `null` compares against an optional: an inferred-nullable
                         // value's natural presence test is `x != null` (CRUSH-346).
-                        // Ordering against `null` stays refused.
-                        let optional_vs_null = matches!(operator.as_str(), "==" | "!=")
-                            && ((l_type == Type::Null && matches!(r_type, Type::Optional(_)))
-                                || (r_type == Type::Null && matches!(l_type, Type::Optional(_))));
+                        // A map takes the same test (#714). Ordering against
+                        // `null` stays refused.
+                        let nullable = |t: &Type| matches!(t, Type::Optional(_) | Type::Map(_, _));
+                        let presence_test = matches!(operator.as_str(), "==" | "!=")
+                            && ((l_type == Type::Null && nullable(&r_type))
+                                || (r_type == Type::Null && nullable(&l_type)));
                         if l_type == r_type
                             || (self.is_numeric(&l_type) && self.is_numeric(&r_type))
                             || l_type == Type::Any
                             || r_type == Type::Any
-                            || optional_vs_null
+                            || presence_test
                         {
                             Ok(Type::Bool)
                         } else {

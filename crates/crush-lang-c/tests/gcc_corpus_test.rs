@@ -140,11 +140,59 @@ fn lower_err(src: &str) -> String {
 }
 
 #[test]
+fn compound_assignment_to_a_target_with_side_effects_fails_loudly() {
+    // `a[i++] += 1` ran `i++` twice: once for the read, once for the write.
+    for target in ["a[i++]", "a[next()]", "a[i = 1]"] {
+        let e = lower_err(&format!(
+            "int next() {{ return 0; }} int main() {{ int a[2] = {{1, 2}}; int i = 0; {target} += 1; return 0; }}"
+        ));
+        assert!(e.contains(&format!("`+=` on `{target}`")), "{e}");
+    }
+    // A plain assignment evaluates its target once, and a safe target may be
+    // read twice.
+    let out = run_crush(
+        "int main() { int a[3] = {1, 2, 3}; int i = 0; a[i++] = 7; a[i + 1] += 4; printf(\"%d %d %d %d\\n\", i, a[0], a[1], a[2]); return 0; }",
+    )
+    .unwrap();
+    assert_eq!(out, "1 7 2 7\n");
+}
+
+#[test]
 fn unsupported_printf_conversion_fails_loudly() {
     assert!(
         lower_err("int main() { double d = 1.5; printf(\"%f\\n\", d); return 0; }")
             .contains("`%f`")
     );
+}
+
+#[test]
+fn a_double_stored_in_an_int_drops_its_fraction_or_fails_loudly() {
+    // `int x = 3.7` held 3.7. A constant converts, as gcc does it.
+    let out = run_crush(
+        "int f() { return 2.9; } int main() { int x = 3.7; long y; y = -3.7; int a[2] = {1.5, 2}; a[1] = 9.9; printf(\"%d %d %d %d %d\\n\", x / 2, y, a[0], a[1], f()); return 0; }",
+    )
+    .unwrap();
+    assert_eq!(out, "1 -3 1 9 2\n");
+    // Anything else that is certainly a double is refused.
+    for (body, line) in [
+        ("int x = d;", "int x = d;"),
+        ("int x; x = d / 2;", "x = d / 2"),
+        ("int x = 1; x *= 1.5;", "x *= 1.5"),
+        ("int a[1]; a[0] = -d;", "a[0] = -d"),
+        ("return d;", "d"),
+    ] {
+        let e = lower_err(&format!("int main() {{ double d = 1.5; {body} return 0; }}"));
+        assert!(
+            e.contains("converting a `double` to an integer") && e.contains(&format!("`{line}`")),
+            "{body}: {e}"
+        );
+    }
+    // Comparing doubles gives an int, and a double target takes a double.
+    let out = run_crush(
+        "int main() { double d = 1.5, e; int x = d > 1; e = d * 2; { int d = 4; x = x + d; } printf(\"%d %d\\n\", x, e == 3.0); return 0; }",
+    )
+    .unwrap();
+    assert_eq!(out, "5 1\n");
 }
 
 #[test]
