@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.90] - 2026-12-30
+
+- test(corpus): fix the six stale conformance annotations (CRUSH-790, #667)
+
 ## [0.15.89] - 2026-12-30
 
 - **Breaking:** a string literal with an escape the lexer doesn't know (`"\d"`, `"\$"`, `"\0"`,
