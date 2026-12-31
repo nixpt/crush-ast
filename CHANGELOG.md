@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.59] - 2026-12-30
+
+- docs: build and run crush-run on Android (Termux)
+
 ## [0.15.58] - 2026-12-30
 
 - an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
