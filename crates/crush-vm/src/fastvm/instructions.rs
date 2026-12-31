@@ -422,15 +422,21 @@ pub fn check_sealed_write(class_name: &str, field: &str) -> Result<(), String> {
     }
 }
 
-/// The struct map a sealed Kind's instance starts as: `NewStruct` with its
-/// [`sealed_class`]; `None` for any other Kind (a plain `NewObj`).
+/// The struct a Kind's instance starts as: `NewStruct` with its
+/// [`sealed_class`], or with its name for a Kind that isn't sealed, so an empty
+/// one is not an empty map; `None` when `kind` names no Kind (a plain `NewObj`).
 fn sealed_new(
     module: Option<&crush_cosm::CosmModule>,
     kind: Option<&str>,
     symbols: &mut SymbolTables,
 ) -> Option<FastInstr> {
-    let fields = casm::sealed_fields(module?, kind?)?;
-    let idx = symbols.intern_string(&sealed_class(kind?, &fields));
+    let (module, kind) = (module?, kind?);
+    module.kind(kind)?;
+    let class = match casm::sealed_fields(module, kind) {
+        Some(fields) => sealed_class(kind, &fields),
+        None => kind.to_string(),
+    };
+    let idx = symbols.intern_string(&class);
     Some(FastInstr::new(FastOp::NewStruct, idx as u64, 0))
 }
 
