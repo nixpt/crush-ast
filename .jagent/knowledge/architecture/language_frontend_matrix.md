@@ -16,7 +16,7 @@
 | **Go** | `Walker`→`TreeSitterFrontend` | tree-sitter-go 0.23 | ✅ tree-sitter create_meta | 2 | `go_walker` | ✅ Complete |
 | **C** | `Walker`→`TreeSitterFrontend` | tree-sitter-c 0.23 | ✅ tree-sitter create_meta | 4 | `c_walker` | ✅ Complete |
 | **Zig** | `Walker`→`TreeSitterFrontend` | tree-sitter-zig 1.1 | ✅ tree-sitter create_meta | 4 | `zig_walker` | ✅ Complete |
-| **Zsh** | `Frontend` | zshrs-parse 0.10 | ❌ No (source not bundled) | 14 | `zsh_walker` | ⚠️ Needs source bundle |
+| **Zsh** | `Frontend` | zshrs-parse 0.10.9, vendored (#831) | ❌ No (source not bundled) | 14 | `zsh_walker` | ⚠️ Needs source bundle |
 | **WASM** | *(none)* | wasmparser 0.121 | ❌ No (file/lang only) | 0 | *(implicit)* | 🔴 Proof-of-concept |
 | **C++** | *(none)* | Delegated to `c_walker` | N/A | 0 | N/A | 🔴 Partial — no cpp grammar |
 | **Crush** | *(native)* | Self-hosted parser | N/A | — | `crush-compile` | ✅ Internal |
@@ -165,7 +165,7 @@
 | **Known gaps** | | Has `[[bin]]` section. Walker is `pub struct`. Still no lib.rs though. |
 
 ### Zsh (`crush-lang-zsh`)
-**Parser:** zshrs-parse 0.10
+**Parser:** zshrs-parse 0.10.9, vendored in `src/zshrs_parse/` (#831)
 
 | Feature | Status | Notes |
 |---------|--------|-------|

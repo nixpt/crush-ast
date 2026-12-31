@@ -2,7 +2,7 @@
 name = "crush-lang-zsh"
 version.workspace = true
 edition = "2024"
-description = "Zsh language support for Crush — parser backed by zshrs-parse (direct port of zsh's lex.c+parse.c)"
+description = "Zsh language support for Crush — parser vendored from zshrs-parse (direct port of zsh's lex.c+parse.c)"
 readme = "../../README.md"
 license.workspace = true
 repository.workspace = true
@@ -16,7 +16,7 @@ crush-cast.workspace = true
 crush-walker-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-zshrs-parse = "0.10"
+serde.workspace = true
 
 [dev-dependencies]
 crush-frontend = { path = "../crush-frontend" }

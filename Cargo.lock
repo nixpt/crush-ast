@@ -1875,8 +1875,8 @@ dependencies = [
  "crush-lang-sdk",
  "crush-vm",
  "crush-walker-core",
+ "serde",
  "serde_json",
- "zshrs-parse",
 ]
 
 [[package]]
@@ -8873,15 +8873,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zshrs-parse"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6a0600b84ac2fc2def1637c68a84d976d188224df136b16154c3554591d31f8"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "zstd"

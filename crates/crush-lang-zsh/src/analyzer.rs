@@ -1,5 +1,5 @@
+use crate::zshrs_parse::parser::*;
 use crush_walker_core::FeatureReport;
-use zshrs_parse::parser::*;
 
 const DANGEROUS_COMMANDS: &[&str] = &[
     "eval", "exec", "source", ".", "alias", "unset", "trap", "kill",
