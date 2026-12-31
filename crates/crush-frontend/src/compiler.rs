@@ -1597,6 +1597,7 @@ impl Compiler {
                 // the VM pushes exactly `out_count` values (reverse order) and
                 // every one is stored to its name.
                 for name in &output_names {
+                    // A variable like any other: `xs.push(1)` is a member call.
                     self.declared_vars.insert(storage(name).to_string());
                     instrs.push(self.create_instr(
                         "store",
@@ -4059,6 +4060,9 @@ fn rebound_names_json<'p>(
                 match field("type") {
                     Some("VarDecl") => bind(field("name"), counts),
                     Some("Assign") => bind(field("target"), counts),
+                    Some("LangBlock") => {
+                        lang_block_outputs(o).iter().for_each(|n| bind(Some(n), counts));
+                    }
                     Some("FunctionDef") | Some("Lambda") => {
                         if o.get("type").and_then(J::as_str) == Some("FunctionDef") {
                             bind(field("name"), counts);
@@ -4344,14 +4348,45 @@ fn provably_primitive_vars(
     prim
 }
 
+/// The `meta` of a serialized `Statement::LangBlock`.
+fn lang_block_meta(
+    block: &serde_json::Map<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    block
+        .get("meta")
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The locals a serialized `Statement::LangBlock` loads: its `variables`,
+/// under the storage names the scoping pass gave them.
+fn lang_block_inputs(block: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let meta = lang_block_meta(block);
+    block
+        .get("variables")
+        .and_then(|names| names.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str())
+        .map(|n| crate::scoping::stored_name(&meta, n).to_string())
+        .collect()
+}
+
+/// The locals a serialized `Statement::LangBlock` stores into: the
+/// `polyglot_outputs` the SDK's polyglot pass recorded, under their storage
+/// names.
+fn lang_block_outputs(block: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    crate::scoping::stored_outputs(&lang_block_meta(block))
+}
+
 /// What one scope binds and references at its own level — not inside nested
 /// lambdas (collected in `lambdas`) or nested `def`s (their own scopes).
 #[derive(Default)]
 struct Level<'a> {
-    /// `let`s, loop, `catch` and `match` variables, `@lang` outputs: always local to the scope.
+    /// `let`s, loop, `catch` and `match` variables: always local to the scope.
     decls: HashSet<String>,
-    /// Plain assignment targets: local unless an enclosing scope has the name
-    /// (then the assignment writes the enclosing variable).
+    /// Plain assignment targets and `@lang` outputs: local unless an enclosing
+    /// scope has the name (then the assignment writes the enclosing variable).
     assigns: HashSet<String>,
     /// Names read or called.
     refs: HashSet<String>,
@@ -4376,10 +4411,13 @@ fn scan_level<'a>(v: &'a serde_json::Value, level: &mut Level<'a>) {
                 Some("Assign") => {
                     level.assigns.extend(field("target").map(str::to_string));
                 }
+                // A polyglot block loads its inputs and stores its outputs, under
+                // the names the scoping pass gave them. An output writes the
+                // variable in scope or declares one, as an assignment does.
                 Some("LangBlock") => {
-                    let meta = o.get("meta").cloned().unwrap_or_default();
-                    let meta = serde_json::from_value(meta).unwrap_or_default();
-                    level.decls.extend(crate::scoping::stored_outputs(&meta));
+                    level.refs.extend(lang_block_inputs(o));
+                    level.assigns.extend(lang_block_outputs(o));
+                    return;
                 }
                 // A `match` arm's binding.
                 Some("Identifier") => {

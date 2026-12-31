@@ -361,6 +361,7 @@ fn print_shows_an_inner_blocks_variable_of_the_same_name() {
         r.stdout
     );
 }
+
 /// A program in its own directory, for the `crush run` flags below (#731).
 fn program(source: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
