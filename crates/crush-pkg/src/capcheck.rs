@@ -18,7 +18,7 @@
 //! A `required` entry that covers nothing the program uses is reported as
 //! unused. `optional` entries are never reported unused.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::manifest::Manifest;
 
@@ -52,6 +52,286 @@ pub struct CheckReport {
     /// Every capability the program can request, sorted.
     pub used: BTreeSet<String>,
     pub findings: Vec<CapFinding>,
+    /// What each package's own code uses, and its limit (per-dependency
+    /// limits, stage 2). The root first, then dependencies by name. Only
+    /// packages whose reachable code requests a capability are listed.
+    pub packages: Vec<PackageUse>,
+}
+
+/// One package's row in [`CheckReport::packages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageUse {
+    /// The dependency name, `None` for the root package. A library directory
+    /// (`-L`, `CRUSH_PATH`) shows as its program id (`dir:lib`).
+    pub name: Option<String>,
+    /// The non-ambient capabilities its own code requests.
+    pub used: BTreeSet<String>,
+    /// Its limit from the root manifest: `caps` on its `[[dependencies]]`
+    /// line and every `[[grants]]` that reaches it, merged. `None` when the
+    /// root gives it none (it would get nothing once limits are enforced).
+    /// Always `None` for the root, whose limit is `[capabilities]`.
+    pub limit: Option<Vec<String>>,
+}
+
+/// What [`diff_packages`] needs to know about one resolved dependency.
+#[derive(Debug, Clone, Default)]
+pub struct DepInfo {
+    pub name: String,
+    /// Whether the root lists it itself (`DepResolution::direct`).
+    pub direct: bool,
+    /// The dependencies that list it (`DepResolution::parents`).
+    pub parents: Vec<String>,
+    /// A few routes to it from the root, shortest first, for messages
+    /// (`DepResolution::chains`; not every route).
+    pub chains: Vec<Vec<String>>,
+}
+
+/// Whether `via` is a real route from the root: its first name is a direct
+/// dependency of the root, and each name lists the next one. Answered from
+/// each package's parents, so it costs `via.len()` lookups however many
+/// routes the graph has.
+fn is_chain(via: &[String], deps: &BTreeMap<&str, &DepInfo>) -> bool {
+    let Some(first) = via.first() else {
+        return false;
+    };
+    if !deps.get(first.as_str()).is_some_and(|d| d.direct) {
+        return false;
+    }
+    via.windows(2).all(|w| {
+        deps.get(w[1].as_str())
+            .is_some_and(|d| d.parents.iter().any(|p| p == &w[0]))
+    })
+}
+
+/// The program id the compiler gives a crush-pkg dependency's code
+/// (`pkg:<import name>`, COSM `fn_packages`).
+pub fn package_id(dep_name: &str) -> String {
+    format!("pkg:{}", crate::builder::import_name(dep_name))
+}
+
+/// Per-dependency limits, stage 2 (warnings only; nothing is enforced yet).
+/// `by_package` is [`crush_vm::capabilities_used_by_package`] of the built
+/// program; `manifest` is the root capsule's; `deps` every resolved
+/// dependency; `import_mode` whether the entry reaches its dependencies
+/// through `import` (in concatenation mode all code is the root's, so no
+/// dependency can be told apart).
+///
+/// Warns when a dependency's code uses a capability its limit doesn't
+/// cover, when it has no limit at all, and when a `[[grants]]` row names a
+/// chain that doesn't exist or a direct dependency. Ambient capabilities
+/// (pure stdlib, `str.*`, `io.print`, …; see
+/// [`crush_lang_sdk::effects::catalog`]) never need a limit.
+pub fn diff_packages(
+    by_package: &BTreeMap<Option<String>, BTreeSet<String>>,
+    manifest: &Manifest,
+    deps: &[DepInfo],
+    import_mode: bool,
+) -> (Vec<CapFinding>, Vec<PackageUse>) {
+    let catalog = crush_lang_sdk::effects::catalog();
+    let ambient = |cap: &str| {
+        catalog
+            .iter()
+            .find(|c| c.name == cap)
+            .is_some_and(|c| c.is_ambient())
+    };
+    let mut findings = Vec::new();
+    let mut rows = Vec::new();
+    let by_name: BTreeMap<&str, &DepInfo> = deps.iter().map(|d| (d.name.as_str(), d)).collect();
+
+    let quote = |v: &[String]| {
+        v.iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    // `[[grants]]` rows that don't fit the graph.
+    for g in &manifest.grants {
+        let Some(last) = g.via.last() else {
+            findings.push(CapFinding {
+                level: Level::Warning,
+                capability: "[[grants]]".to_string(),
+                message: "a [[grants]] row has an empty `via`".to_string(),
+                hint: "name the chain from a direct dependency: via = [\"http\", \"tls\"]"
+                    .to_string(),
+            });
+            continue;
+        };
+        if g.via.len() == 1 {
+            findings.push(CapFinding {
+                level: Level::Warning,
+                capability: last.clone(),
+                message: format!(
+                    "[[grants]] names `{last}` alone, a direct dependency; it is ignored"
+                ),
+                hint: format!(
+                    "put caps = [{}] on `{last}`'s [[dependencies]] entry instead",
+                    quote(&g.caps)
+                ),
+            });
+            continue;
+        }
+        if !is_chain(&g.via, &by_name) {
+            findings.push(CapFinding {
+                level: Level::Warning,
+                capability: last.clone(),
+                message: format!(
+                    "[[grants]] via [{}] is not a dependency chain of this package; it is ignored",
+                    quote(&g.via)
+                ),
+                hint: "each name in `via` must list the next one in its own [[dependencies]]"
+                    .to_string(),
+            });
+        }
+    }
+
+    let limit_of = |dep: &DepInfo| -> Option<Vec<String>> {
+        let mut limit: Option<Vec<String>> = None;
+        let mut add = |caps: &[String]| {
+            let l = limit.get_or_insert_with(Vec::new);
+            for c in caps {
+                if !l.contains(c) {
+                    l.push(c.clone());
+                }
+            }
+        };
+        if dep.direct
+            && let Some(caps) = manifest
+                .dependencies
+                .iter()
+                .find(|d| d.name == dep.name)
+                .and_then(|d| d.caps.as_ref())
+        {
+            add(caps);
+        }
+        for g in &manifest.grants {
+            if g.via.len() > 1 && g.via.last() == Some(&dep.name) && is_chain(&g.via, &by_name) {
+                add(&g.caps);
+            }
+        }
+        limit
+    };
+
+    let mut by_id: BTreeMap<String, &DepInfo> = BTreeMap::new();
+    for d in deps {
+        by_id.insert(package_id(&d.name), d);
+    }
+
+    for (id, caps) in by_package {
+        let used: BTreeSet<String> = caps.iter().filter(|c| !ambient(c)).cloned().collect();
+        let Some(id) = id else {
+            if !used.is_empty() {
+                rows.insert(
+                    0,
+                    PackageUse {
+                        name: None,
+                        used,
+                        limit: None,
+                    },
+                );
+            }
+            continue;
+        };
+        let Some(dep) = by_id.get(id.as_str()) else {
+            if !used.is_empty() {
+                findings.push(CapFinding {
+                    level: Level::Warning,
+                    capability: id.clone(),
+                    message: format!(
+                        "code from `{id}` (a library directory, not a dependency) uses {}; it \
+                         can't be given a limit",
+                        quote(&used.iter().cloned().collect::<Vec<_>>())
+                    ),
+                    hint: "make it a [[dependencies]] entry so capsule.toml can limit it"
+                        .to_string(),
+                });
+                rows.push(PackageUse {
+                    name: Some(id.clone()),
+                    used,
+                    limit: None,
+                });
+            }
+            continue;
+        };
+        if used.is_empty() {
+            continue;
+        }
+        let limit = limit_of(dep);
+        let shortest = dep
+            .chains
+            .first()
+            .cloned()
+            .unwrap_or_else(|| vec![dep.name.clone()]);
+        let fix = |caps: &[String]| {
+            if shortest.len() == 1 {
+                format!(
+                    "add caps = [{}] to `{}`'s [[dependencies]] entry",
+                    quote(caps),
+                    dep.name
+                )
+            } else {
+                format!(
+                    "add [[grants]] via = [{}] caps = [{}]",
+                    quote(&shortest),
+                    quote(caps)
+                )
+            }
+        };
+        match &limit {
+            None => {
+                let all: Vec<String> = used.iter().cloned().collect();
+                findings.push(CapFinding {
+                    level: Level::Warning,
+                    capability: dep.name.clone(),
+                    message: format!(
+                        "dependency `{}` uses {}, but capsule.toml gives it no capabilities; \
+                         once per-dependency limits are enforced it will be refused",
+                        dep.name,
+                        quote(&all)
+                    ),
+                    hint: fix(&all),
+                });
+            }
+            Some(l) => {
+                let missing: Vec<String> = used
+                    .iter()
+                    .filter(|cap| !l.iter().any(|entry| covers(entry, cap)))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    findings.push(CapFinding {
+                        level: Level::Warning,
+                        capability: dep.name.clone(),
+                        message: format!(
+                            "dependency `{}` uses {}, which its limit doesn't cover; once \
+                             per-dependency limits are enforced it will be refused",
+                            dep.name,
+                            quote(&missing)
+                        ),
+                        hint: fix(&missing),
+                    });
+                }
+            }
+        }
+        rows.push(PackageUse {
+            name: Some(dep.name.clone()),
+            used,
+            limit,
+        });
+    }
+
+    if !import_mode && manifest.dependencies.iter().any(|d| d.caps.is_some()) {
+        findings.push(CapFinding {
+            level: Level::Warning,
+            capability: "[[dependencies]]".to_string(),
+            message: "the entry has no `import`, so its dependencies are pasted into one \
+                      program and their code can't be told apart; per-dependency caps have no \
+                      effect"
+                .to_string(),
+            hint: "import the dependencies: `import <dependency>`".to_string(),
+        });
+    }
+    (findings, rows)
 }
 
 impl CheckReport {

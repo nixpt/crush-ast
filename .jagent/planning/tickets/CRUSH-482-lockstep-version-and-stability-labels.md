@@ -4,11 +4,25 @@
 |-------|-------|
 | **ID** | CRUSH-482 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | 0.12 (freeze prep) |
 | **Issue** | [#482](https://github.com/nixpt/crush-ast/issues/482) |
 | **Size** | M |
 | **Dependencies** | CRUSH-452 |
+
+## Progress (2026-12-23, rocinante): the Python packages (#394, #395)
+
+- Both `pyproject.toml` files use `dynamic = ["version"]`, so maturin reads `Cargo.toml`. crush-python
+  inherits the workspace version and can't drift any more.
+- crush-vm-py is outside the workspace and can't inherit. Its literal is now 0.15.5, and
+  `scripts/check-python-versions.py --write` copies the workspace version in.
+- CI (`Test (rest)`) runs the same script: a version in a `pyproject.toml`, or a crate ahead of the
+  workspace, is an error. A crate behind it is a warning, because the bump happens at merge time, after
+  a pull request's CI, and an error would turn every open pull request red after every merge.
+
+**Still open:** the merge-time bump (outside this repo; `scripts/bump-version.sh` was retired) should
+run the script with `--write`, and then the warning becomes an error. crush-web's own 0.3.0 and all of
+part (b), the stability labels, are untouched.
 
 ## Problem
 

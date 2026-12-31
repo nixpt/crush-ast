@@ -100,6 +100,7 @@ fn load_manifest() -> anyhow::Result<(Manifest, PathBuf)> {
 
 #[derive(Parser)]
 #[command(name = "crush-pkg")]
+#[command(version)]
 #[command(about = "Crush Package Manager — build, run, and manage Crush programs")]
 #[command(
     long_about = "Crush Package Manager — build, run, and manage Crush programs.\n\n\
@@ -679,8 +680,16 @@ fn emit_post_dispatch_lint(
     Ok(findings.len())
 }
 
+/// With `--term` the runner owns the terminal state (#636): the guard puts raw
+/// mode and the cursor back on a normal end, an error, a panic or a signal, as
+/// `crush-run` does (#731). Held for the whole build-and-run.
+fn term_guard(grants: &GrantArgs) -> Option<crush_lang_sdk::term::TermGuard> {
+    grants.term.then(crush_lang_sdk::term::TermGuard::install)
+}
+
 fn dispatch(cli: Cli, json_mode: bool, strict_mode: bool) -> Result<(), CommandFailure> {
     let Some(command) = cli.command else {
+        let _term_guard = term_guard(&cli.grants);
         return handle_default(cli.args, &cli.grants, strict_mode).map_err(|e| e.into_failure());
     };
     match command {
@@ -697,6 +706,7 @@ fn dispatch(cli: Cli, json_mode: bool, strict_mode: bool) -> Result<(), CommandF
         } => handle_build(deny_legacy_visibility)
             .map_err(|e| CommandFailure::Builder(format!("{e:#}"))),
         Commands::Run { args, grants } => {
+            let _term_guard = term_guard(&grants);
             handle_run(args, &grants, strict_mode).map_err(|e| e.into_failure())
         }
         Commands::Check => handle_check(json_mode, strict_mode)
@@ -897,6 +907,8 @@ fn finish_execution(result: ExecutionResult) -> anyhow::Result<()> {
             if code == 0 {
                 Ok(())
             } else {
+                // `exit` skips the term guard's drop (#731).
+                crush_lang_sdk::term::restore_terminal();
                 std::process::exit(code)
             }
         }
@@ -933,11 +945,54 @@ fn handle_check(json_mode: bool, strict_mode: bool) -> anyhow::Result<()> {
             "{errors} capability error(s): the program uses capabilities capsule.toml doesn't declare"
         );
     }
+    let has_deps = report.packages.iter().any(|p| p.name.is_some());
     if !json_mode {
         let used: Vec<&str> = report.used.iter().map(String::as_str).collect();
         println!("check passed; capabilities used: {}", used.join(", "));
+        if has_deps {
+            println!("capabilities by package (not enforced yet):");
+            for p in &report.packages {
+                println!("  {}", package_row(p));
+            }
+        }
+    } else if has_deps {
+        // The same table as `info` records, one per package (CRUSH-733).
+        let mut out = std::io::stdout();
+        for p in &report.packages {
+            let line = p
+                .name
+                .as_deref()
+                .and_then(|n| crush_pkg::capcheck::line_of(&manifest_text, n));
+            emit_diag(
+                &mut out,
+                CODE_CAPS,
+                "info",
+                &format!(
+                    "capabilities by package (not enforced yet): {}",
+                    package_row(p)
+                ),
+                Some("capsule.toml"),
+                line,
+                None,
+                strict_mode,
+            )?;
+        }
     }
     Ok(())
+}
+
+/// One row of `crush-pkg check`'s per-package table: `name: uses a, b;
+/// limit: …` (per-dependency limits, CRUSH-733).
+fn package_row(p: &crush_pkg::capcheck::PackageUse) -> String {
+    let used: Vec<&str> = p.used.iter().map(String::as_str).collect();
+    let name = p.name.as_deref().unwrap_or("(this package)");
+    let limit = match (&p.name, &p.limit) {
+        (None, _) => "[capabilities]".to_string(),
+        (Some(_), None) => "none given".to_string(),
+        (Some(_), Some(l)) if l.is_empty() => "none (caps = [])".to_string(),
+        (Some(_), Some(l)) => l.join(", "),
+    };
+    format!("{name}: uses {}; limit: {limit}", used.join(", "))
 }
 
 /// Print `crush-pkg check`'s capability findings: one `E-CAPS` NDJSON record

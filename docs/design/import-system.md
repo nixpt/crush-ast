@@ -47,8 +47,10 @@ $ crush-run run examples/crush/imports/main.crush
   already take it; it cannot occur in a user-written identifier. `.` cannot be used: the compiler reads a
   dotted call name as a capability call on a receiver. A lifted method with the same spelling (a
   `struct facet` with a method `facet_parse`) is a compile error rather than a silent overwrite
-  (`cosm_lower`). A second *file* imported under an already-used module path gets `#2`, `#3`, … on its
-  prefix.
+  (`cosm_lower`). A second *file* imported under an already-used module path gets a numbered segment on
+  its prefix: `util::title`, then `util::2::title`, `util::3::title`. No import path can spell that (a
+  segment is an identifier, not a number). The number used to be written `util#2`, and `#` starts a comment
+  in CVM1 assembly, so the name was cut to `util` there (CRUSH-801).
 - **Binding.** `import a.b` binds the qualifier `b` (last segment); `as x` binds `x` instead. `q.f(…)`
   calls the module's `f` (also `q.f` as a function value); a name the module lacks is a compile error
   listing what it does define. `import a.b { f, g }` binds the bare names `f`, `g` — and the qualifier

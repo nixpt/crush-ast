@@ -24,6 +24,8 @@ CASM bytecode → crush-vm (CVM1) → execution
   comparison of the two representations.
 - **Capabilities** — `HostCap` / `HostCaps` / `CapabilitySpec` describe and gate
   the host functions a program may call; `capabilities()` enumerates them.
+  A `HostCap` can declare what a call costs (`HostCap::cost`, a `HostCapCost`): steps
+  charged against `Quotas::max_steps`, fixed per call and by the size of the result.
 - **Portable VM** — `PortableVm` with `Frame` / `VmYield` for embedding and
   step-wise execution.
 

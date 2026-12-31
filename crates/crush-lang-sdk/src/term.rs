@@ -37,8 +37,6 @@
 //! off in raw mode), so the program decides what it means and the guard
 //! still restores on the way out.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -549,6 +547,22 @@ fn raw_on() -> Result<(), String> {
     if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
         return Ok(()); // reported as a TTY but not one we can read: leave it
     }
+    // Already raw with the original state saved (a second `term.raw(true)`,
+    // or the REPL re-running its session): keep that original, so the restore
+    // brings back the terminal from before raw mode, not a raw one (#738).
+    // The line editor may have changed the mode in between, so set raw again.
+    if !SAVED_TERMIOS.load(Ordering::SeqCst).is_null() {
+        let mut raw = orig;
+        // SAFETY: libc calls on a copy of the termios just read.
+        unsafe {
+            libc::cfmakeraw(&mut raw);
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
+                return Err(format!("term.raw: {}", std::io::Error::last_os_error()));
+            }
+        }
+        RAW_USED.store(true, Ordering::SeqCst);
+        return Ok(());
+    }
     let new_ptr = Box::into_raw(Box::new(orig));
     let previous = SAVED_TERMIOS.swap(new_ptr, Ordering::SeqCst);
     let mut raw = orig;
@@ -641,7 +655,7 @@ impl HostCap for TermSizeCap {
         let mut m = MapStore::new();
         m.insert("cols".to_string(), Value::Int(cols as i64));
         m.insert("rows".to_string(), Value::Int(rows as i64));
-        Ok(Some(Value::Map(Rc::new(RefCell::new(m)))))
+        Ok(Some(Value::map_from(m)))
     }
 }
 
@@ -673,7 +687,7 @@ pub fn restore_terminal() {
 /// Restore the terminal, then die the way the signal's default disposition
 /// would, so a supervisor still sees the usual exit status.
 ///
-/// Async-signal-safe by construction: one atomic load, `tcsetattr`, `write(2)`,
+/// Async-signal-safe by construction: atomic swaps, `tcsetattr`, `write(2)`,
 /// `signal` and `raise` — no locks, no allocation, no Rust panics (`tcsetattr`
 /// and `write` are on the POSIX async-signal-safe list). The saved termios box
 /// is deliberately leaked: the process does not survive this call.
@@ -686,8 +700,12 @@ extern "C" fn restore_on_signal(sig: libc::c_int) {
         if !saved.is_null() {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved);
         }
-        const RESET: &[u8] = b"\x1b[0m\x1b[?25h";
-        libc::write(libc::STDOUT_FILENO, RESET.as_ptr().cast(), RESET.len());
+        // Only a run that used raw mode gets the reset bytes; one that never
+        // did (stdout piped to a file, say) gets nothing extra (#738 review).
+        if !saved.is_null() || RAW_USED.swap(false, Ordering::SeqCst) {
+            const RESET: &[u8] = b"\x1b[0m\x1b[?25h";
+            libc::write(libc::STDOUT_FILENO, RESET.as_ptr().cast(), RESET.len());
+        }
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);
     }

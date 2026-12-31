@@ -109,10 +109,34 @@ mod tests {
 
     #[test]
     #[cfg(feature = "polyglot-python")]
-    fn python_invalid_assignment_contract_is_rejected() {
-        // The Python named-expression walker currently reverses the helper's
-        // operands. The shared path must reject it before VM execution.
-        let error = compile_source("py", "(x := 41)\nprint(x)\n").unwrap_err();
+    fn python_named_expression_uses_the_same_compiler_contract() {
+        let program = compile_source("py", "(x := 41)\nprint(x)\n").unwrap();
+        assert_eq!(Runtime::new().run(&program).unwrap().output.trim(), "41");
+    }
+
+    #[test]
+    #[cfg(feature = "polyglot-python")]
+    fn invalid_assignment_contract_is_rejected() {
+        use crush_cast::{Expression, Statement};
+        let mut cast = crush_lang_python::python_to_cast("print(1)\n").unwrap();
+        let literal = |value| Expression::IntLiteral {
+            value,
+            meta: Default::default(),
+        };
+        cast.functions
+            .get_mut("main")
+            .unwrap()
+            .body
+            .push(Statement::ExprStmt {
+                expr: Expression::Call {
+                    function: "__crush_assign__".to_string(),
+                    args: vec![literal(1), literal(2)],
+                    meta: Default::default(),
+                },
+                meta: Default::default(),
+            });
+        let options = crush_lang_sdk::compile::CompileOptions::default();
+        let error = crush_lang_sdk::compile::compile_cast_program(cast, &options).unwrap_err();
         assert!(
             error
                 .to_string()
