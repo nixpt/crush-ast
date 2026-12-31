@@ -1464,6 +1464,12 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:03:42-06:00 — [ARCHITECTURAL] [ADOPTED] CRUSH-800: a host capability declares its cost in steps, charged against max_steps
+
+Reason:
+`HostCap::cost()` returns a fixed number of steps per call plus a rate per KiB of result, charged in `CAP_CALL` by the scheduler and `PortableVm` through one function (`crush_vm::host_cost::charge`). It spends the existing `Quotas::max_steps` and shows up in `VmResult::steps`, so a host has one budget to set and no second quota. The fixed part is charged before the handler runs, because a refused call must have no side effects; the size part can only be known afterwards. The rate is per KiB because one step per byte, the smallest whole per-byte rate, would let a 1 MiB result use up the default budget. The size is the data handed over (text and binary by length, 8 per number, collections by content, each shared one once), so it is the same on every platform. Every capability is free unless it says otherwise: pricing the shipped ones would change how far existing programs get.
+
+Artifacts: crates/crush-vm/src/host_cost.rs, crates/crush-vm/src/host.rs, crates/crush-vm/src/scheduler.rs, crates/crush-vm/src/portable_vm.rs, crates/crush-lang-sdk/src/effects.rs
 ## 2026-12-23T20:03:43-06:00 — CRUSH-748: JS `.length` is its own capability (`js.length`), Crush `len` stays character-based
 
 Reason:
@@ -1498,6 +1504,8 @@ Artifacts: crates/crush-frontend/src/parser/lexer.rs, crates/crush-frontend/test
 Author type: agent
 
 Rejected alternatives:
+- **a field on `HostCapSpec`**: breaks every embedder that builds the struct
+- **a separate fuel quota for host work**: two budgets to size and to explain, where one covers both
 - **make crush-vm-py a workspace member**: it is excluded to keep its cdylib out of the main graph (CRUSH-16)
 - **a build backend that reads the workspace version**: `maturin build` doesn't go through it, so the documented command would still produce the old number
 

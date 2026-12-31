@@ -11,6 +11,15 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-31
+
+- feat(crush-vm): a host capability can declare what a call costs (`HostCap::cost`, CRUSH-800): a
+  fixed number of steps, charged before the call runs, plus a rate per KiB of result. The scheduler
+  and `PortableVm` charge it against `Quotas::max_steps` and include it in `VmResult::steps`. The
+  default is free, so nothing changes for capabilities that declare nothing. A `HostCap` that wraps
+  another handler should forward `cost`, as it does `effects`.
+- feat(crush-vm): a host capability declares what a call costs (CRUSH-800)
+
 ## [0.16.4] - 2026-12-31
 
 - feat(crush-vm): reference cycles are freed (#744). Values are still reference counted; a cycle

@@ -33,6 +33,7 @@ pub mod float_text;
 pub mod floor_core;
 pub mod float_text_core;
 pub mod host;
+pub mod host_cost;
 pub mod int_eq_core;
 pub mod io_print;
 pub mod io_read;
@@ -70,6 +71,7 @@ pub use debug::{
 pub use host::{
     HostCap, HostCapPoll, HostCapSpec, HostCaps, PendingCapOp, PendingPoll, polyglot_gate,
 };
+pub use host_cost::HostCapCost;
 pub use io_read::InputSource;
 pub use lang_exec::{
     PolyglotAccess, PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor,
