@@ -31,6 +31,49 @@ thread_local! {
     static STRICT_TUPLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// The names the enclosing `except … as name` clauses bind, innermost
+    /// last, and whether `print` shows that exception by `repr`.
+    static CAUGHT: std::cell::RefCell<Vec<(String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run `f`, the lowering of a handler that binds its exception to `name`.
+pub(crate) fn with_caught<T>(name: Option<&str>, shows_repr: bool, f: impl FnOnce() -> T) -> T {
+    let Some(name) = name else { return f() };
+    CAUGHT.with(|c| c.borrow_mut().push((name.to_string(), shows_repr)));
+    let out = f();
+    CAUGHT.with(|c| c.borrow_mut().pop());
+    out
+}
+
+/// A `print` argument: a caught exception prints its message, not the map
+/// that carries it.
+fn print_arg(arg: Expression) -> anyhow::Result<Expression> {
+    let Expression::Var { name, meta } = &arg else {
+        return Ok(arg);
+    };
+    let caught = CAUGHT.with(|c| c.borrow().iter().rev().find(|(n, _)| n == name).cloned());
+    match caught {
+        None => Ok(arg),
+        Some((_, true)) => anyhow::bail!(
+            "`print({name})` of a KeyError is not supported yet (Python shows its `repr`)"
+        ),
+        // A subscript, because unlike a field read it fails on a missing key.
+        Some((_, false)) => {
+            let meta = meta.clone();
+            let key = Expression::StringLiteral {
+                value: "message".to_string(),
+                meta: meta.clone(),
+            };
+            Ok(Expression::Call {
+                function: "__crush_subscript__".to_string(),
+                args: vec![arg, key],
+                meta,
+            })
+        }
+    }
+}
+
 /// Run `f` with tuples refused (see `STRICT_TUPLES`).
 pub(crate) fn with_strict_tuples<T>(f: impl FnOnce() -> T) -> T {
     let before = STRICT_TUPLES.with(|s| s.replace(true));
@@ -127,7 +170,7 @@ fn lower_compare_link(
 /// True when evaluating `expr` twice can't be told apart from evaluating it
 /// once. Lowered Python has no operator overloading or properties, so only a
 /// call-like form can run code; those stay out of this list.
-fn is_repeatable(expr: &py_ast::Expr) -> bool {
+pub(crate) fn is_repeatable(expr: &py_ast::Expr) -> bool {
     match expr {
         py_ast::Expr::Name(_) | py_ast::Expr::Constant(_) => true,
         py_ast::Expr::UnaryOp(u) => is_repeatable(&u.operand),
@@ -138,46 +181,101 @@ fn is_repeatable(expr: &py_ast::Expr) -> bool {
     }
 }
 
+/// Whether an expression is a bool whatever its operands hold.
+fn is_bool(expr: &py_ast::Expr) -> bool {
+    match expr {
+        py_ast::Expr::Compare(_) => true,
+        py_ast::Expr::UnaryOp(e) => matches!(e.op, py_ast::UnaryOp::Not),
+        py_ast::Expr::BoolOp(e) => e.values.iter().all(is_bool),
+        py_ast::Expr::Constant(e) => matches!(e.value, py_ast::Constant::Bool(_)),
+        _ => false,
+    }
+}
+
+/// Store `value` in `name`, then evaluate `then`: `x := v` is `store_then(x, v, x)`.
+fn store_then(
+    name: String,
+    value: Expression,
+    then: Expression,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    let target = Expression::Var {
+        name,
+        meta: meta.clone(),
+    };
+    let store = Expression::Call {
+        function: "__crush_assign__".to_string(),
+        args: vec![target.clone(), value],
+        meta: meta.clone(),
+    };
+    // The store yields null, so the ternary always takes its last operand.
+    // The other one is there for the checker: a null would make the result
+    // an optional.
+    Expression::Call {
+        function: "__crush_ternary__".to_string(),
+        args: vec![store, target, then],
+        meta,
+    }
+}
+
 /// Lower a Python AST expression to a CAST expression.
 pub fn lower_expr(expr: &py_ast::Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Expression> {
     let offset = u32::from(expr.start()) as usize;
     let meta = ctx.meta_at(offset);
     match expr {
         py_ast::Expr::BoolOp(py_ast::ExprBoolOp { op, values, .. }) => {
-            let mut iter = values.iter();
-            let first = iter
-                .next()
+            let is_and = matches!(op, py_ast::BoolOp::And);
+            if values.iter().all(is_bool) {
+                let operator = if is_and { "and" } else { "or" };
+                let mut operands = values.iter().map(|value| lower_expr(value, ctx));
+                let first = operands
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("empty bool op"))??;
+                return operands.try_fold(first, |left, right| {
+                    Ok(Expression::BinaryOp {
+                        operator: operator.to_string(),
+                        left: Box::new(left),
+                        right: Box::new(right?),
+                        meta: meta.clone(),
+                    })
+                });
+            }
+            // `a or b` is `t if (t := a) else b`, and `a and b` is
+            // `b if (t := a) else t`: the value is an operand, not a bool.
+            let (last, rest) = values
+                .split_last()
                 .ok_or_else(|| anyhow::anyhow!("empty bool op"))?;
-            let mut result = lower_expr(first, ctx)?;
-            for val in iter {
-                let right = lower_expr(val, ctx)?;
-                let operator = match op {
-                    py_ast::BoolOp::And => "and",
-                    py_ast::BoolOp::Or => "or",
-                };
-                result = Expression::BinaryOp {
-                    operator: operator.to_string(),
-                    left: Box::new(result),
-                    right: Box::new(right),
+            let mut result = lower_expr(last, ctx)?;
+            // `t` is read before anything else can run, so one name does for
+            // the whole expression.
+            let name = format!("__crush_py_operand_{offset}");
+            for value in rest.iter().rev() {
+                let operand = || Expression::Var {
+                    name: name.clone(),
                     meta: meta.clone(),
                 };
+                let (then, otherwise) = if is_and {
+                    (result, operand())
+                } else {
+                    (operand(), result)
+                };
+                let choose = Expression::Call {
+                    function: "__crush_ternary__".to_string(),
+                    args: vec![operand(), then, otherwise],
+                    meta: meta.clone(),
+                };
+                result = store_then(name.clone(), lower_expr(value, ctx)?, choose, meta.clone());
             }
             Ok(result)
         }
         py_ast::Expr::NamedExpr(py_ast::ExprNamedExpr { target, value, .. }) => {
             let value_expr = lower_expr(value, ctx)?;
             let name = name_from_expr(target)?;
-            Ok(Expression::Call {
-                function: "__crush_assign__".to_string(),
-                args: vec![
-                    value_expr,
-                    Expression::Var {
-                        name,
-                        meta: meta.clone(),
-                    },
-                ],
-                meta,
-            })
+            let read = Expression::Var {
+                name: name.clone(),
+                meta: meta.clone(),
+            };
+            Ok(store_then(name, value_expr, read, meta))
         }
         py_ast::Expr::BinOp(py_ast::ExprBinOp {
             left, op, right, ..
@@ -527,6 +625,14 @@ fn lower_call(
         py_ast::Expr::Name(py_ast::ExprName { id, .. }) => id.to_string(),
         py_ast::Expr::Attribute(py_ast::ExprAttribute { attr, .. }) => format!(".{attr}()"),
         _ => "the called value".to_string(),
+    };
+    let lowered_args = if callee == "print" {
+        lowered_args
+            .into_iter()
+            .map(print_arg)
+            .collect::<anyhow::Result<Vec<_>>>()?
+    } else {
+        lowered_args
     };
     let mut print_sep = None;
     let mut print_end = None;
@@ -882,11 +988,9 @@ fn build_comprehension_loop(
 /// This is the "smuggle statements into expression position" mechanism:
 /// it returns the statements that must run *before* the expression they're
 /// paired with, and callers (`lower_stmt.rs`'s Assign/Expr/Return arms) are
-/// responsible for splicing them back into the statement stream — via a
-/// `Statement::If(true) { hoisted..., actual }` block, since that's an
-/// existing CAST primitive that already compiles and runs (Crush's VM has
-/// no lexical block scoping, so this only groups statements — it doesn't
-/// need to be a *scope*).
+/// responsible for splicing them back into the statement stream, ahead of the
+/// statement that uses the value (`lower_stmt.rs`'s `wrap_hoisted` and
+/// `lower_block`), in the same scope as that statement.
 ///
 /// Recurses through `Call` arguments so comprehensions nested arbitrarily
 /// deep inside call arguments still hoist (`foo(bar([x for x in y]))`).
@@ -1135,4 +1239,3 @@ mod comprehension_lowering_tests {
         assert!(err.to_string().contains("generator"));
     }
 }
-
