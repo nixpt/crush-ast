@@ -53,8 +53,8 @@ Re-run on `main` `53807f6f` first (RULES §1). Two of the three issues were half
 wrote `let i = i + 1` to advance an outer `i` must write `i = i + 1`; left as it is, the loop never
 ends. `examples/cpu/q6k_dequant_kernel.crush` did this in two loops and is fixed here. Of the 172
 `.crush` files in the repo, no other one that runs changed its output, and none compiles to different
-CASM. (`examples/crush/benchmark.crush` and `calculator.crush` use the same idiom but are `expect-error`
-examples that have never compiled here.)
+CASM. `examples/crush/benchmark.crush` and `calculator.crush` used the same idiom and are fixed too,
+though they are `expect-error` examples that have never compiled here.
 
 ## Not done here
 
