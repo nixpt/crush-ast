@@ -26,6 +26,8 @@ crush-gui run examples/gui/counter.crush          # refused: "--ui: ui.next_even
 
 * `--ui` grants every `ui.*` capability and nothing else; the other grants of
   `crush-run` (`--fs`, `--net`, …, not `--gpu`/`--graphics`/`--db`) work the same.
+* `import` works as in `crush-run`: a module is looked up in the program's own
+  directory, then in `CRUSH_PATH`. (There is no `-L` flag yet.)
 * Not part of `crush-lang-sdk`'s default build: arniko brings Stylo, vello and winit.
 * `crush gui` execs the `crush-gui` next to `crush`; `crush-installer` installs it when it was built.
 

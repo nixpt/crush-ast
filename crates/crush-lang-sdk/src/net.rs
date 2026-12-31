@@ -12,6 +12,10 @@
 //! own `timeout_ms` fails with a catchable error (`… timed out after N ms`,
 //! `VmError::CapTimedOut`, #464); the VM's wall budget still applies on top
 //! and stays uncatchable (`CapTimeout`).
+//!
+//! A failure of the network itself (DNS, connection refused or reset, TLS
+//! handshake) is catchable too (`VmError::CapNetwork`, #808). A bad argument
+//! or an error status from the verbs that fail on one is fatal.
 //! `net.http_request` returns `{status, reason, headers, body}`; `headers` is
 //! a map of lower-cased response header names (repeated headers joined with
 //! `, `). `status` and `body` are unchanged from CRUSH-153.
@@ -20,9 +24,8 @@
 //! not aliased (CRUSH-153).
 
 use crush_vm::host::HostCapError;
-use crush_vm::vm::Value;
+use crush_vm::vm::{MapStore, Value};
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
-use std::collections::HashMap;
 use std::time::Duration;
 
 /// Add network capabilities to an existing [`HostCaps`] registry.
@@ -102,7 +105,9 @@ impl HostCap for NetHttpCap {
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
         request(self.verb, &args, self.max_response_bytes, None).map_err(|e| match e {
-            HostCapError::Message(m) | HostCapError::TimedOut { message: m, .. } => m,
+            HostCapError::Message(m)
+            | HostCapError::Network { message: m }
+            | HostCapError::TimedOut { message: m, .. } => m,
             HostCapError::Timeout => format!("{}: timed out", self.verb.name()),
             // `sys.exit` is the only source of `Exit`, and an HTTP request never raises it;
             // the string-returning `call()` has no way to carry a status, so report it.
@@ -213,15 +218,18 @@ fn request(
     let response_headers = response_header_map(&response);
     let body = read_limited(response, max_bytes).map_err(|e| match e {
         ReadError::TimedOut => timed_out(),
+        ReadError::Network(m) => HostCapError::Network {
+            message: format!("{cap} {url}: {m}"),
+        },
         ReadError::Other(m) => HostCapError::Message(format!("{cap} {url}: {m}")),
     })?;
     Ok(Some(match verb {
-        Verb::Request => Value::new_map(HashMap::from([
+        Verb::Request => Value::new_map([
             ("status".to_string(), Value::Int(i64::from(status))),
             ("reason".to_string(), Value::Str(reason)),
             ("headers".to_string(), response_headers),
             ("body".to_string(), Value::Str(body)),
-        ])),
+        ]),
         _ => Value::Str(body),
     }))
 }
@@ -257,9 +265,9 @@ fn request_timeout(cap: &str, opts: Option<&Value>) -> Result<Option<u64>, HostC
 }
 
 /// Response headers as a map: lower-cased names, repeated values joined
-/// with `, ` (RFC 9110 §5.3).
+/// with `, ` (RFC 9110 §5.3), in the order the server sent them.
 fn response_header_map(response: &ureq::Response) -> Value {
-    let mut out: HashMap<String, Value> = HashMap::new();
+    let mut out = MapStore::new();
     for name in response.headers_names() {
         let key = name.to_ascii_lowercase();
         if out.contains_key(&key) {
@@ -288,12 +296,30 @@ fn header_list(cap: &str, v: &Value) -> Result<Vec<(String, String)>, HostCapErr
     }
 }
 
-/// A transport failure, or [`HostCapError::Timeout`] when it was the deadline.
+/// A failed request: [`HostCapError::Timeout`] when it was the deadline, the
+/// catchable [`HostCapError::Network`] for the network's own failures, else a
+/// fatal message.
 fn transport_error(cap: &str, url: &str, e: ureq::Error) -> HostCapError {
     if is_timeout(&e) {
         return HostCapError::Timeout;
     }
-    HostCapError::Message(format!("{cap} {url}: {e}"))
+    let message = format!("{cap} {url}: {e}");
+    if is_network_failure(&e) {
+        HostCapError::Network { message }
+    } else {
+        HostCapError::Message(message)
+    }
+}
+
+/// Whether `e` is the network itself failing (#808), as opposed to a bad
+/// argument (URL, scheme, header, proxy setting or credentials) or an answer
+/// from the server (an error status, a redirect loop, a garbled reply).
+fn is_network_failure(e: &ureq::Error) -> bool {
+    use ureq::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::Dns | ErrorKind::ConnectionFailed | ErrorKind::Io | ErrorKind::ProxyConnect
+    )
 }
 
 fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
@@ -359,6 +385,8 @@ delegate_http_cap!(NetHttpPostCap);
 
 enum ReadError {
     TimedOut,
+    /// The connection failed while the body was being read.
+    Network(String),
     Other(String),
 }
 
@@ -370,7 +398,7 @@ fn read_limited(response: ureq::Response, max_bytes: usize) -> Result<String, Re
         if is_timeout(&e) {
             ReadError::TimedOut
         } else {
-            ReadError::Other(format!("failed to read response: {e}"))
+            ReadError::Network(format!("failed to read response: {e}"))
         }
     })?;
     if buf.len() > max_bytes {
@@ -385,6 +413,7 @@ fn read_limited(response: ureq::Response, max_bytes: usize) -> Result<String, Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -572,6 +601,32 @@ mod tests {
         // Lower-cased names, whatever the server sent.
         assert_eq!(h.borrow()["content-length"], s("4"));
         assert_eq!(h.borrow()["connection"], s("close"));
+    }
+
+    /// Issue #770: the response map and its headers iterate in a fixed order
+    /// (headers as the server sent them), not a per-run `HashMap` order.
+    #[test]
+    fn request_result_key_order_is_fixed() {
+        let caps = caps();
+        for _ in 0..8 {
+            let (url, _seen) = serve_once(200, "ok", Duration::ZERO);
+            let out = caps
+                .get("net.http_request")
+                .unwrap()
+                .call(vec![s("GET"), s(&url), Value::Null, Value::Null])
+                .unwrap();
+            let Some(Value::Map(m)) = out else {
+                panic!("expected a map, got {out:?}");
+            };
+            let m = m.borrow();
+            let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+            assert_eq!(keys, ["status", "reason", "headers", "body"]);
+            let Value::Map(h) = &m["headers"] else {
+                panic!("headers must be a map, got {:?}", m["headers"]);
+            };
+            let names: Vec<String> = h.borrow().keys().cloned().collect();
+            assert_eq!(names, ["content-length", "connection"]);
+        }
     }
 
     #[test]
