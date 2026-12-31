@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.4] - 2026-12-31
+
 - feat(crush-vm): reference cycles are freed (#744). Values are still reference counted; a cycle
   collector (`crush_vm::cycles`, trial deletion) now frees containers that only reach each other,
   such as `a.push(a)`, `m.me = m`, a closure that calls itself through its own captured variable, or
@@ -20,6 +22,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
   sees them), `vm::drop_values`, `cycles::stats()`/`set_enabled`/`set_stress`. `CRUSH_CYCLE_GC=0`
   turns the collector off; `CRUSH_CYCLE_STRESS=1` collects at every instruction (for tests).
   `crush-run --stats` adds `cycles_freed=N` to its `[steps=…]` line when anything was freed.
+- feat(crush-vm): free reference cycles with a trial-deletion cycle collector
 
 ## [0.16.3] - 2026-12-31
 
