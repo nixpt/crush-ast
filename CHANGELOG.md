@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-31
+
+- perf(crush-vm): resolve each capability call's verdict, spec and handler once per run
+
 ## [0.16.2] - 2026-12-31
 
 - fix(lock): restore glow 0.16.0 in Cargo.lock

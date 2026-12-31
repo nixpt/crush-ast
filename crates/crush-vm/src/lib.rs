@@ -19,6 +19,7 @@ pub mod arithmetic;
 pub mod assembler;
 pub mod block_capture;
 pub mod bytecode;
+pub(crate) mod cap_gate;
 pub mod cap_inference;
 pub mod caps;
 pub mod cosm_gate;
