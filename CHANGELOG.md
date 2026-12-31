@@ -11,6 +11,101 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.62] - 2026-12-30
+
+- fix(c): a double stored in an int is converted or refused, never kept
+
+## [0.15.61] - 2026-12-30
+
+- test(sdk): conformance cases for arrays and maps
+
+## [0.15.60] - 2026-12-30
+
+- test(frontend): a match binding with a struct's name is the matched value
+
+## [0.15.59] - 2026-12-30
+
+- docs: build and run crush-run on Android (Termux)
+
+## [0.15.58] - 2026-12-30
+
+- an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+- fix(vm,jit): an empty instance of an unsealed kind is truthy on FastVM and the JIT
+
+## [0.15.57] - 2026-12-30
+
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on.
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+- fix(vm,jit): len of a map is its entry count
+
+## [0.15.56] - 2026-12-30
+
+- test(sdk): conformance cases for formatting values as text
+
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
+## [0.15.52] - 2026-12-30
+
+- test(sdk): conformance cases for truthiness and short-circuit
+
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+>>>>>>> origin/main
+>>>>>>> origin/main
+
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
+## [0.15.48] - 2026-12-28
+
+- Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
+- fix(lexer): names may contain combining marks
+
+
+
+## [0.15.47] - 2026-12-28
+
+- Merge origin/main into fix/non-ascii-function-names (merge-bump, before the version bump)
+- fix(vm): assemble functions with non-ASCII names
+
+
+
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
+
+## [0.15.45] - 2026-12-28
+
+- Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
+- fix(frontend): the reported type error no longer changes from run to run
+
+
+
 ## [0.15.44] - 2026-12-28
 
 - Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
