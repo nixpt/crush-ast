@@ -57,6 +57,7 @@ pub fn lower_block_function(
     Ok(Function {
         params: params.iter().map(|p| (p.clone(), CastType::Any)).collect(),
         body,
+        meta: lower_stmt::python_scope_meta(HashMap::new()),
         ..Default::default()
     })
 }

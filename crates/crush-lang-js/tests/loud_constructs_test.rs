@@ -234,6 +234,17 @@ const LOUD: &[(&str, &str, &str)] = &[
         "const o = {n: 1}; o.n++; console.log(o.n);",
         "`++`/`--` on a property or element is not supported by the JS walker yet",
     ),
+    // The index ran twice: this printed `2 12 2` for node's `1 11 2`.
+    (
+        "js",
+        "const a = [1, 2]; let i = 0; a[i++] += 10; console.log(i, a[0], a[1]);",
+        "a compound assignment whose target has a side effect (`a[i++] += 1`)",
+    ),
+    (
+        "js",
+        "const o = {n: 1}; function get() { console.log('get'); return o; } get().n += 1;",
+        "a compound assignment whose target has a side effect (`a[i++] += 1`)",
+    ),
     (
         "js",
         "function t(s, v) { return s[0] + v; } console.log(t`a${1}`);",
@@ -297,6 +308,13 @@ const STILL_WORKS: &[(&str, &str, &str)] = &[
     // Bare blocks are flattened everywhere. At the top level, in a `function`
     // declaration's body, and as a labeled block they used to be dropped.
     ("js", "{ console.log(5); } console.log(6);", "5\n6\n"),
+    // A compound assignment whose target is safe to read twice, and a plain
+    // one, which evaluates its target once.
+    (
+        "js",
+        "const o = {a: [1, 2]}; let i = 1; o.a[i - 1] += 5; o['a'][i] *= 3; o.a[i++] = o.a[1] + 1; console.log(i, o.a[0], o.a[1]);",
+        "2 6 7\n",
+    ),
     (
         "js",
         "function f() { { console.log(1); } console.log(2); } f();",

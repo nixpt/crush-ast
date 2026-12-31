@@ -19,17 +19,22 @@ pub mod arithmetic;
 pub mod assembler;
 pub mod block_capture;
 pub mod bytecode;
+pub(crate) mod cap_gate;
 pub mod cap_inference;
 pub mod caps;
 pub mod cosm_gate;
+pub mod cycles;
 pub mod cosm_rt;
 pub mod debug;
 pub mod dom_args;
 #[cfg(feature = "native-plugins")]
 pub mod fastvm;
 pub mod float_text;
+pub mod floor_core;
 pub mod float_text_core;
 pub mod host;
+pub mod host_cost;
+pub mod int_eq_core;
 pub mod io_print;
 pub mod io_read;
 pub mod js_core;
@@ -60,6 +65,7 @@ pub use assembler::{AssemblyError, assemble, disassemble};
 pub use bytecode::Program;
 pub use cap_inference::{
     capabilities_used, capabilities_used_by_function, capabilities_used_by_package,
+    capabilities_used_by_package_from_roots, capabilities_used_from_roots,
 };
 pub use caps::{CapabilitySpec, capabilities, is_privileged as cap_is_privileged};
 pub use debug::{
@@ -68,9 +74,11 @@ pub use debug::{
 pub use host::{
     HostCap, HostCapPoll, HostCapSpec, HostCaps, PendingCapOp, PendingPoll, polyglot_gate,
 };
+pub use host_cost::HostCapCost;
 pub use io_read::InputSource;
 pub use lang_exec::{
-    PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor, polyglot_executor_fn,
+    PolyglotAccess, PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor,
+    polyglot_access, polyglot_executor_fn,
 };
 pub use portable_vm::{Frame, LangExecutor, PortableVm, VmYield, value_to_text};
 #[cfg(feature = "transcript")]

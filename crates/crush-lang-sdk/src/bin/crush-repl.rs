@@ -6,6 +6,7 @@ use crush_vm::Quotas;
 
 #[derive(Parser)]
 #[command(name = "crush-repl")]
+#[command(version)]
 #[command(about = "Interactive REPL for the Crush language")]
 struct Args {
     /// Standard library capabilities (str.*, math.*, conv.*, ...) are on by

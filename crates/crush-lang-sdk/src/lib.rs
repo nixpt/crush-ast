@@ -74,7 +74,7 @@ mod util;
 // Re-export the core crush-vm types a host author needs.
 pub use crush_vm::run as run_program;
 pub use crush_vm::vm::Value;
-pub use crush_vm::{HostCap, HostCapSpec, HostCaps, run_with_caps};
+pub use crush_vm::{HostCap, HostCapCost, HostCapSpec, HostCaps, run_with_caps};
 pub use crush_vm::{
     PolyglotError, PolyglotExecutor, PolyglotRequest, SubprocessExecutor, polyglot_executor_fn,
 };

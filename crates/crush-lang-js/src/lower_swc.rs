@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::lower_common::{
-    contains_loop_continue, for_in_guarded, js_cap, js_div, length_of, rewrite_continue,
+    contains_loop_continue, for_in_guarded, js_cap, js_div, js_length, length_of, rewrite_continue,
 };
 use crush_cast::{CastType, Expression, Function, ImportStatement, Program, Statement};
 use crush_walker_core::LowerCtx;
@@ -1634,7 +1634,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
             let target = lower_expr(obj, ctx)?;
             match prop {
                 MemberProp::Ident(ident_name) if is_length_read(ident_name.sym.as_ref(), obj) => {
-                    Ok(length_of(target, m))
+                    Ok(js_length(target, m))
                 }
                 MemberProp::Ident(ident_name) => Ok(Expression::GetField {
                     target: Box::new(target),
@@ -1791,6 +1791,13 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
             }
             let target = match left {
                 AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
+                    // `a[i++] += 1` reads and writes the slot, and the target
+                    // is lowered into both: it ran `i++` twice.
+                    if *op != AssignOp::Assign && !is_repeatable_member(member) {
+                        return Err(unsupported(
+                            "a compound assignment whose target has a side effect (`a[i++] += 1`)",
+                        ));
+                    }
                     let obj = lower_expr(&member.obj, ctx)?;
                     let key = match &member.prop {
                         MemberProp::Ident(i) => Expression::StringLiteral {
@@ -2021,25 +2028,46 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
             }
             match base.as_ref() {
                 OptChainBase::Member(member) => {
-                    if !is_pure_opt_receiver(&member.obj) {
+                    // An object literal is never null, so its `?.` needs no
+                    // test (and the literal is evaluated once) (#714).
+                    let never_null = matches!(unparen(&member.obj), Expr::Object(_));
+                    if !never_null && !is_pure_opt_receiver(&member.obj) {
                         return Err(unsupported(
                             "optional chaining through a complex/side-effecting expression",
                         ));
                     }
                     let target = lower_expr(&member.obj, ctx)?;
+                    // A binding initialised to `null` keeps that static type, and
+                    // the checker refuses a field read on it even in the branch
+                    // that never runs for null. `[x][0]` is the same value,
+                    // typed `any` (#714).
+                    let receiver = match unparen(&member.obj) {
+                        Expr::Ident(_) | Expr::Lit(Lit::Null(_)) => Expression::Index {
+                            target: Box::new(Expression::ArrayLiteral {
+                                elements: vec![target.clone()],
+                                meta: m.clone(),
+                            }),
+                            index: Box::new(Expression::IntLiteral {
+                                value: 0,
+                                meta: m.clone(),
+                            }),
+                            meta: m.clone(),
+                        },
+                        _ => target.clone(),
+                    };
                     let access = match &member.prop {
                         MemberProp::Ident(i) if is_length_read(i.sym.as_ref(), &member.obj) => {
-                            length_of(target.clone(), m.clone())
+                            js_length(receiver.clone(), m.clone())
                         }
                         MemberProp::Ident(i) => Expression::GetField {
-                            target: Box::new(target.clone()),
+                            target: Box::new(receiver.clone()),
                             field: i.sym.to_string(),
                             meta: m.clone(),
                         },
                         MemberProp::Computed(c) => {
                             let index = lower_expr(&c.expr, ctx)?;
                             Expression::Index {
-                                target: Box::new(target.clone()),
+                                target: Box::new(receiver.clone()),
                                 index: Box::new(index),
                                 meta: m.clone(),
                             }
@@ -2048,12 +2076,16 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                             return Err(unsupported("private field access (`#field`)"));
                         }
                     };
-                    let is_null = Expression::BinaryOp {
-                        left: Box::new(target),
-                        operator: "==".to_string(),
-                        right: Box::new(Expression::NullLiteral { meta: m.clone() }),
-                        meta: m.clone(),
-                    };
+                    if never_null {
+                        return Ok(access);
+                    }
+                    // The same test a written `x == null` lowers to: it takes a
+                    // receiver of any type, where `==` is type-checked (#714).
+                    let is_null = js_cap(
+                        "js.loose_eq",
+                        vec![target, Expression::NullLiteral { meta: m.clone() }],
+                        m.clone(),
+                    );
                     Ok(Expression::Call {
                         function: "__crush_ternary__".to_string(),
                         args: vec![is_null, Expression::NullLiteral { meta: m.clone() }, access],
@@ -2069,12 +2101,13 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                     let target = lower_expr(&call.callee, ctx)?;
                     let callee = Callee::Expr(call.callee.clone());
                     let call_expr = lower_call_expr(&callee, &call.args, m.clone(), ctx)?;
-                    let is_null = Expression::BinaryOp {
-                        left: Box::new(target),
-                        operator: "==".to_string(),
-                        right: Box::new(Expression::NullLiteral { meta: m.clone() }),
-                        meta: m.clone(),
-                    };
+                    // The same test a written `x == null` lowers to: it takes a
+                    // receiver of any type, where `==` is type-checked (#714).
+                    let is_null = js_cap(
+                        "js.loose_eq",
+                        vec![target, Expression::NullLiteral { meta: m.clone() }],
+                        m.clone(),
+                    );
                     Ok(Expression::Call {
                         function: "__crush_ternary__".to_string(),
                         args: vec![
@@ -2305,6 +2338,30 @@ fn lower_lit(lit: &Lit, ctx: &LowerCtx) -> anyhow::Result<Expression> {
 
 /// The variable a simple assignment target names, looking through parens and
 /// TS wrappers; `None` for anything that isn't a plain identifier.
+/// Whether evaluating `e` twice gives the same value and no extra effect.
+fn is_repeatable(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(_) | Expr::Lit(_) | Expr::This(_) => true,
+        Expr::Paren(p) => is_repeatable(&p.expr),
+        Expr::Unary(u) => u.op != UnaryOp::Delete && is_repeatable(&u.arg),
+        Expr::Bin(b) => is_repeatable(&b.left) && is_repeatable(&b.right),
+        Expr::Cond(c) => is_repeatable(&c.test) && is_repeatable(&c.cons) && is_repeatable(&c.alt),
+        Expr::Tpl(t) => t.exprs.iter().all(|e| is_repeatable(e)),
+        Expr::Member(m) => is_repeatable_member(m),
+        Expr::TsAs(t) => is_repeatable(&t.expr),
+        Expr::TsNonNull(t) => is_repeatable(&t.expr),
+        _ => false,
+    }
+}
+
+fn is_repeatable_member(m: &MemberExpr) -> bool {
+    is_repeatable(&m.obj)
+        && match &m.prop {
+            MemberProp::Ident(_) | MemberProp::PrivateName(_) => true,
+            MemberProp::Computed(c) => is_repeatable(&c.expr),
+        }
+}
+
 fn simple_assign_target_ident(target: &SimpleAssignTarget) -> Option<String> {
     let inner = match target {
         SimpleAssignTarget::Ident(binding) => return Some(binding.id.sym.to_string()),
@@ -2332,12 +2389,11 @@ fn prop_name_to_string(key: &PropName) -> anyhow::Result<String> {
 }
 
 /// CRUSH-260: `x.length` reads a string's or array's length, so it lowers to
-/// the `len` op (native on every engine, incl. AOT) instead of a field read,
-/// which yielded `null`. An object *literal* keeps the field read
+/// `js.length` (every engine with the `js.*` runtime, incl. AOT) instead of a
+/// field read, which yielded `null`. An object *literal* keeps the field read
 /// (`({length: 3}).length`); a plain object in a variable with its own
-/// `length` key isn't distinguishable here and gets `len`'s type error.
-/// Strings measure in bytes (crush `len`, CRUSH-114), so `.length` matches JS
-/// for ASCII but not for non-ASCII text (JS counts UTF-16 units).
+/// `length` key isn't distinguishable here and gets a type error.
+/// Strings measure in UTF-16 code units, as in JS (CRUSH-748).
 fn is_length_read(field: &str, obj: &Expr) -> bool {
     field == "length" && !matches!(unparen(obj), Expr::Object(_))
 }

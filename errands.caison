@@ -4,7 +4,7 @@
 # the grants each task declares. `crush` is the release CI installs (D4).
 
 [errand]
-crush: "0.13.0"
+crush: "0.16.0"
 
 [task.tickets-check]
 about: "ticket IDs in .jagent/planning are unique (modulo the allowlist)"

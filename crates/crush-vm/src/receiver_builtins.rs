@@ -101,7 +101,7 @@ pub fn call_cap(cap: &str, args: &[Value]) -> Result<Value, VmError> {
     match cap {
         "arr_slice" => crate::seq::arr_slice_values(cap, args),
         "append" | "push" => {
-            if args.len() < 2 {
+            if args.len() != 2 {
                 return Err(VmError::CapArity {
                     cap: cap.to_string(),
                     expected: 2,
@@ -138,7 +138,7 @@ pub fn call_cap(cap: &str, args: &[Value]) -> Result<Value, VmError> {
             }
         }
         "arr_set" => {
-            if args.len() < 3 {
+            if args.len() != 3 {
                 return Err(VmError::CapArity {
                     cap: cap.to_string(),
                     expected: 3,
@@ -165,7 +165,7 @@ pub fn call_cap(cap: &str, args: &[Value]) -> Result<Value, VmError> {
             }
         }
         "arr_get" => {
-            if args.len() < 2 {
+            if args.len() != 2 {
                 return Err(VmError::CapArity {
                     cap: cap.to_string(),
                     expected: 2,

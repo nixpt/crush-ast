@@ -189,3 +189,5 @@ mod prototype_chain;
 
 #[cfg(test)]
 mod cap_patterns;
+
+mod host_cost;
