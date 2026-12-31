@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-zorro-14 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | JS/TS parity spike |
 | **Assignee** | unassigned |
 | **Dependencies** | CRUSH-250 (lowering + builtin table); the runtime capabilities can start earlier |
@@ -45,3 +45,10 @@ Baseline, all loud: `toUpperCase`/`indexOf`/`slice`/`includes`/`length` ("unknow
 - Reference implementation: `node` on PATH (v26; TypeScript runs with built-in type stripping). Never hand-write a `.out`.
 - `crates/crush-lang-js/src/lower_swc.rs` is shared by most tickets. Until CRUSH-zorro-11 lands, keep edits local to the area you own and merge `origin/main` often; after it lands, add entries to the builtin/method table instead of new match arms.
 - Gates before the PR: `cargo test -p crush-lang-js -p crush-lang-sdk -p crush-aot`, the walker set, and clippy. A new loud error must say what isn't supported, never "load from uninitialised slot".
+
+## Progress (2026-12-31, PR #739)
+
+The boa lowering calls every method above except `substr` through one capability, `js.method(name, receiver, args…)` (`crush_vm::js_ops::method`), with UTF-16 indices. Corpus: `str_methods`, `str_methods2`, `str_methods3`, `str_replace`.
+
+- **Loud, not wrong:** half of a surrogate pair (`'😀'.charAt(0)`), a result past 2^29 - 24 units, a result that would be `undefined` (`at` out of range), and `null` or `undefined` for an optional argument where JS treats them differently (`s.slice(1, end)`): crush holds both as `null` (CRUSH-zorro-12).
+- **Left:** `substr`; AOT (loud today, `js.method` is VM only).

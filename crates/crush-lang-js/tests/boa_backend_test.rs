@@ -502,6 +502,11 @@ fn test_boa_builtin_table_refusals() {
     );
     // Its arity is checked like any row's.
     assert!(loud("console.log('a'.repeat());").contains("`.repeat()` with 0 argument(s)"));
+    // A Set is an array at run time; `concat` would splice its values in.
+    assert!(
+        loud("const s = new Set([1, 2]);\nconsole.log([0].concat(s).length);")
+            .contains("`.concat()` of a Map or Set")
+    );
     // Not a row and not defined: refused here, not as an unknown function later.
     assert!(loud("nope(1);").contains("calling `nope`, which is not defined"));
     assert!(loud("console.log(Math.cbrt(8));").contains("`Math.cbrt()`"));

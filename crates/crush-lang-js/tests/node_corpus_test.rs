@@ -39,6 +39,10 @@ use std::path::{Path, PathBuf};
 /// `(program, why it's loud today / which ticket fixes it)`.
 const KNOWN_LOUD: &[(&str, &str)] = &[
     (
+        "arr_method_instances",
+        "CRUSH-zorro-15: array methods on swc (fixed on boa)",
+    ),
+    (
         "arr_methods",
         "CRUSH-zorro-15: array methods on swc (fixed on boa)",
     ),
@@ -214,6 +218,10 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
 /// Programs the boa lowering (CRUSH-250) runs exactly that the swc lowering
 /// can't: on boa they are expected to match, not to be loud.
 const BOA_FIXED: &[(&str, &str)] = &[
+    (
+        "arr_method_instances",
+        "class instances keep their identity through js.method (CRUSH-zorro-15)",
+    ),
     (
         "arr_basic",
         "indexOf/includes as js.method (CRUSH-zorro-15)",

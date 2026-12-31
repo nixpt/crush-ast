@@ -1493,6 +1493,15 @@ impl Lower<'_> {
                 self.unsupported(format!("`{shown}` with {} argument(s)", args.len()), span)
             );
         }
+        // A Map or Set is an array at run time (CRUSH-288): `concat` would
+        // splice in its entries, where JS appends the collection itself.
+        if row.name == "concat"
+            && let Some(a) = args
+                .iter()
+                .find(|a| self.host_proof(a, Some(a.span())).is_some())
+        {
+            return Err(self.unsupported(format!("`{shown}` of a Map or Set"), Some(a.span())));
+        }
         let args = self.args(args)?;
         Ok(match row.lower {
             Lowering::Cap(name) => CastExpr::CapabilityCall {

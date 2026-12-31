@@ -766,6 +766,38 @@ pub fn clamp_index(f: f64, len: usize) -> usize {
 /// V8's longest string, in code units; a longer result is a RangeError.
 pub const MAX_STRING_UNITS: usize = (1 << 29) - 24;
 
+fn too_long() -> String {
+    "RangeError: Invalid string length".to_string()
+}
+
+/// A string built piece by piece that refuses to grow past a number of code
+/// units ([`MAX_STRING_UNITS`]): the check comes before each copy, so a result that
+/// is too long never takes the memory it would need.
+#[derive(Debug)]
+pub struct TextBuilder {
+    text: String,
+    room: usize,
+}
+
+impl TextBuilder {
+    pub fn with_limit(room: usize) -> Self {
+        TextBuilder {
+            text: String::new(),
+            room,
+        }
+    }
+
+    pub fn push(&mut self, piece: &str) -> Result<(), String> {
+        self.room = self.room.checked_sub(js_len(piece)).ok_or_else(too_long)?;
+        self.text.push_str(piece);
+        Ok(())
+    }
+
+    pub fn finish(self) -> String {
+        self.text
+    }
+}
+
 pub fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -879,7 +911,7 @@ pub fn str_repeat(s: &str, count: f64) -> Result<String, String> {
     }
     let len = s.encode_utf16().count();
     if len > 0 && n > (MAX_STRING_UNITS / len) as f64 {
-        return Err("RangeError: Invalid string length".to_string());
+        return Err(too_long());
     }
     Ok(s.repeat(n as usize))
 }
@@ -898,7 +930,7 @@ pub fn str_pad(
         return Ok(s.to_string());
     }
     if target > MAX_STRING_UNITS as f64 {
-        return Err("RangeError: Invalid string length".to_string());
+        return Err(too_long());
     }
     let need = target as usize - u.len();
     let pad: Vec<u16> = fill.iter().copied().cycle().take(need).collect();
@@ -966,57 +998,77 @@ pub fn str_split(s: &str, sep: &str, limit: Option<f64>) -> Result<Vec<String>, 
     Ok(out)
 }
 
-/// `GetSubstitution` for a string pattern (no capture groups): `$$`, `$&`,
-/// `` $` `` and `$'`; anything else after `$` stays as written.
-fn substitution(hay: &[u16], at: usize, matched_len: usize, replacement: &str) -> Vec<u16> {
-    let r = units(replacement);
-    let mut out = Vec::with_capacity(r.len());
+/// Append `piece` to `out`, which must stay within `max` code units.
+fn extend_within(out: &mut Vec<u16>, piece: &[u16], max: usize) -> Result<(), String> {
+    if piece.len() > max - out.len() {
+        return Err(too_long());
+    }
+    out.extend_from_slice(piece);
+    Ok(())
+}
+
+/// Append `GetSubstitution` for a string pattern (no capture groups): `$$`,
+/// `$&`, `` $` `` and `$'`; anything else after `$` stays as written.
+fn substitute(
+    out: &mut Vec<u16>,
+    hay: &[u16],
+    matched: std::ops::Range<usize>,
+    replacement: &[u16],
+    max: usize,
+) -> Result<(), String> {
+    let r = replacement;
     let mut i = 0;
     while i < r.len() {
-        if r[i] == u16::from(b'$') && i + 1 < r.len() {
-            match r[i + 1] {
-                c if c == u16::from(b'$') => out.push(c),
-                c if c == u16::from(b'&') => out.extend_from_slice(&hay[at..at + matched_len]),
-                c if c == u16::from(b'`') => out.extend_from_slice(&hay[..at]),
-                c if c == u16::from(b'\'') => out.extend_from_slice(&hay[at + matched_len..]),
-                c => {
-                    out.push(r[i]);
-                    out.push(c);
-                }
+        let next = (r[i] == u16::from(b'$')).then(|| r.get(i + 1)).flatten();
+        let piece = match next.and_then(|c| u8::try_from(*c).ok()) {
+            Some(b'$') => &r[i..i + 1],
+            Some(b'&') => &hay[matched.clone()],
+            Some(b'`') => &hay[..matched.start],
+            Some(b'\'') => &hay[matched.end..],
+            _ => {
+                extend_within(out, &r[i..i + 1], max)?;
+                i += 1;
+                continue;
             }
-            i += 2;
-        } else {
-            out.push(r[i]);
-            i += 1;
-        }
+        };
+        extend_within(out, piece, max)?;
+        i += 2;
     }
-    out
+    Ok(())
 }
 
 /// `s.replace(pattern, replacement)` / `s.replaceAll(…)` with string
 /// arguments (a RegExp or a replacer function is the lowering's to refuse).
 pub fn str_replace(s: &str, pattern: &str, replacement: &str, all: bool) -> Result<String, String> {
+    replace_within(s, pattern, replacement, all, MAX_STRING_UNITS)
+}
+
+pub(crate) fn replace_within(
+    s: &str,
+    pattern: &str,
+    replacement: &str,
+    all: bool,
+    max: usize,
+) -> Result<String, String> {
     let hay = units(s);
     let needle = units(pattern);
-    let mut out: Vec<u16> = Vec::with_capacity(hay.len());
+    let replacement = units(replacement);
+    let mut out: Vec<u16> = Vec::new();
     let mut last = 0;
     let mut from = 0;
     while let Some(at) = find_units(&hay, &needle, from) {
-        out.extend_from_slice(&hay[last..at]);
-        out.extend(substitution(&hay, at, needle.len(), replacement));
+        extend_within(&mut out, &hay[last..at], max)?;
         last = at + needle.len();
+        substitute(&mut out, &hay, at..last, &replacement, max)?;
         if !all {
             break;
         }
         from = last + usize::from(needle.is_empty());
-        if out.len() > MAX_STRING_UNITS {
-            return Err("RangeError: Invalid string length".to_string());
-        }
         if from > hay.len() {
             break;
         }
     }
-    out.extend_from_slice(&hay[last..]);
+    extend_within(&mut out, &hay[last..], max)?;
     from_units(&out)
 }
 

@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)

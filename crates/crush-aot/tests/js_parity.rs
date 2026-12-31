@@ -33,6 +33,10 @@ mod common;
 /// Rust backend: programs that must stay loud — `(program, why / fixing ticket)`.
 const RUST_LOUD: &[(&str, &str)] = &[
     (
+        "arr_method_instances",
+        "CRUSH-zorro-15: no js.method on AOT (VM only for now)",
+    ),
+    (
         "arr_methods",
         "CRUSH-zorro-15: no js.method on AOT (VM only for now)",
     ),
