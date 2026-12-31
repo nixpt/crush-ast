@@ -703,7 +703,7 @@ Spawn a concurrent task:
 
 ### Scope
 
-Lexical structured-concurrency block (`scope { ... }`, part of #176). Every `spawn` written directly inside `body` is joined before the scope exits (normal exit, `throw`, `return`, `break`, or `continue`), and the expression evaluates to the array of those children's results in spawn order.
+Structured-concurrency block (`scope { ... }`, #176). A `spawn` that the scope's task runs while the scope is open is joined before the scope exits, whether it is written directly in `body` or made by a function or lambda that `body` calls. On a normal exit the expression evaluates to the array of those children's results in spawn order. Scopes nest: a child belongs to the innermost open scope. The scope also joins on `throw`, `return`, `break` and `continue`.
 
 ```json
 {
@@ -712,9 +712,14 @@ Lexical structured-concurrency block (`scope { ... }`, part of #176). Every `spa
 }
 ```
 
-Known limits (lexical v1):
-- Only `spawn` calls written directly inside the `scope { ... }` block are joined. Tasks spawned by a helper function or lambda that the scope calls are **not** joined.
-- A child task's `throw` is not caught by a `try` around the scope (same as plain `await`).
+A child task's unhandled error is raised from the scope after all its children are joined, so a `try` around the scope catches it. If several children fail, the first in spawn order wins. When the scope is already being left by a `throw`, `return`, `break` or `continue`, the children are still joined but their errors are dropped.
+
+Limits:
+- A `spawn` made inside a child task is not joined by the parent's scope; the child needs a `scope` of its own.
+- A failing child does not cancel its siblings.
+- `FastVM` refuses a scope that spawns.
+
+It lowers to the CASM ops `scope_begin`, `scope_end` (join, then leave the results) and `scope_drain` (join, discard results and errors).
 
 ### Lambda
 

@@ -801,16 +801,16 @@ fn strip_label(line: &str) -> Option<String> {
     Some(line[pos + 1..].to_string())
 }
 
-/// A function name: an identifier, possibly qualified with `.` or `::`
+/// A function name: an identifier in any script, possibly qualified with `.` or `::`
 /// (`Point::norm2`, `Point::Shape::area` — methods lifted from Crush `impl`
 /// blocks, COSM K1.2 / CRUSH-zorro-41).
 fn is_valid_ident(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        Some(c) if casm::ident::is_ident_start(c) => {}
         _ => return false,
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':')
+    chars.all(|c| casm::ident::is_ident_continue(c) || c == '.' || c == ':')
 }
 
 fn split_tokens(text: &str) -> Vec<String> {

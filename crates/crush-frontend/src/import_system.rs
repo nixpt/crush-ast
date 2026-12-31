@@ -37,7 +37,11 @@
 //!   `struct facet` with a method `facet_parse`) is a compile error, not an
 //!   overwrite. (`.` is not an option: the compiler reads a dotted call name as
 //!   a capability call on a receiver.) A second file imported under an
-//!   already-used module path gets a `#2`, `#3`, … suffix on its prefix.
+//!   already-used module path gets a numbered segment on its prefix
+//!   (`util::2::title`, then `util::3::…`). A path segment is an identifier and
+//!   can't be a number, so no import path spells that prefix. It must stay a
+//!   name the CVM1 assembler reads whole: `#` and `;` start a comment there
+//!   (CRUSH-801).
 //! - **Binding.** `import a.b` binds the qualifier `b` (the last segment);
 //!   `import a.b as x` binds `x`. `q.f(…)` then calls the module's `f`; a name
 //!   the module doesn't define is a compile error. A selective list
@@ -432,7 +436,7 @@ struct Module {
     /// Its import path as first written (`util.strings`).
     path: String,
     /// The prefix its functions are merged under (`util::strings`, or
-    /// `util::strings#2` for a second file imported under the same path).
+    /// `util::strings::2` for a second file imported under the same path).
     prefix: String,
     /// The file it was loaded from.
     file: String,
@@ -989,7 +993,7 @@ impl Resolver<'_> {
         let mut prefix = base.clone();
         let mut n = 2;
         while self.prefixes.contains(&prefix) {
-            prefix = format!("{base}#{n}");
+            prefix = format!("{base}::{n}");
             n += 1;
         }
         self.prefixes.insert(prefix.clone());

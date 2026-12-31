@@ -33,6 +33,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_json",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -86,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "crush-vm-py"
-version = "0.3.0"
+version = "0.15.5"
 dependencies = [
  "crush-vm",
  "pyo3",

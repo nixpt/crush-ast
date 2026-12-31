@@ -1586,6 +1586,9 @@ impl PortableVm {
                     Value::Array(arr_rc) => {
                         self.push(Value::Int(arr_rc.borrow().len() as i64));
                     }
+                    Value::Map(map_rc) => {
+                        self.push(Value::Int(map_rc.borrow().len() as i64));
+                    }
                     // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
                     // length, shared with str.len and every other backend via crate::str_len).
                     Value::Str(s) => {
@@ -1593,7 +1596,7 @@ impl PortableVm {
                     }
                     other => {
                         return Err(VmError::TypeError {
-                            expected: "array or string",
+                            expected: "array, map, or string",
                             got: other.type_name(),
                         });
                     }
@@ -2130,7 +2133,13 @@ impl PortableVm {
                         },
                         None => {
                             let outputs = crate::lang_exec::declared_outputs(&spec);
+                            let grants = crate::lang_exec::effective_grants(
+                                self.host_caps.as_ref(),
+                                |name| self.declared_caps.contains(name),
+                                &self.quotas,
+                            );
                             let request = crate::lang_exec::PolyglotRequest {
+                                grants: &grants,
                                 lang,
                                 code: code_str,
                                 vars: &env_vars,
@@ -2495,6 +2504,7 @@ impl PortableVm {
                 "js.truthy" => Ok(Some(crate::js_ops::truthy(&args[0]))),
                 "js.loose_eq" => crate::js_ops::loose_eq(&args[0], &args[1]).map(Some),
                 "js.strict_eq" => crate::js_ops::strict_eq(&args[0], &args[1]).map(Some),
+                "js.length" => crate::js_ops::length(&args[0]).map(Some),
                 "js.format" => crate::js_ops::format(&args).map(Some),
                 "conv.text" => crate::num_text::text_as(&args[0], &args[1]).map(Some),
                 "lang.marshal" => crate::marshal::marshal_cap(&args),
@@ -2658,6 +2668,9 @@ impl PortableVm {
                     timeout_ms,
                     message,
                 }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+                Err(crate::host::HostCapError::Network { message }) => {
+                    Err(VmError::cap_network(cap, message))
+                }
                 Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
             };
         }
