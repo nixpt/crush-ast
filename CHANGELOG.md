@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.63] - 2026-12-30
+
+- fix(go): grouped parameters and named results
+
 ## [0.15.62] - 2026-12-30
 
 - fix(c): a double stored in an int is converted or refused, never kept
