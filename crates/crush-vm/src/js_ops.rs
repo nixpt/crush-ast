@@ -126,6 +126,19 @@ pub fn strict_eq(a: &Value, b: &Value) -> Result<Value, VmError> {
         .map_err(unsupported)
 }
 
+/// `js.length(v)`: JS `v.length` of a string (UTF-16 code units, where crush's
+/// own `len` counts characters) or an array.
+pub fn length(v: &Value) -> Result<Value, VmError> {
+    match v {
+        Value::Array(a) => Ok(Value::Int(a.borrow().len() as i64)),
+        Value::Str(s) => Ok(Value::Int(js_core::js_len(s) as i64)),
+        other => Err(VmError::TypeError {
+            expected: "array or string",
+            got: other.type_name(),
+        }),
+    }
+}
+
 /// `js.format(args...)`: the line `console.log(args...)` prints.
 pub fn format(args: &[Value]) -> Result<Value, VmError> {
     let nodes: Vec<JsNode> = args.iter().map(|a| node(a, js_core::EXPAND)).collect();
@@ -448,6 +461,33 @@ mod tests {
         // ToPrimitive error.
         assert_eq!(strict_eq(&a, &Value::Int(1)).unwrap(), Value::Bool(false));
         assert_eq!(strict_eq(&a, &Value::Null).unwrap(), Value::Bool(false));
+    }
+
+    #[test]
+    fn length_counts_utf16_units_like_node() {
+        // node -e "console.log(['', 'hello', 'héllo', '日本語', '😀', 'a😀b', 'e\u0301', '👨‍👩‍👧', '\u{10FFFF}\uFFFF'].map(s => s.length).join())"
+        let got: Vec<String> = [
+            "",
+            "hello",
+            "héllo",
+            "日本語",
+            "😀",
+            "a😀b",
+            "e\u{301}",
+            "👨‍👩‍👧",
+            "\u{10FFFF}\u{FFFF}",
+        ]
+        .iter()
+        .map(|x| length(&s(x)).unwrap().to_string())
+        .collect();
+        assert_eq!(got.join(","), "0,5,5,3,2,4,2,8,3");
+        assert_eq!(
+            length(&arr(vec![s("😀"), Value::Int(1)])).unwrap(),
+            Value::Int(2)
+        );
+        for v in [Value::Null, Value::Int(3), obj(vec![])] {
+            assert!(matches!(length(&v), Err(VmError::TypeError { .. })));
+        }
     }
 
     fn log(args: Vec<Value>) -> String {

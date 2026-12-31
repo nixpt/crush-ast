@@ -23,6 +23,7 @@ anyhow         = { workspace = true }
 clap           = { workspace = true }
 crush-vm       = { workspace = true }
 crush-lang-sdk = { workspace = true }
+crush-frontend = { workspace = true }
 # arniko from crates.io, NOT a path dep (nixpt/arniko is a separate repo and
 # its arniko-crush is unusable here: nixpt/arniko#27). Pinned exactly: the
 # winit it needs is a 0.31 beta, so a loose `^0.3` could resolve differently.

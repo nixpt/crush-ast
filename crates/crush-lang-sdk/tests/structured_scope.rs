@@ -904,3 +904,141 @@ fn main() {
     assert!(crush_vm::run(&prog, &Quotas::default()).is_err());
     assert!(PortableVm::new(prog).run().is_err());
 }
+
+fn assert_both_err_contains(source: &str, expected: &str) {
+    let casm = crush_frontend::compile_crush_source(source)
+        .unwrap_or_else(|e| panic!("compile failed: {e}\nsource:\n{source}"));
+    let prog = crush_lang_sdk::compile::casm_to_vm(&casm).expect("casm_to_vm");
+
+    let sched = crush_vm::run(&prog, &Quotas::default())
+        .expect_err("scheduler should fail")
+        .to_string();
+    let portable = PortableVm::new(prog)
+        .run()
+        .expect_err("portable VM should fail")
+        .to_string();
+    assert!(
+        sched.contains(expected),
+        "scheduler error {sched:?} missing {expected:?}"
+    );
+    assert!(
+        portable.contains(expected),
+        "portable VM error {portable:?} missing {expected:?}"
+    );
+}
+
+#[test]
+fn break_inside_try_does_not_leak_handler_while() {
+    let src = r#"
+fn main() {
+    let i = 0
+    while i < 5 {
+        try {
+            if i == 1 { break }
+            i = i + 1
+        } catch e {
+            print("ZOMBIE")
+            return
+        }
+    }
+    throw "should-be-uncaught"
+}
+"#;
+    assert_both_err_contains(src, "should-be-uncaught");
+}
+
+#[test]
+fn continue_inside_try_does_not_leak_handlers() {
+    let src = r#"
+fn main() {
+    let i = 0
+    let caught = 0
+    while i < 3 {
+        i = i + 1
+        try {
+            if i <= 3 { continue }
+        } catch e {
+            caught = caught + 1
+            if caught > 0 { throw "ZOMBIE" }
+        }
+    }
+    throw "boom"
+}
+"#;
+    assert_both_err_contains(src, "boom");
+}
+
+#[test]
+fn break_inside_try_does_not_leak_handler_for() {
+    let src = r#"
+fn main() {
+    for i in 0..3 {
+        try {
+            if i == 1 { break }
+        } catch e {
+            print("ZOMBIE")
+            return
+        }
+    }
+    throw "after-for-uncaught"
+}
+"#;
+    assert_both_err_contains(src, "after-for-uncaught");
+}
+
+#[test]
+fn break_inside_scope_then_try_unwinds_in_lifo_order() {
+    let src = r#"
+fn main() {
+    for i in 0..1 {
+        scope {
+            try { break } catch e { throw "ZOMBIE" }
+        }
+    }
+    throw "after-scope-try"
+}
+"#;
+    assert_both_err_contains(src, "after-scope-try");
+}
+
+#[test]
+fn break_inside_try_then_scope_unwinds_in_lifo_order() {
+    let src = r#"
+fn main() {
+    for i in 0..1 {
+        try {
+            scope { break }
+        } catch e {
+            throw "ZOMBIE"
+        }
+    }
+    throw "after-try-scope"
+}
+"#;
+    assert_both_err_contains(src, "after-try-scope");
+}
+
+#[test]
+fn return_inside_scope_then_try_unwinds_and_joins_children() {
+    let src = r#"
+fn child() {
+    yield
+    print("child-done")
+    return 1
+}
+fn work() {
+    scope {
+        spawn child()
+        try {
+            return 42
+        } catch e {
+            return -1
+        }
+    }
+}
+fn main() {
+    print(work())
+}
+"#;
+    assert_eq!(run_both_output(src), "child-done\n42\n");
+}

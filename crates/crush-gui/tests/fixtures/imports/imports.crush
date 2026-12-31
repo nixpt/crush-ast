@@ -1,0 +1,14 @@
+# A ui program that imports a module from its own directory.
+import tally { label }
+
+ui.title("Imports");
+let n = 0;
+ui.render("<p id=\"tally\">" + label(n) + "</p>" + ui.button("inc", "+1", "accent"));
+while true {
+    let ev = ui.next_event();
+    if ev.kind == "close" { break; }
+    if ev.kind == "click" {
+        n = n + 1;
+        ui.render("<p id=\"tally\">" + label(n) + "</p>" + ui.button("inc", "+1", "accent"));
+    }
+}

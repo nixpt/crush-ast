@@ -277,11 +277,6 @@ static inline Value _array_pop(CrushArray* a) {
     return a->is_int ? mk_int(a->idata[--a->len]) : a->data[--a->len];
 }
 
-static inline int _wrap_index(int idx, int len) {
-    if (idx < 0) idx += len;
-    return (idx >= 0 && idx < len) ? idx : -1;
-}
-
 // ── Object pool ─────────────────────���────────────────────────────────
 // Running out of objects or fields is a runtime error (CRUSH-223), not a null.
 #define OBJ_POOL_MAX (1 << 16)
@@ -1382,6 +1377,15 @@ static bool _obj_get_opt(CrushObject* obj, const char* key, Value* out) {
     return false;
 }
 
+/* Exact int == float, as on the VMs: the int is never rounded to double.
+   NaN, the infinities and anything outside int64 fail the range test, so the
+   cast is defined; a fraction fails the round trip. */
+static inline int _int_eq_float(int64_t i, double f) {
+    if (!(f >= -9223372036854775808.0 && f < 9223372036854775808.0)) return 0;
+    int64_t t = (int64_t)f;
+    return (double)t == f && t == i;
+}
+
 /* Deep structural equality — mirrors crush-vm `Value::eq` (IndexMap/Vec
    PartialEq). Maps (TAG_OBJECT) compare key set + value, order-insensitive;
    arrays (TAG_ARRAY) compare length + elementwise, order-sensitive. Cross-type
@@ -1393,9 +1397,9 @@ static bool _obj_get_opt(CrushObject* obj, const char* key, Value* out) {
 static bool _value_eq(Value a, Value b) {
     if (a.tag == TAG_INT && b.tag == TAG_INT) return a.i == b.i;
     if (_is_num(a) && _is_num(b)) {
-        double fa = (a.tag == TAG_INT) ? (double)a.i : a.f;
-        double fb = (b.tag == TAG_INT) ? (double)b.i : b.f;
-        return fa == fb;
+        if (a.tag == TAG_INT) return _int_eq_float(a.i, b.f);
+        if (b.tag == TAG_INT) return _int_eq_float(b.i, a.f);
+        return a.f == b.f;
     }
     if (a.tag == TAG_STRING && b.tag == TAG_STRING) return strcmp(a.s, b.s) == 0;
     if (a.tag == TAG_BOOL && b.tag == TAG_BOOL) return a.b == b.b;
@@ -2581,6 +2585,9 @@ fn emit_c_instr(
                 "js.strict_eq" => {
                     out.push_str("                { Value __b = _pop(); Value __a = _pop(); _push(mk_bool(_js_strict_eq(__a, __b))); } // cap_call js.strict_eq\n");
                 }
+                "js.length" => {
+                    out.push_str("                { Value __v = _pop(); _push(_js_length(__v)); } // cap_call js.length\n");
+                }
                 "js.format" => {
                     let n = argc;
                     out.push_str(&format!("                {{ Value __fa[{}]; for (int __i = {n} - 1; __i >= 0; __i--) __fa[__i] = _pop(); _push(_js_format(__fa, {n})); }} // cap_call js.format\n", n.max(1)));
@@ -2646,10 +2653,10 @@ fn emit_c_instr(
                         out.push_str("                { Value __recv = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .pop: expected array\"); int __ai = __recv.array_idx; Value __v = mk_null(); if (__ai >= 0 && __ai < _array_count) { CrushArray* __a = &_arrays[__ai]; if (__a->len > 0) { __v = _array_pop(__a); } } _push(__v); } // call_member pop\n");
                     }
                     ("arr_get", 1) => {
-                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_get: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_get: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_get: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_get: index out of range\"); _push(_array_get(__a, __wi)); } // call_member arr_get\n");
+                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_get: expected array\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_get: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _arr_index(__idx, __a->len); _push(_array_get(__a, __wi)); } // call_member arr_get\n");
                     }
                     ("arr_set", 2) => {
-                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_set: expected array\"); if (__idx.tag != TAG_INT) _crush_arith_error(\"call_member .arr_set: index must be int\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_set: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _wrap_index((int)__idx.i, __a->len); if (__wi < 0) _crush_arith_error(\"call_member .arr_set: index out of range\"); _array_set(__a, __wi, __val); _push(__recv); } // call_member arr_set\n");
+                        out.push_str("                { Value __recv = _pop(); Value __idx = _pop(); Value __val = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_set: expected array\"); int __ai = __recv.array_idx; if (__ai < 0 || __ai >= _array_count) _crush_arith_error(\"call_member .arr_set: invalid array\"); CrushArray* __a = &_arrays[__ai]; int __wi = _arr_index(__idx, __a->len); _array_set(__a, __wi, __val); _push(__recv); } // call_member arr_set\n");
                     }
                     ("arr_slice", 1) => {
                         out.push_str("                { Value __recv = _pop(); Value __start = _pop(); if (__recv.tag != TAG_ARRAY) _crush_arith_error(\"call_member .arr_slice: expected array\"); _push(_seq_slice(__recv, __start, mk_null(), mk_int(1))); } // call_member arr_slice\n");
