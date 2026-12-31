@@ -566,3 +566,12 @@ fn map_arr_get_and_arr_set_fail_loudly_at_runtime_on_aot() {
         "arr_set",
     );
 }
+
+#[test]
+fn non_ascii_function_names_print_like_the_vm() {
+    assert_prints_like_vm(
+        "non_ascii_function_names",
+        "函数 加(甲, 乙) { 返回 甲 + 乙 }\nfn café() { return 1 }\nfn cafè() { return 2 }\n\
+         print(加(2, 3))\nprint(café())\nprint(cafè())\n",
+    );
+}
