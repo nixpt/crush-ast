@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(go): `for i := range xs` is refused. It gave the elements, where Go gives the indices; write
+  `for i := 0; i < len(xs); i++`.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)

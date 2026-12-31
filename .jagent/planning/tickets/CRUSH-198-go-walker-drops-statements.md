@@ -39,7 +39,7 @@ The Go README claims "For Loops ✅ all variants" and "Variables ✅".
   (so one node can yield several statements). `var`, assignment, `++`/`--`,
   bare blocks, and `if`/`for` initializers are now lowered; a C-style
   `for init; cond; update` becomes the initializer plus a `while`, and
-  `for x := range xs` becomes a `For`. Every statement kind the walker does not
+  `for x := range xs` becomes a `For` (wrong, see the follow-up). Every statement kind the walker does not
   lower (`switch`, `defer`, `go`, a two-variable range, …) is a loud error.
 - **Unknown expressions error** instead of lowering to `NullLiteral`; a
   multi-value `return a, b` errors instead of silently keeping only `a`.
@@ -56,6 +56,15 @@ The Go README claims "For Loops ✅ all variants" and "Variables ✅".
   C-style `for` → `VarDecl` + `While`, and `fmt.Println(a, b)` → an `io.print`
   capability call; the program runs (`crush-walk-run t.go` prints).
 - `cargo test --workspace --lib --tests`: 2546 passed, 0 failed.
+
+## Follow-up (2026-12-31): a one-variable `range` is refused
+
+`for i := range "ab" { fmt.Println(i) }` printed `a`, `b`; `go run` prints `0`, `1`. The `For` above
+yields elements, and one variable in a Go `range` is the index. It is a loud error now that says to
+write `for i := 0; i < len(xs); i++`. `for _ = range xs` still lowers. Test:
+`crates/crush-lang-go/tests/scope_test.rs::a_range_with_one_variable_is_refused` (a row of the scope
+test in that file used the form, and was dropped). Not done: lowering the index and two-variable
+forms, and `for range xs`, which is refused as before.
 
 ## Follow-up
 
