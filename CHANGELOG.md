@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(aot,jit): `len` of a number, bool or null is an error, as on the VMs. AOT programs got `0` and the JIT got
+  `null`. The JIT also refuses `len` of a struct (#855).
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
