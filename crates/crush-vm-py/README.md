@@ -10,6 +10,10 @@ cd crates/crush-vm-py
 maturin build --release        # features/no-default-features come from pyproject.toml
 ```
 
+The wheel's version is the crate's (`dynamic` in `pyproject.toml`), which follows
+the workspace version. `python3 scripts/check-python-versions.py --write`, from the
+repo root, brings it up to date; run it before building a wheel to hand out.
+
 ## Testing the wheel
 
 The crate has no Rust tests (it is a `cdylib` and is not part of the Rust
