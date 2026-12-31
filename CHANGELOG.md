@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.69] - 2026-12-30
+
+- ci: advisory aarch64 check and core tests on ubuntu-24.04-arm
+
 ## [0.15.68] - 2026-12-30
 
 - docs: release checklist (docs/RELEASE.md)
