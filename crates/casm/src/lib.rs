@@ -57,6 +57,7 @@ use std::collections::HashMap;
 
 pub mod assigned;
 pub mod debug_info;
+pub mod ident;
 
 pub use debug_info::{DebugInfo, SourceLocation};
 
