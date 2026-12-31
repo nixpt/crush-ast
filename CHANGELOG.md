@@ -11,7 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.86] - 2026-12-30
+
 - tools: add `vm-bench` (not published), a capsule-level speed benchmark across the interpreter, portable, FastVM, JIT and AOT engines. It compares stdout byte for byte across them (exit 1 on a mismatch) and has a baseline-vs-branch mode. See `tools/vm-bench/README.md`.
+- tools: add vm-bench, a capsule speed benchmark across the engines
 
 ## [0.15.85] - 2026-12-30
 
