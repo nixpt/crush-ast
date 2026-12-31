@@ -28,7 +28,7 @@ use crush_lang_sdk::{HostCapsBuilder, MessageFormat, Runtime};
 use crush_vm::{Quotas, VmResult};
 
 #[derive(Parser)]
-#[command(name = "crush-run")]
+#[command(name = "crush-run", version)]
 #[command(about = "Run CRUSH/CVM1 programs")]
 struct Cli {
     #[command(subcommand)]
