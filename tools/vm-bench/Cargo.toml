@@ -1,0 +1,25 @@
+[package]
+name = "vm-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Capsule-level speed benchmark across the crush execution engines"
+publish = false
+
+# `compare` mode regenerates this dependency list for another checkout
+# (src/compare.rs, `manifest`): keep the two in step (a test checks it).
+[dependencies]
+casm = { workspace = true }
+crush-frontend = { workspace = true }
+crush-vm = { workspace = true }
+crush-lang-sdk = { workspace = true }
+crush-aot = { workspace = true }
+crush-jit = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

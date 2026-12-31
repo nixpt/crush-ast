@@ -1474,6 +1474,18 @@ Reason:
 crush-python's wheel said 0.2.0 and crush-vm-py's 0.3.0 while the workspace was at 0.15.5. Both pyproject.toml files now list version as dynamic, so maturin reads the crate's Cargo.toml: one number per crate. crush-python inherits the workspace version. crush-vm-py is outside the workspace and can't, so it keeps a literal that scripts/check-python-versions.py compares, and updates with --write. A crate behind the workspace is a CI warning, not an error, because the bump is made at merge time, after a pull request's CI has run.
 
 Artifacts: scripts/check-python-versions.py, .github/workflows/ci.yml, crates/crush-python/pyproject.toml, crates/crush-vm-py/pyproject.toml, crates/crush-vm-py/Cargo.toml
+## 2026-12-23T19:57:56-06:00 — [ARCHITECTURAL] [ADOPTED] CI fails on a stale lock in an excluded crate, but only warns when our own crate versions lag (CRUSH-780)
+
+Reason:
+crush-web and crush-vm-py are their own workspace roots, so no workspace job notices when their Cargo.lock goes stale. scripts/check-excluded-locks.py resolves each excluded crate and compares parsed locks: a changed registry package, a new path crate or a different dependency list is an error, because a --locked build would refuse to start. A path crate's own version being behind is a warning: the merge-time bump refreshes only the root Cargo.lock, after the pull request's CI has run, so an error would turn every open pull request red after every merge. crush-web's wasm-bindgen is pinned with "=" because the CLI that writes the JS glue must match it and a downstream build does not use our lock.
+
+Artifacts: scripts/check-excluded-locks.py, .github/workflows/ci.yml, crates/crush-web/Cargo.toml, crates/crush-web/Cargo.lock
+## 2026-12-23T20:25:00-06:00 — [TACTICAL] [ADOPTED] An unknown character is refused by the lexer and named by code point when it can't be read (CRUSH-343)
+
+Reason:
+The lexer has no catch-all token: a character outside the language is an error at its own position, never an identifier for semantics to trip over later (`Undefined variable: &`, and #450's silent assignment to a variable called `&`). CRUSH-378 removed the last fallback; the rule is now pinned over all of Unicode. The message quotes the character, adds `U+XXXX` outside ASCII because the usual culprits are look-alikes from a paste (en dash, curly quotes), and prints only the code point for control, format and combining characters, which show as nothing.
+
+Artifacts: crates/crush-frontend/src/parser/lexer.rs, crates/crush-frontend/tests/unknown_characters.rs
 
 Author type: agent
 
@@ -1483,3 +1495,20 @@ Rejected alternatives:
 
 Outcome:
 Wheels build as crush_python-0.15.5 and crush_vm-0.15.5
+- **plain `cargo metadata --locked` in CI**: red on every pull request after the next merge, until the bump tool refreshes these locks
+- **keep grepping the lock diff for source/checksum lines**: misses a new path crate and changed edges between path crates
+- **share the script with artifacts.yml**: it builds from the tag's source, and older tags don't have the script
+
+Outcome:
+Make the version lag an error once the bump tool refreshes the excluded crates' lockfiles
+- **Suggest the ASCII look-alike (`did you mean -?`)**: needs a confusables table for a message the code point already explains.
+## 2026-12-23T19:53:22-06:00 — CRUSH-790: conformance `expect-error` lines hold the message, not the stage tag or the position
+
+Reason:
+Five of the six stale corpus annotations (#667) had copied the whole diagnostic: `[runtime] Parse errors: ... at line 2, column 19 ...`. The stage tag differs between the two runners (`[compile]` from crush-run, `compile error:` from xtask), and the position moved as soon as the annotation line itself was added above the program. An `expect-error` now quotes the part of the message that names the fault, and nothing else. When a program starts to work, its annotation becomes `expect` lines rather than an `xfail` or a known-failures entry, so the corpus keeps checking the output.
+
+Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known-failures.txt
+
+Author type: agent
+
+

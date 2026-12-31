@@ -1,0 +1,71 @@
+name: CI (aarch64)
+
+# The workspace on 64-bit ARM Linux (GitHub's ubuntu-24.04-arm runners): the
+# same type-check and core tests as CI, so an ARM-only break (a target_arch
+# gap, an unaligned read, a Cranelift aarch64 backend difference in crush-jit)
+# shows up on the PR instead of on a user's machine.
+#
+# Advisory for now: each job is continue-on-error, so a red ARM run does not
+# block a merge. Make it required once it has been green on main for a week.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check-arm:
+    name: Check (workspace, aarch64)
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/buckets
+          path: buckets
+      - run: mv buckets ..
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: aarch64
+      - run: uname -m && rustc -vV
+      - run: |
+          cargo check --workspace \
+            --exclude crush-python \
+            --exclude crush-lang-custom \
+            --exclude crush-gui \
+            2>&1
+
+  # Same crates and flags as Test (core) in ci.yml: unit + tests/*.rs, no doctests.
+  test-core-arm:
+    name: Test (core, aarch64)
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/buckets
+          path: buckets
+      - run: mv buckets ..
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: aarch64
+      - run: |
+          cargo test --lib --tests \
+            -p crush-walker-core \
+            -p crush-vm \
+            -p crush-cast \
+            -p casm \
+            -p crush-frontend \
+            -p crush-jit \
+            2>&1
