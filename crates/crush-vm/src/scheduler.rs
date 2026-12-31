@@ -1709,6 +1709,10 @@ fn execute_one(
                     let len = arr_rc.borrow().len();
                     push!(Value::Int(len as i64));
                 }
+                Value::Map(map_rc) => {
+                    let len = map_rc.borrow().len();
+                    push!(Value::Int(len as i64));
+                }
                 // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
                 // length, shared with str.len and every other backend via crate::str_len).
                 Value::Str(s) => {
@@ -1716,7 +1720,7 @@ fn execute_one(
                 }
                 other => {
                     return Err(VmError::TypeError {
-                        expected: "array or string",
+                        expected: "array, map, or string",
                         got: other.type_name(),
                     });
                 }
