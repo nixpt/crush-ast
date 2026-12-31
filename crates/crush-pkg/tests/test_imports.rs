@@ -318,3 +318,55 @@ fn quiet_builder_writes_output_to_a_chosen_dir() {
     assert!(dir.join("app.cvm1").is_file() && dir.join("app.casm").is_file());
     assert!(!app.join("target/app.cvm1").exists());
 }
+
+/// CRUSH-801: two dependencies may each have a `util.crush`.
+#[test]
+fn two_dependencies_with_a_same_named_module_build_and_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut toml = APP_TOML.to_string();
+    for p in ["liba", "libb"] {
+        write(
+            &tmp.path().join(p),
+            &[
+                (
+                    "capsule.toml",
+                    &format!(
+                        "[capsule]\nname = \"{p}\"\nversion = \"0.1.0\"\nentry = \"src/lib.crush\"\nlanguage = \"crush\"\ncategory = \"library\"\n"
+                    ),
+                ),
+                (
+                    "src/lib.crush",
+                    "import util\n\npub fn hi() {\n    return util.one() + util.two()\n}\n",
+                ),
+                (
+                    "src/util.crush",
+                    &format!(
+                        "pub fn one() {{\n    return \"{p}-1 \"\n}}\npub fn two() {{\n    return \"{p}-2\"\n}}\n"
+                    ),
+                ),
+            ],
+        );
+        toml.push_str(&format!(
+            "\n[[dependencies]]\nname = \"{p}\"\npath = \"../{p}\"\n"
+        ));
+    }
+    let app = tmp.path().join("app");
+    write(
+        &app,
+        &[
+            ("capsule.toml", &toml),
+            (
+                "src/main.crush",
+                "import liba\nimport libb\n\nfn main() {\n    io.print(liba.hi())\n    io.print(libb.hi())\n}\n",
+            ),
+        ],
+    );
+    let out = crush_pkg(&app, &tmp.path().join("cache"), &["run"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("liba-1 liba-2\nlibb-1 libb-2"),
+        "{}",
+        text(&out)
+    );
+}

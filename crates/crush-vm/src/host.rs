@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::host_cost::HostCapCost;
 use crate::lang_exec::PolyglotExecutor;
 use crate::vm::Value;
 
@@ -42,6 +43,13 @@ pub enum HostCapError {
     /// (#464, captain's ruling on #507/#508). `message` is the cap's own text
     /// (`tcp.recv: timed out after 150 ms`), cap prefix included.
     TimedOut { timeout_ms: u64, message: String },
+    /// The network itself failed: connection refused or reset, broken pipe,
+    /// host unreachable, DNS resolution or TLS handshake (#808). Not a
+    /// refusal: the VM raises the catchable `VmError::CapNetwork`. A missing
+    /// grant, a sandbox denial or a bad argument must stay
+    /// [`Message`](Self::Message). `message` is the cap's own text, cap prefix
+    /// included.
+    Network { message: String },
     /// The program asked to stop with this exit status (`sys.exit`). Not a
     /// failure: the VM ends the run with [`VmError::Exit`](crate::VmError::Exit)
     /// and the host decides what the status means (a CLI exits with it).
@@ -51,7 +59,9 @@ pub enum HostCapError {
 impl std::fmt::Display for HostCapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HostCapError::Message(m) | HostCapError::TimedOut { message: m, .. } => f.write_str(m),
+            HostCapError::Message(m)
+            | HostCapError::Network { message: m }
+            | HostCapError::TimedOut { message: m, .. } => f.write_str(m),
             HostCapError::Timeout => f.write_str("timed out"),
             HostCapError::Exit(code) => write!(f, "exit({code})"),
         }
@@ -152,6 +162,19 @@ pub trait HostCap: Send + Sync {
     /// consults it to allow or refuse a call.
     fn effects(&self) -> Option<&'static [&'static str]> {
         None
+    }
+
+    /// What one call costs, in steps charged against `Quotas::max_steps` on
+    /// top of `CAP_CALL`'s own (CRUSH-800): a fixed part, charged before the
+    /// call runs, plus a rate for the size of its result. See
+    /// [`crate::host_cost`].
+    ///
+    /// The default is [`HostCapCost::FREE`], so a capability that declares
+    /// nothing costs one step, as it always has. The VM may ask more than once
+    /// per call: return the same answer every time. A handler that wraps
+    /// another must forward this, like [`effects`](Self::effects).
+    fn cost(&self) -> HostCapCost {
+        HostCapCost::FREE
     }
 }
 

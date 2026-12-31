@@ -473,6 +473,14 @@ static char* _js_fmt_value(Value v, size_t recurse) {
     _js_seen_n--;
     return _js_reduce(&out, "{", "}", NULL, recurse);
 }
+/* `js.length(v)`: a string's UTF-16 code units, an array's element count. */
+static Value _js_length(Value v) {
+    if (v.tag == TAG_STRING) return mk_int((int64_t)_js_len16(v.s));
+    if (v.tag == TAG_ARRAY && v.array_idx >= 0 && v.array_idx < _array_count)
+        return mk_int((int64_t)_arrays[v.array_idx].len);
+    _crush_type_error("array or string", v);
+    return mk_null();
+}
 /* `js.format(args...)`: the line console.log prints (js_core::format). */
 static Value _js_format(Value* args, int n) {
     if (n >= 1 && args[0].tag == TAG_STRING) {

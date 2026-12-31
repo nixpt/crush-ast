@@ -25,7 +25,7 @@ maturin build --release
 ```python
 import crush
 
-print(crush.cast_version())  # "0.1.0" (== crush_cast::CAST_VERSION)
+print(crush.cast_version())  # "0.2.0" (== crush_cast::CAST_VERSION)
 
 # Parse and validate a CAST program
 program = crush.parse_cast('{"cast_version": "0.1.0", ...}')

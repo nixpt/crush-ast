@@ -230,7 +230,9 @@ fn to_call_result(
     cap: &str,
 ) -> Result<Option<Value>, String> {
     r.map_err(|e| match e {
-        HostCapError::Message(m) | HostCapError::TimedOut { message: m, .. } => m,
+        HostCapError::Message(m)
+        | HostCapError::Network { message: m }
+        | HostCapError::TimedOut { message: m, .. } => m,
         HostCapError::Timeout => format!("{cap}: timed out"),
         HostCapError::Exit(code) => format!("{cap}: unexpected exit({code})"),
     })
@@ -243,6 +245,39 @@ fn is_timeout(e: &std::io::Error) -> bool {
     )
 }
 
+/// Whether an I/O error is the network itself failing (#808). An allowlist,
+/// so anything else (a sandbox's `PermissionDenied`, a bad address, an unknown
+/// connection id) stays fatal. `InvalidData` is rustls rejecting the peer's
+/// TLS.
+fn is_network_failure(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        e.kind(),
+        K::ConnectionRefused
+            | K::ConnectionReset
+            | K::ConnectionAborted
+            | K::BrokenPipe
+            | K::NotConnected
+            | K::HostUnreachable
+            | K::NetworkUnreachable
+            | K::NetworkDown
+            | K::UnexpectedEof
+            | K::TimedOut
+            | K::InvalidData
+    )
+}
+
+/// The error for a failed socket operation: catchable
+/// [`HostCapError::Network`] for the network's own failures, else fatal.
+fn io_error(context: &str, e: &std::io::Error) -> HostCapError {
+    let message = format!("{context}: {e}");
+    if is_network_failure(e) {
+        HostCapError::Network { message }
+    } else {
+        HostCapError::Message(message)
+    }
+}
+
 fn id_arg(args: &[Value], i: usize) -> Result<ConnId, String> {
     match args.get(i) {
         Some(Value::Int(i)) => Ok(*i),
@@ -252,6 +287,21 @@ fn id_arg(args: &[Value], i: usize) -> Result<ConnId, String> {
 }
 
 pub struct TcpConnectCap(pub Arc<Mutex<NetState>>);
+impl TcpConnectCap {
+    fn run(&self, args: &[Value]) -> Result<Option<Value>, HostCapError> {
+        let uri = str_arg(args, 0)?;
+        let ep = parse_uri(&uri).map_err(|e| format!("tcp.connect: uri: {e}"))?;
+        let mut s = self.0.lock().unwrap();
+        let conn = s
+            .transport
+            .connect_endpoint(&ep)
+            .map_err(|e| io_error("tcp.connect", &e))?;
+        let id = s.alloc_conn();
+        s.conns.insert(id, Arc::new(Mutex::new(conn)));
+        Ok(Some(Value::Int(id)))
+    }
+}
+
 impl HostCap for TcpConnectCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
@@ -261,16 +311,14 @@ impl HostCap for TcpConnectCap {
         }
     }
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
-        let uri = str_arg(&args, 0)?;
-        let ep = parse_uri(&uri).map_err(|e| format!("tcp.connect: uri: {e}"))?;
-        let mut s = self.0.lock().unwrap();
-        let conn = s
-            .transport
-            .connect_endpoint(&ep)
-            .map_err(|e| format!("tcp.connect: {e}"))?;
-        let id = s.alloc_conn();
-        s.conns.insert(id, Arc::new(Mutex::new(conn)));
-        Ok(Some(Value::Int(id)))
+        to_call_result(self.run(&args), "tcp.connect")
+    }
+    fn call_with_deadline(
+        &self,
+        args: Vec<Value>,
+        _deadline_ms: u64,
+    ) -> Result<Option<Value>, HostCapError> {
+        self.run(&args)
     }
 }
 
@@ -315,7 +363,7 @@ impl TcpAcceptCap {
             .lock()
             .unwrap()
             .accept_until(bound.deadline)
-            .map_err(|e| format!("tcp.accept: {e}"))?
+            .map_err(|e| io_error("tcp.accept", &e))?
             .ok_or_else(|| bound.expired("tcp.accept"))?;
         let mut s = self.0.lock().unwrap();
         let id = s.alloc_conn();
@@ -354,7 +402,7 @@ impl PendingCapOp for PendingAcceptOp {
                     PendingPoll::Pending { wake_at }
                 }
             }
-            Err(e) => PendingPoll::Ready(Err(format!("tcp.accept: {e}").into())),
+            Err(e) => PendingPoll::Ready(Err(io_error("tcp.accept", &e))),
         }
     }
 }
@@ -416,17 +464,10 @@ impl HostCap for TcpAcceptCap {
 }
 
 pub struct TcpSendCap(pub Arc<Mutex<NetState>>);
-impl HostCap for TcpSendCap {
-    fn spec(&self) -> HostCapSpec {
-        HostCapSpec {
-            name: "tcp.send".into(),
-            argc: Some(2),
-            returns: true,
-        }
-    }
-    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
-        let id = id_arg(&args, 0)?;
-        let bytes = payload_arg(&args, 1)?;
+impl TcpSendCap {
+    fn run(&self, args: &[Value]) -> Result<Option<Value>, HostCapError> {
+        let id = id_arg(args, 0)?;
+        let bytes = payload_arg(args, 1)?;
         #[cfg(feature = "tls")]
         {
             let tls = self.0.lock().unwrap().tls_client_conns.get(&id).cloned();
@@ -435,7 +476,7 @@ impl HostCap for TcpSendCap {
                 let mut g = tls.lock().unwrap();
                 g.write_all(&bytes)
                     .and_then(|_| g.flush())
-                    .map_err(|e| format!("tcp.send: {e}"))?;
+                    .map_err(|e| io_error("tcp.send", &e))?;
                 return Ok(Some(Value::Int(bytes.len() as i64)));
             }
             let tls_srv = self.0.lock().unwrap().tls_server_conns.get(&id).cloned();
@@ -444,7 +485,7 @@ impl HostCap for TcpSendCap {
                 let mut g = tls.lock().unwrap();
                 g.write_all(&bytes)
                     .and_then(|_| g.flush())
-                    .map_err(|e| format!("tcp.send: {e}"))?;
+                    .map_err(|e| io_error("tcp.send", &e))?;
                 return Ok(Some(Value::Int(bytes.len() as i64)));
             }
         }
@@ -457,8 +498,28 @@ impl HostCap for TcpSendCap {
             .lock()
             .unwrap()
             .blocking_write(&bytes)
-            .map_err(|e| format!("tcp.send: {e}"))?;
+            .map_err(|e| io_error("tcp.send", &e))?;
         Ok(Some(Value::Int(n as i64)))
+    }
+}
+
+impl HostCap for TcpSendCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "tcp.send".into(),
+            argc: Some(2),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        to_call_result(self.run(&args), "tcp.send")
+    }
+    fn call_with_deadline(
+        &self,
+        args: Vec<Value>,
+        _deadline_ms: u64,
+    ) -> Result<Option<Value>, HostCapError> {
+        self.run(&args)
     }
 }
 
@@ -533,7 +594,7 @@ impl TcpRecvCap {
                     self.0.lock().unwrap().pending.insert(id, data);
                     return Err(bound.expired("tcp.recv"));
                 }
-                Err(e) => return Err(format!("tcp.recv: {e}").into()),
+                Err(e) => return Err(io_error("tcp.recv", &e)),
             };
             if n == 0 {
                 if !data.is_empty() {
@@ -573,13 +634,9 @@ impl TcpRecvCap {
 enum RecvSource {
     Plain(SharedConn),
     #[cfg(feature = "tls")]
-    TlsClient(
-        Arc<Mutex<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>>,
-    ),
+    TlsClient(Arc<Mutex<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>>),
     #[cfg(feature = "tls")]
-    TlsServer(
-        Arc<Mutex<rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>>>,
-    ),
+    TlsServer(Arc<Mutex<rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>>>),
 }
 
 impl RecvSource {
@@ -656,7 +713,7 @@ impl PendingCapOp for PendingRecvOp {
                     if !tail.is_empty() {
                         self.state.lock().unwrap().pending.insert(self.id, tail);
                     }
-                    return PendingPoll::Ready(Err(format!("tcp.recv: {e}").into()));
+                    return PendingPoll::Ready(Err(io_error("tcp.recv", &e)));
                 }
             };
             if n == 0 {
@@ -786,7 +843,7 @@ impl TcpRecvBytesCap {
                 match res {
                     Ok(n) => n,
                     Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
-                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                    Err(e) => return Err(io_error("tcp.recv_bytes", &e)),
                 }
             } else if let Some(tls) = tls_s {
                 use std::io::Read;
@@ -799,7 +856,7 @@ impl TcpRecvBytesCap {
                 match res {
                     Ok(n) => n,
                     Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
-                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                    Err(e) => return Err(io_error("tcp.recv_bytes", &e)),
                 }
             } else {
                 let conn = {
@@ -812,7 +869,7 @@ impl TcpRecvBytesCap {
                 match conn.lock().unwrap().read_timeout(&mut buf, left) {
                     Ok(n) => n,
                     Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
-                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                    Err(e) => return Err(io_error("tcp.recv_bytes", &e)),
                 }
             }
             #[cfg(not(feature = "tls"))]
@@ -827,7 +884,7 @@ impl TcpRecvBytesCap {
                 match conn.lock().unwrap().read_timeout(&mut buf, left) {
                     Ok(n) => n,
                     Err(e) if is_timeout(&e) => return Err(bound.expired("tcp.recv_bytes")),
-                    Err(e) => return Err(format!("tcp.recv_bytes: {e}").into()),
+                    Err(e) => return Err(io_error("tcp.recv_bytes", &e)),
                 }
             }
         };
@@ -860,7 +917,7 @@ impl PendingCapOp for PendingRecvBytesOp {
                 };
                 PendingPoll::Pending { wake_at }
             }
-            Err(e) => PendingPoll::Ready(Err(format!("tcp.recv_bytes: {e}").into())),
+            Err(e) => PendingPoll::Ready(Err(io_error("tcp.recv_bytes", &e))),
         }
     }
 }
@@ -898,7 +955,7 @@ impl HostCap for TcpRecvBytesCap {
                 Some(src) => src,
                 None => {
                     return HostCapPoll::Ready(Err(
-                        format!("tcp.recv_bytes: unknown conn {id}").into(),
+                        format!("tcp.recv_bytes: unknown conn {id}").into()
                     ));
                 }
             }
@@ -1017,25 +1074,23 @@ impl HostCap for TcpPeerAddrCap {
 
 /// `net.resolve(host) -> [ip_str, ...]`: DNS hostname resolution.
 pub struct NetResolveCap;
-impl HostCap for NetResolveCap {
-    fn spec(&self) -> HostCapSpec {
-        HostCapSpec {
-            name: "net.resolve".into(),
-            argc: Some(1),
-            returns: true,
-        }
-    }
-    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+impl NetResolveCap {
+    fn run(&self, args: &[Value]) -> Result<Option<Value>, HostCapError> {
         use std::net::ToSocketAddrs;
-        let host = str_arg(&args, 0)?;
+        let host = str_arg(args, 0)?;
         let lookup = if host.contains(':') {
             host.clone()
         } else {
             format!("{host}:0")
         };
-        let addrs = lookup
-            .to_socket_addrs()
-            .map_err(|e| format!("net.resolve '{host}': {e}"))?;
+        let addrs = lookup.to_socket_addrs().map_err(|e| {
+            let message = format!("net.resolve '{host}': {e}");
+            if e.kind() == std::io::ErrorKind::InvalidInput {
+                HostCapError::Message(message)
+            } else {
+                HostCapError::Network { message }
+            }
+        })?;
         let mut seen = Vec::new();
         for addr in addrs {
             let ip = addr.ip().to_string();
@@ -1046,6 +1101,26 @@ impl HostCap for NetResolveCap {
         Ok(Some(Value::new_array(
             seen.into_iter().map(Value::Str).collect(),
         )))
+    }
+}
+
+impl HostCap for NetResolveCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "net.resolve".into(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        to_call_result(self.run(&args), "net.resolve")
+    }
+    fn call_with_deadline(
+        &self,
+        args: Vec<Value>,
+        _deadline_ms: u64,
+    ) -> Result<Option<Value>, HostCapError> {
+        self.run(&args)
     }
 }
 
@@ -1171,7 +1246,7 @@ impl TcpTlsWrapCap {
         conn_id: ConnId,
         sni: &'static str,
         extra_roots: &[rustls::pki_types::CertificateDer<'static>],
-    ) -> Result<ConnId, String> {
+    ) -> Result<ConnId, HostCapError> {
         use rustls::pki_types::ServerName;
 
         let mut roots = rustls::RootCertStore::empty();
@@ -1217,7 +1292,7 @@ impl TcpTlsWrapCap {
             owned
                 .conn
                 .complete_io(&mut owned.sock)
-                .map_err(|e| format!("handshake io: {e}"))?;
+                .map_err(|e| io_error("handshake io", &e))?;
         }
 
         // Single critical section: alloc next_id + insert tls_client_conns.
@@ -1235,6 +1310,36 @@ impl TcpTlsWrapCap {
 }
 
 #[cfg(feature = "tls")]
+impl TcpTlsWrapCap {
+    fn run(&self, args: &[Value]) -> Result<Option<Value>, HostCapError> {
+        let conn_id = match args.first() {
+            Some(Value::Int(i)) => *i,
+            _ => {
+                return Err("tcp.tls_wrap: arg 0 must be Int (conn-id)"
+                    .to_string()
+                    .into());
+            }
+        };
+        let sni = match args.get(1) {
+            Some(Value::Str(s)) => s.clone(),
+            _ => {
+                return Err("tcp.tls_wrap: arg 1 must be Str (SNI hostname)"
+                    .to_string()
+                    .into());
+            }
+        };
+        // rustls 0.23 requires `ServerName<'static>` for `ClientConnection::new`.
+        // The cap receives an owned String from the bytecode argument; we leak the
+        // `&str` into 'static storage so the borrow survives into the connection.
+        // Phase-5 hardening: cache `ServerName<'static>` per distinct sni string
+        // rather than calling `Box::leak` per cap call.
+        let sni_static: &'static str = cached_sni(&sni);
+        let new_id = Self::handshake(&self.state, conn_id, sni_static, &self.extra_roots)?;
+        Ok(Some(Value::Int(new_id)))
+    }
+}
+
+#[cfg(feature = "tls")]
 impl HostCap for TcpTlsWrapCap {
     fn spec(&self) -> HostCapSpec {
         HostCapSpec {
@@ -1245,22 +1350,14 @@ impl HostCap for TcpTlsWrapCap {
     }
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
-        let conn_id = match args.first() {
-            Some(Value::Int(i)) => *i,
-            _ => return Err("tcp.tls_wrap: arg 0 must be Int (conn-id)".into()),
-        };
-        let sni = match args.get(1) {
-            Some(Value::Str(s)) => s.clone(),
-            _ => return Err("tcp.tls_wrap: arg 1 must be Str (SNI hostname)".into()),
-        };
-        // rustls 0.23 requires `ServerName<'static>` for `ClientConnection::new`.
-        // The cap receives an owned String from the bytecode argument; we leak the
-        // `&str` into 'static storage so the borrow survives into the connection.
-        // Phase-5 hardening: cache `ServerName<'static>` per distinct sni string
-        // rather than calling `Box::leak` per cap call.
-        let sni_static: &'static str = cached_sni(&sni);
-        let new_id = Self::handshake(&self.state, conn_id, sni_static, &self.extra_roots)?;
-        Ok(Some(Value::Int(new_id)))
+        to_call_result(self.run(&args), "tcp.tls_wrap")
+    }
+    fn call_with_deadline(
+        &self,
+        args: Vec<Value>,
+        _deadline_ms: u64,
+    ) -> Result<Option<Value>, HostCapError> {
+        self.run(&args)
     }
 }
 
@@ -1375,19 +1472,14 @@ impl TcpTlsAcceptCap {
                 Err(e) => {
                     let _ = raw_stream.set_read_timeout(None);
                     let _ = raw_stream.set_write_timeout(None);
-                    return Err(HostCapError::Message(format!(
-                        "tcp.tls_accept: handshake: {e}"
-                    )));
+                    return Err(io_error("tcp.tls_accept: handshake", &e));
                 }
             }
         }
         let _ = raw_stream.set_read_timeout(None);
         let _ = raw_stream.set_write_timeout(None);
         Ok(Some(Self::finish_handshake(
-            &self.0,
-            conn_id,
-            srv_conn,
-            raw_stream,
+            &self.0, conn_id, srv_conn, raw_stream,
         )))
     }
 }
@@ -1432,9 +1524,7 @@ impl PendingCapOp for PendingTlsAcceptOp {
                     return PendingPoll::Pending { wake_at };
                 }
                 Err(e) => {
-                    return PendingPoll::Ready(Err(HostCapError::Message(format!(
-                        "tcp.tls_accept: handshake: {e}"
-                    ))));
+                    return PendingPoll::Ready(Err(io_error("tcp.tls_accept: handshake", &e)));
                 }
             }
         }
@@ -1445,7 +1535,8 @@ impl PendingCapOp for PendingTlsAcceptOp {
                 "tcp.tls_accept: set_nonblocking: {e}"
             ))));
         }
-        let val = TcpTlsAcceptCap::finish_handshake(&self.state, self.conn_id, srv_conn, raw_stream);
+        let val =
+            TcpTlsAcceptCap::finish_handshake(&self.state, self.conn_id, srv_conn, raw_stream);
         PendingPoll::Ready(Ok(Some(val)))
     }
 }
@@ -1461,11 +1552,7 @@ impl HostCap for TcpTlsAcceptCap {
     }
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
-        self.accept_inner(&args, None).map_err(|e| match e {
-            HostCapError::Message(m) | HostCapError::TimedOut { message: m, .. } => m,
-            HostCapError::Timeout => "tcp.tls_accept: timed out".into(),
-            HostCapError::Exit(c) => format!("tcp.tls_accept: exit {c}"),
-        })
+        to_call_result(self.accept_inner(&args, None), "tcp.tls_accept")
     }
 
     fn call_with_deadline(

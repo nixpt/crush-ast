@@ -19,7 +19,7 @@ Every file the Crush toolchain reads or writes, one extension per format
 | Extension | Content | Encoding | Magic / version constant and gate | Written by | Read by |
 |---|---|---|---|---|---|
 | `.crush` | Crush source | UTF-8 text | none | you | `crushc`, `crush-run`, `crush-debug`, `crush-repl`, `crush-pkg` |
-| `.cast.json` | CAST IR (`crush_cast::Program`) | JSON, pretty-printed | `"cast_version"` field; writers write `crush_cast::CAST_VERSION` = **`"0.1.0"`**; load fails unless the **major** matches (0) (`crates/crush-cast/src/pack.rs`) | `crushc --emit cast`, `crushc cast unpack`, the walkers' CAST, `examples/cast/build_*.py` | `crushc`, `crush-run`, `crushc cast …`, `crush_cast::Program::load` |
+| `.cast.json` | CAST IR (`crush_cast::Program`) | JSON, pretty-printed | `"cast_version"` field; writers write `crush_cast::CAST_VERSION` = **`"0.2.0"`**; load fails unless the **major** matches and the **minor** is no greater than the reader's (`crates/crush-cast/src/pack.rs`) | `crushc --emit cast`, `crushc cast unpack`, the walkers' CAST, `examples/cast/build_*.py` | `crushc`, `crush-run`, `crushc cast …`, `crush_cast::Program::load` |
 | `.cast` | CAST IR | JSON (same as `.cast.json`; exosphere's name) | as `.cast.json` | exosphere | `crushc`, `crush-run`, `crushc cast …` |
 | `.castb` (`.cbor`) | CAST IR | CBOR (`cbor4ii`), no header | as `.cast.json` (the field is inside the CBOR) | `crushc --emit cast -o x.castb`, `crushc cast pack` | `crushc`, `crush-run`, `crushc cast …` |
 | `.casm` | CASM IR (`casm::Program`) | JSON, pretty-printed | `"version"` field = `casm::CASM_VERSION` = **`"1.0"`**; load fails unless the major matches (1) (`crates/casm/src/lib.rs`) | `crushc --emit casm`, `crush-pkg build` (`target/<name>.casm`) | `crush-run`, `crush-compile`, `crush-pkg` payloads, `casm::Program::load` |
@@ -91,12 +91,14 @@ by hand declares what it uses the same way, or is granted with `--cap`.
 
 ## CAST version
 
-`crush_cast::CAST_VERSION` is `"0.1.0"`. Every producer in this repository
+`crush_cast::CAST_VERSION` is `"0.2.0"`. Every producer in this repository
 writes the constant: the Crush parser (`crates/crush-frontend/src/parser/mod.rs`),
 `mutation_check`, the language lowerers (`crush-lang-{c,custom,go,js,python,rust,wasm,zig}`,
 `crush-walker-core`), the SDK's codebase walker, REPL and `compile` module,
-and `crushc --emit cast`. The gate is unchanged: any `0.x` loads, so CAST
-written as `"0.1"` or `"0.2"` by older tools still does. Two tests hold this:
+and `crushc --emit cast`. A reader accepts the same major and a minor no
+greater than its own (the patch is ignored), so CAST written as `"0.1"` or
+`"0.1.0"` by older tools still loads and a newer minor is refused. CAST is 0.x
+and carries no compatibility promise. Two tests hold this:
 `crates/crush-cast/tests/repo_cast_files.rs` loads every `.cast.json` in the
 repository through `Program::load` and checks its version, and rejects a
 literal `cast_version: "…"` in any crate's `src/`.

@@ -91,7 +91,7 @@ pub struct Compiler {
     /// (V3b, #522).
     created_fns: Vec<String>,
     /// Names bound more than once in the top-level function being compiled
-    /// (see `rebound_names`): a lambda bound to one gets no alias.
+    /// (see `rebound_names_json`): a lambda bound to one gets no alias.
     rebound: HashSet<String>,
     /// Arity of every program function (top-level and nested defs), for
     /// `make_closure` when a function's name is used as a value.
@@ -111,26 +111,28 @@ pub struct Compiler {
     /// method resolves on the receiver's Kind, never as the global
     /// capability `m`.
     receiver_methods: std::collections::BTreeSet<String>,
-    /// Depth of active structured-concurrency scopes (`scope { ... }`, part
-    /// of issue #176) lexically enclosing the code being compiled. This is
-    /// only a *compile-time* count, used to emit the right number of
-    /// `exit_try` + `scope_drain` pairs when `return`/`break`/`continue`
-    /// unwinds out of scopes. Membership itself is dynamic: the runtime
-    /// keeps a per-task scope stack (`SCOPE_BEGIN`/`SCOPE_END`/`SCOPE_DRAIN`),
-    /// so a `spawn` executed while a frame is innermost registers the child
-    /// in it — including spawns in a helper function or lambda called from
-    /// inside the scope. Reset to 0 while compiling a lambda body: the
-    /// lambda is a separate function, and its `return` must not drain the
-    /// enclosing function's scopes (those belong to the caller, which is
-    /// still inside the scope when the lambda returns).
-    task_scope_depth: usize,
+    /// Stack of active `enter_try` guards lexically enclosing the code being
+    /// compiled — both ordinary `try`/`catch` blocks and structured-concurrency
+    /// `scope { ... }` frames (issue #176, #725). Keeping them in one ordered
+    /// stack lets `return`/`break`/`continue` unwind guards in exact LIFO
+    /// order, popping every `try` guard and draining every `scope` frame with
+    /// its own guard already removed. Reset to empty while compiling a lambda
+    /// body: the lambda is a separate function, and its `return` must not
+    /// unwind or drain the enclosing function's guards.
+    try_stack: Vec<TryKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TryKind {
+    Try,
+    Scope,
 }
 
 struct LoopInfo {
     continue_target: usize,
     continue_indices: Vec<usize>,
     break_indices: Vec<usize>,
-    scope_depth: usize,
+    try_depth: usize,
 }
 
 impl Default for Compiler {
@@ -161,7 +163,7 @@ impl Compiler {
             scopes: Vec::new(),
             cosm: None,
             receiver_methods: Default::default(),
-            task_scope_depth: 0,
+            try_stack: Vec::new(),
         }
     }
 
@@ -169,6 +171,24 @@ impl Compiler {
     /// it declares no struct, impl or trait.
     pub fn cosm_module(&self) -> Option<&crush_cosm::CosmModule> {
         self.cosm.as_ref()
+    }
+
+    /// Emit `exit_try` (and `scope_drain` for `TryKind::Scope`) for every
+    /// guard above `from_depth`, innermost first, so `return`/`break`/`continue`
+    /// never leak a `try` handler or drain a `scope` while its guard is live.
+    fn emit_unwind(
+        &mut self,
+        from_depth: usize,
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) {
+        let kinds: Vec<TryKind> = self.try_stack[from_depth..].iter().rev().copied().collect();
+        for kind in kinds {
+            instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
+            if kind == TryKind::Scope {
+                instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
+            }
+        }
     }
 
     /// The program's Kind named `name` (COSM K1.4).
@@ -359,11 +379,25 @@ impl Compiler {
         instrs: &mut Vec<Instruction>,
         meta: &HashMap<String, serde_json::Value>,
     ) -> usize {
-        let pnames: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
         let body_json = serde_json::to_value(body).unwrap_or_default();
-        self.boxed = boxed_names(&pnames, &body_json);
+        self.enter_function_scope_json(params, &body_json, instrs, meta)
+    }
+
+    /// [`enter_function_scope`](Self::enter_function_scope) on a body already
+    /// serialized to JSON, so a caller that also needs the JSON (for
+    /// [`rebound_names_json`]) serializes it once (perf audit: serializing
+    /// each function body twice was a large share of compile time).
+    fn enter_function_scope_json(
+        &mut self,
+        params: &[(String, CastType)],
+        body_json: &serde_json::Value,
+        instrs: &mut Vec<Instruction>,
+        meta: &HashMap<String, serde_json::Value>,
+    ) -> usize {
+        let pnames: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+        self.boxed = boxed_names(&pnames, body_json);
         let mut level = Level::default();
-        scan_level(&body_json, &mut level);
+        scan_level(body_json, &mut level);
         let locals: HashSet<String> = level.decls.union(&level.assigns).cloned().collect();
         self.scopes = vec![
             pnames
@@ -527,7 +561,11 @@ impl Compiler {
             self.created_fns.clear();
             let mut instrs = Vec::new();
             self.lambda_aliases.push(HashMap::new());
-            self.rebound = rebound_names(&func.params, &func.body);
+            // Serialized once: `rebound_names_json` and the function scope
+            // below both walk it.
+            let body_json = serde_json::to_value(&func.body).unwrap_or_default();
+            self.rebound =
+                rebound_names_json(func.params.iter().map(|(n, _)| n.as_str()), &body_json);
 
             // First pass: Handle nested FunctionDef nodes
             for stmt in &func.body {
@@ -600,12 +638,19 @@ impl Compiler {
                     provably_primitive_vars(&func.params, &func.body, &HashSet::new(), &[]);
                 0
             } else {
-                let start =
-                    self.enter_function_scope(&func.params, &func.body, &mut instrs, &func.meta);
+                let start = self.enter_function_scope_json(
+                    &func.params,
+                    &body_json,
+                    &mut instrs,
+                    &func.meta,
+                );
                 self.provably_primitive =
                     provably_primitive_vars(&func.params, &func.body, &self.boxed, &[]);
                 start
             };
+            // Not needed past here; free it before the body is compiled so a
+            // large function's JSON doesn't raise peak memory.
+            drop(body_json);
 
             // Optionally emit `cap_call "invariant.evaluate"` for every
             // `@invariant` that targets this function name AND carries a
@@ -903,6 +948,23 @@ impl Compiler {
         }
     }
 
+    /// Make the names a `match` arm's pattern binds locals for the arm, so a
+    /// function of the same name, maybe another file's, never takes them
+    /// (#807). Returns the names to remove after the arm.
+    #[inline(never)]
+    fn declare_pattern_bindings(&mut self, pattern: &Pattern) -> Vec<String> {
+        match pattern {
+            Pattern::Identifier { name } if self.declared_vars.insert(name.clone()) => {
+                vec![name.clone()]
+            }
+            Pattern::Struct { fields, .. } => fields
+                .iter()
+                .flat_map(|(_, sub)| self.declare_pattern_bindings(sub))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn compile_pattern(
         &mut self,
         pattern: &Pattern,
@@ -1020,7 +1082,7 @@ impl Compiler {
                 continue_target: 0,
                 continue_indices: Vec::new(),
                 break_indices: Vec::new(),
-                scope_depth: self.task_scope_depth,
+                try_depth: self.try_stack.len(),
             });
 
             let loop_start = instrs.len();
@@ -1125,7 +1187,7 @@ impl Compiler {
                 }
             }
             Statement::Return { value, meta } => {
-                if self.task_scope_depth == 0 {
+                if !self.try_stack.contains(&TryKind::Scope) {
                     if let Some(val) = value {
                         self.compile_expr(val, instrs)?;
                         self.emit_value_copy(instrs, meta);
@@ -1147,12 +1209,10 @@ impl Compiler {
                         serde_json::json!({"name": &ret_var}),
                         meta,
                     ));
-                    // Unwind every enclosing scope: pop its try guard and
-                    // drain (join) its children before returning.
-                    for _ in 0..self.task_scope_depth {
-                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
-                        instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
-                    }
+                    // Unwind every enclosing try/scope guard in LIFO order:
+                    // pop each guard, draining scope frames once their own
+                    // try guard is removed.
+                    self.emit_unwind(0, instrs, meta);
                     instrs.push(self.create_instr(
                         "load",
                         serde_json::json!({"name": &ret_var}),
@@ -1211,7 +1271,7 @@ impl Compiler {
                     continue_target: loop_start,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
-                    scope_depth: self.task_scope_depth,
+                    try_depth: self.try_stack.len(),
                 });
 
                 self.compile_expr(condition, instrs)?;
@@ -1287,7 +1347,7 @@ impl Compiler {
                     continue_target: 0,
                     continue_indices: Vec::new(),
                     break_indices: Vec::new(),
-                    scope_depth: self.task_scope_depth,
+                    try_depth: self.try_stack.len(),
                 });
 
                 // Load array and get length (push array, call len)
@@ -1394,9 +1454,11 @@ impl Compiler {
                 let enter_try_idx = instrs.len();
                 instrs.push(self.create_instr("enter_try", serde_json::json!({"target": 0}), meta));
 
-                for s in body {
-                    self.compile_stmt(s, instrs)?;
-                }
+                self.try_stack.push(TryKind::Try);
+                let body_res: Result<()> =
+                    body.iter().try_for_each(|s| self.compile_stmt(s, instrs));
+                self.try_stack.pop();
+                body_res?;
 
                 instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
 
@@ -1412,8 +1474,14 @@ impl Compiler {
                     meta,
                 ));
 
+                // The error variable is a local of the handler: a function of
+                // that name, maybe another file's, never takes it (#807).
+                let added = self.declared_vars.insert(error_var.clone());
                 for s in handler {
                     self.compile_stmt(s, instrs)?;
+                }
+                if added {
+                    self.declared_vars.remove(error_var);
                 }
 
                 let end_label = instrs.len();
@@ -1512,14 +1580,10 @@ impl Compiler {
                 }
             }
             Statement::Break { meta } => {
-                if let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) {
-                    // Unwind scopes opened inside the loop (deeper than the
-                    // loop's own depth): pop each try guard and drain (join)
-                    // its children before jumping out.
-                    for _ in scope_depth..self.task_scope_depth {
-                        instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
-                        instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
-                    }
+                if let Some(try_depth) = self.loop_stack.last().map(|l| l.try_depth) {
+                    // Unwind try/scope guards opened inside the loop (deeper
+                    // than the loop's own depth) in LIFO order before jumping out.
+                    self.emit_unwind(try_depth, instrs, meta);
                     let idx = instrs.len();
                     let instr = self.create_instr("jmp", serde_json::json!({"target": 0}), meta);
                     instrs.push(instr);
@@ -1530,16 +1594,13 @@ impl Compiler {
                 }
             }
             Statement::Continue { meta } => {
-                let Some(scope_depth) = self.loop_stack.last().map(|l| l.scope_depth) else {
+                let Some(try_depth) = self.loop_stack.last().map(|l| l.try_depth) else {
                     bail!("continue outside of loop");
                 };
-                // Unwind scopes opened inside the loop (deeper than the
-                // loop's own depth): pop each try guard and drain (join) its
-                // children before jumping to the loop head.
-                for _ in scope_depth..self.task_scope_depth {
-                    instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
-                    instrs.push(self.create_instr("scope_drain", serde_json::json!({}), meta));
-                }
+                // Unwind try/scope guards opened inside the loop (deeper than
+                // the loop's own depth) in LIFO order before jumping to the
+                // loop head.
+                self.emit_unwind(try_depth, instrs, meta);
                 let idx = instrs.len();
                 instrs.push(self.create_instr("jmp", serde_json::json!({"target": 0}), meta));
                 self.loop_stack
@@ -2270,9 +2331,17 @@ impl Compiler {
                         serde_json::json!({"name": "arr_get", "argc": 2}),
                         meta,
                     ));
-                } else if function == "has_key" || function == "map_get" {
+                } else if (function == "has_key" || function == "map_get")
+                    && (meta.contains_key(crate::import_system::BUILTIN_PROBE_META)
+                        || !self.local_functions.contains(function))
+                {
                     // CRUSH-347: has_key(m, k) / map_get(m, k, default),
-                    // lowered to cap_call. Out of line + #[inline(never)]:
+                    // lowered to cap_call. A function or variable of that
+                    // name shadows the builtin in its own file (CRUSH-802; a
+                    // variable was taken by `call_value` above): the names
+                    // were free before 0.15 and packages define them. An
+                    // imported module's builtin call carries a mark, so another
+                    // file's function cannot take it. Out of line + #[inline(never)]:
                     // this chain is recursive and its debug-build frame is
                     // close to the deep-nesting test's 16 MiB limit — growing
                     // it overflowed deep-nesting-compile on CI. Keep new
@@ -3031,6 +3100,11 @@ impl Compiler {
                 if self.declared_vars.contains(function.as_str()) {
                     self.check_lambda_capture(function)?;
                     instrs.push(self.create_typed_instr(OpCode::Load(function.clone()), meta)?);
+                } else if meta.contains_key(crate::import_system::BUILTIN_PROBE_META) {
+                    // A module's builtin probe: there is no function to run,
+                    // and SPAWN resolving the name would find another file's
+                    // (CRUSH-802).
+                    bail!("`{function}` is a built-in, not a function; it can't be spawned");
                 } else if let Some(&arity) = self.function_arity.get(function.as_str()) {
                     instrs.push(self.create_instr(
                         "make_closure",
@@ -3182,10 +3256,10 @@ impl Compiler {
                 let enter_try_idx = instrs.len();
                 instrs.push(self.create_instr("enter_try", serde_json::json!({"target": 0}), meta));
 
-                self.task_scope_depth += 1;
+                self.try_stack.push(TryKind::Scope);
                 let body_res: Result<()> =
                     body.iter().try_for_each(|s| self.compile_stmt(s, instrs));
-                self.task_scope_depth -= 1;
+                self.try_stack.pop();
                 body_res?;
 
                 instrs.push(self.create_instr("exit_try", serde_json::json!({}), meta));
@@ -3350,11 +3424,11 @@ impl Compiler {
                         .cloned()
                         .collect(),
                 );
-                let outer_scope_depth = std::mem::take(&mut self.task_scope_depth);
+                let outer_try_stack = std::mem::take(&mut self.try_stack);
                 let body_result: Result<()> = body
                     .iter()
                     .try_for_each(|inner_stmt| self.compile_stmt(inner_stmt, &mut func_instrs));
-                self.task_scope_depth = outer_scope_depth;
+                self.try_stack = outer_try_stack;
                 self.scopes.pop();
                 self.lambda_aliases.pop();
                 self.lambda_outer_vars.pop();
@@ -3417,6 +3491,7 @@ impl Compiler {
 
                     let mut current_fail_jumps = Vec::new();
                     self.compile_pattern(&arm.pattern, &temp_var, instrs, &mut current_fail_jumps)?;
+                    let bindings = self.declare_pattern_bindings(&arm.pattern);
 
                     if arm.body.is_empty() {
                         instrs.push(self.create_instr("push_null", serde_json::json!({}), meta));
@@ -3438,6 +3513,10 @@ impl Compiler {
                                 meta,
                             ));
                         }
+                    }
+
+                    for name in &bindings {
+                        self.declared_vars.remove(name);
                     }
 
                     end_jumps.push(instrs.len());
@@ -3928,7 +4007,13 @@ fn extract_type_hints(
 /// (a reassignment in a loop or a branch, a shadowing inner binding), so calls
 /// go through the value with `call_value`. Walks the serialized CAST so a new
 /// kind of node can't slip past unseen.
-fn rebound_names(params: &[(String, CastType)], body: &[Statement]) -> HashSet<String> {
+///
+/// Takes the body already serialized to JSON, so a caller that walks the JSON
+/// for other analyses serializes it once (perf audit).
+fn rebound_names_json<'p>(
+    params: impl IntoIterator<Item = &'p str>,
+    body: &serde_json::Value,
+) -> HashSet<String> {
     use serde_json::Value as J;
     fn bind(name: Option<&str>, counts: &mut HashMap<String, usize>) {
         if let Some(n) = name {
@@ -3968,10 +4053,10 @@ fn rebound_names(params: &[(String, CastType)], body: &[Statement]) -> HashSet<S
         }
     }
     let mut counts = HashMap::new();
-    for (p, _) in params {
+    for p in params {
         bind(Some(p), &mut counts);
     }
-    walk(&serde_json::to_value(body).unwrap_or_default(), &mut counts);
+    walk(body, &mut counts);
     counts
         .into_iter()
         .filter(|(_, n)| *n > 1)
@@ -4427,10 +4512,9 @@ fn boxed_names(params: &[String], body: &serde_json::Value) -> HashSet<String> {
     if captured.is_empty() {
         return captured;
     }
-    let cast_params: Vec<(String, CastType)> =
-        params.iter().map(|p| (p.clone(), CastType::Any)).collect();
-    let body_stmts: Vec<Statement> = serde_json::from_value(body.clone()).unwrap_or_default();
-    let rebound = rebound_names(&cast_params, &body_stmts);
+    // The JSON is already here: walk it directly rather than round-tripping
+    // it through `Vec<Statement>` and back (perf audit).
+    let rebound = rebound_names_json(params.iter().map(String::as_str), body);
     captured
         .into_iter()
         .filter(|n| !all_params.contains(n) || rebound.contains(n))

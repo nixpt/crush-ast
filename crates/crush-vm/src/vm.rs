@@ -111,6 +111,14 @@ pub enum VmError {
         timeout_ms: u64,
         message: String,
     },
+    /// A granted capability hit a failure of the network itself: connection
+    /// refused or reset, broken pipe, host unreachable, DNS resolution or TLS
+    /// handshake failure (#808). Not a refusal: catchable, like
+    /// `CapTimedOut`. A missing grant, a sandbox denial or a bad argument is
+    /// not this; those stay fatal. Displays like `CapFailed`:
+    /// `tcp.connect: Connection refused (os error 111)`.
+    #[error("{cap}: {message}")]
+    CapNetwork { cap: String, message: String },
     /// A `throw` that no enclosing `try` caught. The payload is the thrown
     /// value's text. (Was reported as `UnknownCap`, CRUSH-127.)
     #[error("uncaught error: {0}")]
@@ -199,6 +207,15 @@ impl VmError {
         }
     }
 
+    /// Build a [`VmError::CapNetwork`] from a cap's transport failure, with
+    /// the cap's leading name stripped from `message` as for
+    /// [`VmError::cap_failed`].
+    pub fn cap_network(cap: impl Into<String>, message: impl AsRef<str>) -> Self {
+        let cap = cap.into();
+        let message = strip_cap_prefix(&cap, message.as_ref()).to_string();
+        VmError::CapNetwork { cap, message }
+    }
+
     /// Whether a `try` frame may catch this fault (CRUSH-369). A catchable
     /// fault raised while a `try` handler is active in the current task
     /// unwinds to that handler as a caught `Value::Error` (see
@@ -220,6 +237,8 @@ impl VmError {
     ///   (`tcp.recv`, `tcp.accept`, `net.*`). A timeout is not a refusal
     ///   (#464, captain's ruling on #507/#508): the handler binds
     ///   `<cap>: timed out after N ms` and the program can retry;
+    /// - `CapNetwork` — the network itself failed under a granted capability
+    ///   (refused, reset, DNS, TLS; #808). The handler binds `<cap>: <cause>`;
     /// - `Io` — a capability's I/O failed;
     /// - `Parallel` — a `parallel_map` worker or item failed (#175) with a
     ///   fault that is itself catchable (`ParallelFatal` is the rest);
@@ -269,6 +288,7 @@ impl VmError {
                 | VmError::ArithmeticOverflow
                 | VmError::CapArity { .. }
                 | VmError::CapTimedOut { .. }
+                | VmError::CapNetwork { .. }
         )
     }
 }
@@ -442,11 +462,11 @@ impl PartialEq for Value {
             // comment: it uses a linear-scan `Vec` for uniqueness precisely
             // because `Value` isn't hash-keyed), so widening `PartialEq`
             // does not violate the Eq/Hash consistency contract anywhere in
-            // this crate. Precision note: for `|i| > 2^53`, `i as f64` is
-            // not exact, so this comparison can disagree with true integer
-            // equality at the extremes of i64's range -- same caveat as
-            // Python's `int == float`.
-            (Value::Int(i), Value::Float(f)) | (Value::Float(f), Value::Int(i)) => *i as f64 == *f,
+            // this crate. The comparison is exact (`int_eq_float`), as
+            // Python's `int == float` is: the int is never rounded to `f64`.
+            (Value::Int(i), Value::Float(f)) | (Value::Float(f), Value::Int(i)) => {
+                crate::value::int_eq_float(*i, *f)
+            }
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => *a.borrow() == *b.borrow(),
             (Value::Tuple(a), Value::Tuple(b)) => a == b,
@@ -1115,7 +1135,7 @@ impl GreenThread {
 
 impl Value {
     pub fn new_array(v: Vec<Value>) -> Self {
-        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(v)))
+        crate::cycles::tracked(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(v))))
     }
 
     pub fn new_tuple(v: Vec<Value>) -> Self {
@@ -1123,30 +1143,53 @@ impl Value {
     }
 
     pub fn new_list(v: Vec<Value>) -> Self {
-        Value::List(std::rc::Rc::new(std::cell::RefCell::new(
-            v.into_iter().collect(),
-        )))
+        Value::list_from(v.into_iter().collect())
     }
 
     pub fn new_vector(v: Vec<Value>) -> Self {
-        Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(v)))
+        crate::cycles::tracked(Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(v))))
     }
 
     pub fn new_set(v: Vec<Value>) -> Self {
-        Value::Set(std::rc::Rc::new(std::cell::RefCell::new(v)))
+        crate::cycles::tracked(Value::Set(std::rc::Rc::new(std::cell::RefCell::new(v))))
+    }
+
+    /// A list from an existing list.
+    pub fn list_from(l: std::collections::LinkedList<Value>) -> Self {
+        crate::cycles::tracked(Value::List(std::rc::Rc::new(std::cell::RefCell::new(l))))
+    }
+
+    /// A map from an existing map store, without rebuilding it.
+    pub fn map_from(m: MapStore) -> Self {
+        crate::cycles::tracked(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m))))
+    }
+
+    /// A function value.
+    pub fn new_func(f: FuncValue) -> Self {
+        crate::cycles::tracked(Value::Func(std::rc::Rc::new(f)))
+    }
+
+    /// A box for a captured variable.
+    pub fn new_cell(v: Value) -> Self {
+        crate::cycles::tracked(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))))
+    }
+
+    /// An instance of a Kind.
+    pub fn new_record(r: crate::cosm_rt::RecordValue) -> Self {
+        crate::cycles::tracked(Value::Record(std::rc::Rc::new(r)))
     }
 
     /// A map from any key/value pairs (kept in the order given).
     pub fn new_map(m: impl IntoIterator<Item = (String, Value)>) -> Self {
-        Value::Map(std::rc::Rc::new(std::cell::RefCell::new(
-            m.into_iter().collect(),
-        )))
+        Value::map_from(m.into_iter().collect())
     }
 }
 
 /// Execution resource limits.
 #[derive(Debug, Clone)]
 pub struct Quotas {
+    /// Step budget. An instruction is one step; a host capability call also
+    /// counts what it declares through [`HostCap::cost`](crate::HostCap::cost).
     pub max_steps: usize,
     pub max_stack: usize,
     pub max_output: usize,
@@ -1277,6 +1320,8 @@ pub struct VmResult {
     /// Kept separate from `output` so a host can redirect the two streams
     /// independently (CRUSH-241).
     pub stderr: String,
+    /// Steps used: instructions executed, plus the declared cost of the host
+    /// capability calls among them ([`HostCap::cost`](crate::HostCap::cost)).
     pub steps: usize,
     pub halted: bool,
     pub stack: Vec<Value>,
@@ -1637,5 +1682,49 @@ mod cap_prefix_tests {
         assert_eq!(slots.get(&3), Some(&Value::Int(30)));
         assert_eq!(slots.get(&60_000), Some(&Value::Int(99)));
         assert_eq!(slots.keys_sorted(), vec![0, 3, 60_000]);
+    }
+}
+
+/// Drop `values`, the cycle collector's garbage. A container that is about
+/// to be freed (nothing else holds it) has its contents moved onto a work
+/// list first; a shared container just loses one reference.
+pub fn drop_values(values: Vec<Value>) {
+    use std::rc::Rc;
+    let mut work = values;
+    while let Some(v) = work.pop() {
+        match v {
+            Value::Array(a) | Value::Vector(a) | Value::Set(a) => {
+                if let Ok(cell) = Rc::try_unwrap(a) {
+                    work.extend(cell.into_inner());
+                }
+            }
+            Value::List(l) => {
+                if let Ok(cell) = Rc::try_unwrap(l) {
+                    work.extend(cell.into_inner());
+                }
+            }
+            Value::Map(m) => {
+                if let Ok(cell) = Rc::try_unwrap(m) {
+                    work.extend(cell.into_inner().into_values());
+                }
+            }
+            Value::Cell(c) => {
+                if let Ok(cell) = Rc::try_unwrap(c) {
+                    work.push(cell.into_inner());
+                }
+            }
+            Value::Func(f) => {
+                if let Ok(f) = Rc::try_unwrap(f) {
+                    work.extend(f.captured);
+                }
+            }
+            Value::Record(r) => {
+                if let Ok(r) = Rc::try_unwrap(r) {
+                    r.gc_clear(&mut work);
+                }
+            }
+            Value::Tuple(t) => work.extend(t),
+            other => drop(other),
+        }
     }
 }
