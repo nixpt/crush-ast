@@ -133,7 +133,7 @@ impl HostCap for FsReadChunkCap {
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
         let id = id_arg("fs.read_chunk", &args, 0)?;
         let max_bytes = match &args[1] {
-            Value::Int(n) if *n > 0 => (*n as usize).min(16 * 1024 * 1024),
+            Value::Int(n) if *n > 0 => (*n).min(16 * 1024 * 1024) as usize,
             other => {
                 return Err(format!(
                     "fs.read_chunk: max_bytes must be a positive int, got {other}"

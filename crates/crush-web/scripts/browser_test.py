@@ -83,6 +83,11 @@ def main(site):
         failures.append(f"lowered @python block: {lowered}")
     if refused["ok"] or "class definitions" not in refused.get("error", ""):
         failures.append(f"unlowerable @python block was not refused: {refused}")
+    # Numbers of 2^32 and up don't wrap to small ones (wasm32's usize is 32 bits).
+    big = data["bigNumbers"]
+    want_big = "out of range\nout of range\nhello\n[]\n[]\n[[1, 2, 3]]\n[l1, l2]\n[l1, l2]\n6\n0\n"
+    if not big["ok"] or big["output"] != want_big:
+        failures.append(f"numbers past 2^32: {big}")
     # #534: a session granted `fs` runs (it used to abort with "unreachable"),
     # and `fs.stat`'s modified time is the browser's clock, not a constant.
     fs_run = data["fsSession"]
@@ -99,6 +104,19 @@ def main(site):
                 f"fs.stat modified {modified} is not the browser clock "
                 f"({fs_run['before'] // 1000}..{fs_run['after'] // 1000})"
             )
+    # Source nested too deeply, or chained too long, is refused, and the module
+    # survives it.
+    for i, case in enumerate(data["deep"]):
+        if case.get("thrown") or case["ok"] or not (
+            "maximum nesting depth" in case["error"] or "is too long (limit 1000)" in case["error"]
+        ):
+            failures.append(f"deeply nested source {i} was not refused: {case}")
+        if case["after"].get("output") != "1\n":
+            failures.append(f"the module is unusable after deeply nested source {i}: {case['after']}")
+    if data["nested"].get("output") != "1\n":
+        failures.append(f"200 nested parentheses did not run: {data['nested']}")
+    if data["chained"].get("output") != "900\n":
+        failures.append(f"chains of 900 did not run: {data['chained']}")
     for f in failures:
         print("FAIL", f, file=sys.stderr)
     print("PASS" if not failures else f"{len(failures)} failure(s)", file=sys.stderr)
