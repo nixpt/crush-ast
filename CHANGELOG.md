@@ -11,10 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.80] - 2026-12-30
+
 - fix(vm): an extra argument to the array built-ins `push`, `append`, `arr_get` or `arr_set` is an
   arity error (#702). The scheduler and PortableVm silently dropped it, so `xs.push(2, 3)` gave
   `[1, 2]`. FastVM and the JIT report the same arity error instead of treating the call as an
   unknown host capability. Push one value per call.
+- fix(vm): an array built-in refuses a wrong argument count (#702)
 
 ## [0.15.79] - 2026-12-30
 
