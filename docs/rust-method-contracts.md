@@ -33,7 +33,7 @@ registration or host denial is a host error, never an allowlisted language limit
 | `trim` | 1 | proven str/String → borrowed str | `str.trim`, SDK | Shared text kernel on all three; source borrowed-view restrictions retained | xps-13, xps-7 |
 | `replace` | 3 | proven str/String receiver, string pattern/replacement → String | `str.replace`, core cap registry | Shared string-pattern kernel on all three; char/other patterns refused | xps-13 |
 | `to_string` | 1 | known supported scalar/string → String | `conv.text(value, "rust")`, core cap registry | Existing shared text conversion path on all three; unknown/sequence receivers refused | xps-13, xps-7 |
-| `abs` | 1 | signed integer → same width, or float → same float type | `rust.num`, SDK | Shared width-aware wrapping signed integer abs / f64 abs; generic math.abs stays Float | xps-13, xps-8 |
+| `abs` | 1 | signed integer → same width, or float → same float type | `rust.num`, SDK | Shared width-aware wrapping signed integer abs / f64 abs; generic math.abs keeps an Int an Int (checked) and a float a Float | xps-13, xps-8 |
 | `sqrt` | 1 | f32/f64 → same float type | `rust.num`, SDK | Shared proven f64 kernel on all three; f32 unsupported | xps-13 |
 | `floor` | 1 | f32/f64 → same float type | `rust.num`, SDK | Shared proven f64 kernel on all three | xps-13 |
 | `ceil` | 1 | f32/f64 → same float type | `rust.num`, SDK | Shared proven f64 kernel on all three, including signed zero | xps-13 |
@@ -63,10 +63,13 @@ refuses them until pattern-specific adapters exist.
 
 Both core and SDK string operations use Rust's `str` methods: Unicode casing, Unicode trim,
 and substring matching/replacement (including empty patterns). `str.starts_with` and `str.ends_with` return Bool on every engine (#511; they
-returned Int(0/1) before). The `str.contains` SDK handler still returns
-Int(0/1); the core `str.contains` builtin returns Bool and shadows it. Core `str.replace` also shadows its SDK handler.
-Math operations accept numbers or parseable strings through `get_float`
-and return Float. Wrong arity is checked by host dispatch; adapters must preserve
+returned Int(0/1) before). `str.contains` returns Bool too, from the core builtin
+and from the SDK handler called directly (#532); the core builtin shadows the SDK
+handler, as core `str.replace` does. Math operations accept numbers or parseable
+strings. A float or string argument gives a Float. An int argument to `math.abs`,
+`floor`, `ceil`, `round` (in the shared kernel) and `trunc`, `min`, `max` (in the
+SDK) stays an Int, exact above 2^53; `math.abs(i64::MIN)` reports arithmetic
+overflow (#797). Wrong arity is checked by host dispatch; adapters must preserve
 canonical missing-argument/type errors rather than unchecked indexing.
 
 All admitted methods call `crush-vm::rust_methods_core`. SDK adapters retain
