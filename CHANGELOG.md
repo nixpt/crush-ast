@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.77] - 2026-12-30
+
+- chore(milestones): statuses back in the summary; crush-lang-python/js on crates.io
+
 ## [0.15.76] - 2026-12-30
 
 - test(sdk): pin struct method names against array member calls (#435)
