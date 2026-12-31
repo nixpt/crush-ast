@@ -67,6 +67,11 @@ impl<'a> CapGate<'a> {
         }
     }
 
+    /// Whether `cap` is listed in the program's manifest `permissions`.
+    pub(crate) fn is_declared(&self, cap: &str) -> bool {
+        self.declared.contains(cap)
+    }
+
     /// [`crate::scheduler::check_cap_permitted`] for a computed name (no
     /// constant to cache under, e.g. a polyglot gate).
     pub(crate) fn check_name(&self, cap: &str) -> Result<(), VmError> {

@@ -31,7 +31,7 @@ fn read(fs: &FsSandbox, cap: &str, path: &Path) -> Result<String, String> {
 
 fn count_arg(cap: &str, v: &Value) -> Result<usize, String> {
     match v {
-        Value::Int(n) if *n >= 0 => Ok(*n as usize),
+        Value::Int(n) if *n >= 0 => Ok(crate::stdlib::saturating_usize(*n)),
         other => Err(format!("{cap}: expected a non-negative int, got {other}")),
     }
 }
