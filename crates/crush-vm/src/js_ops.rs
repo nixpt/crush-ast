@@ -1139,6 +1139,19 @@ mod tests {
         );
     }
 
+    /// Take a deeply nested array apart one level at a time: dropping it
+    /// whole recurses once per level, which overflows a test thread's stack
+    /// on aarch64 once the test is over.
+    fn unnest(mut v: Value) {
+        while let Value::Array(a) = v {
+            let inner = a.borrow_mut().pop();
+            match inner {
+                Some(next) => v = next,
+                None => break,
+            }
+        }
+    }
+
     #[test]
     fn join_refuses_deep_nesting_instead_of_overflowing() {
         // An array nested 5000 deep used to overflow the stack in `.join()`.
@@ -1146,8 +1159,9 @@ mod tests {
         for _ in 0..5000 {
             v = arr(vec![v]);
         }
-        let err = call("join", v, vec![]).unwrap_err().to_string();
+        let err = call("join", v.clone(), vec![]).unwrap_err().to_string();
         assert!(err.contains("nested more than 1024 deep"), "{err}");
+        unnest(v);
         // 100 deep is fine: [[[...[1]...]]].join() === '1'
         let mut ok = arr(vec![Value::Int(1)]);
         for _ in 0..100 {
