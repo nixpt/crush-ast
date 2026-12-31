@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
+  lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
+  the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
