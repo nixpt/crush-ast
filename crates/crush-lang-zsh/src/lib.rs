@@ -1,7 +1,7 @@
 pub mod analyzer;
 pub mod lowerer;
 pub mod parser;
-pub mod zshrs_parse;
+pub(crate) mod zshrs_parse;
 
 use crush_cast::Program;
 use crush_walker_core::{FeatureReport, Frontend, LowerCtx};
