@@ -261,6 +261,9 @@ fn main() {
                             "runtime"
                         };
                         eprint!("{}", crush_lang_sdk::theme::render_anyhow_error(&e, label));
+                        if let Some(hint) = quota_hint(&e) {
+                            eprintln!("  hint: {hint}");
+                        }
                     }
                     MessageFormat::Json => {
                         // The same records `crushc` emits for the same input
@@ -284,6 +287,19 @@ fn main() {
                                 JsonDiagnostic::CODE_IO,
                             )
                         };
+                        let diags = match quota_hint(&e) {
+                            Some(hint) => diags
+                                .into_iter()
+                                .map(|d| {
+                                    if d.hint.is_none() {
+                                        d.with_hint(hint)
+                                    } else {
+                                        d
+                                    }
+                                })
+                                .collect(),
+                            None => diags,
+                        };
                         eprint!(
                             "{}",
                             crush_lang_sdk::theme::render_diagnostics_ndjson(&diags)
@@ -294,6 +310,29 @@ fn main() {
             }
         }
     }
+}
+
+/// A run stopped by one of the quotas `crush-run` sets by default names the
+/// flag that raises it (#723): the bare "instruction quota exceeded
+/// (1000000)" left people to find `--max-steps` in `--help`.
+fn quota_hint(e: &anyhow::Error) -> Option<&'static str> {
+    // Match the VM's own quota errors, never message text: a program's own
+    // `throw "instruction quota exceeded"` must not get the hint (#737 review).
+    e.chain().find_map(|cause| {
+        let vm = match cause.downcast_ref::<crush_lang_sdk::RuntimeError>() {
+            Some(crush_lang_sdk::RuntimeError::Vm(vm)) => vm,
+            _ => cause.downcast_ref::<crush_vm::VmError>()?,
+        };
+        match vm {
+            crush_vm::VmError::StepQuota(_) => {
+                Some("raise the step limit with --max-steps N, or --max-steps unlimited")
+            }
+            crush_vm::VmError::WallTimeQuota(_) => {
+                Some("raise the time limit with --max-wall-ms MS, or --max-wall-ms unlimited")
+            }
+            _ => None,
+        }
+    })
 }
 
 /// The program can request capabilities this run doesn't grant, found before

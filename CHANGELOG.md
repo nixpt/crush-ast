@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.88] - 2026-12-30
+
+- fix(crush-run): a quota error names the flag that raises it (#723)
+
 ## [0.15.87] - 2026-12-30
 
 ### Changed
