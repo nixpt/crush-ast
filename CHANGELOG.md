@@ -11,11 +11,14 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.79] - 2026-12-30
+
 - fix(sdk): maps returned by host caps print in the same key order on every run (#770): the
   `ai_native.*`, `concurrency_native.*` and `dom_native.*` stubs (`ok`, `kind`, `echo`, as the
   AOT stubs already do), `net.http_request` results and their `headers` (as the server sent them),
   `db.query` rows (column order) and `text_as_value` (order of the text). They were built through a
   `HashMap`, whose order changes from run to run.
+- fix(sdk): host cap result maps keep a fixed key order
 
 ## [0.15.78] - 2026-12-30
 
