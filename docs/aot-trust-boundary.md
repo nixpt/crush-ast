@@ -15,17 +15,12 @@ Crush to contain it.
 
 There are two reasons.
 
-1. **Capabilities are not checked yet.** CVM1 checks every capability use
-   against the program's manifest and the run's grants before dispatch. The
-   AOT backends do not read the manifest, so the capabilities an AOT backend
-   does compile are called whether or not they were declared or granted.
-   For the Rust backend that set is small today: stdio (`io.read`,
-   `io.read_line`, `io.print`, `io.eprint`, `io.write`) plus pure
-   math/string/array helpers; any other capability is refused at compile
-   time as unsupported. The C backends were not checked for this note.
-   Closing the gap is tracked in #473 (ruling 26: AOT enforces the same
-   capability checks as CVM1). Until then, treat AOT native code as running
-   with the authority of the process that loads it.
+1. **Only the manifest is checked, and only at compile time.** A program that
+   calls a capability its manifest does not declare is refused before any code
+   is generated (#473), as CVM1 refuses the call with `CapNotDeclared`. The
+   run's grants (`Quotas::allowed_caps`), step quotas and wall-clock limits are
+   not applied to the compiled code: treat it as running with the authority of
+   the process that loads it.
 2. **The native toolchain is part of the trusted base.** The Rust backend
    hands generated source to `rustc`; the C backend hands it to `gcc` or
    `clang`. That happens at build time, so compiling an untrusted program
@@ -33,8 +28,7 @@ There are two reasons.
    in those compilers exist: an Anthropic research post (2026-12-02) reports
    logic bugs in `rustc` that let it accept safe Rust with undefined
    behaviour. A compiled `.so` inherits whatever such bugs apply to the code
-   it was built from. Even with #473 fixed, capability checks inside native
-   code are only as strong as the compiler that built them.
+   it was built from. The compile-time manifest check does not change that.
 
 ## What a program can and cannot steer in the emitted Rust
 

@@ -1,0 +1,14 @@
+// Function call and return in a loop.
+fn step(acc, i) {
+    return (acc + i) % 65521;
+}
+
+fn main() {
+    let i = 0;
+    let acc = 1;
+    while i < 100000 {
+        acc = step(acc, i);
+        i = i + 1;
+    }
+    print(acc);
+}

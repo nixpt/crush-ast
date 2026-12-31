@@ -65,6 +65,11 @@ impl AotcCompiler {
         program
             .refuse_green_task("crush-aotc")
             .map_err(anyhow::Error::msg)?;
+        // #473: the manifest check CVM1 makes, before any C is generated.
+        let undeclared = program.undeclared_cap_calls();
+        if !undeclared.is_empty() {
+            anyhow::bail!("crush-aotc cannot compile: {}", undeclared.join("; "));
+        }
         let mut out = String::with_capacity(8192);
 
         // Emit header

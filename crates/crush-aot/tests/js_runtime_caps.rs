@@ -20,6 +20,7 @@ const PROGRAMS: &[&str] = &[
     "ops_strict_eq",
     "inspect_array",
     "inspect_object",
+    "str_length_utf16",
 ];
 
 fn have_gcc() -> bool {

@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 
 use crate::bytecode::{self, *};
-use crate::caps::capabilities;
 use crate::host::HostCaps;
+use crate::host_cost::charge;
 use crate::vm::{
     Frame, GreenThread, LangFailurePhase, Quotas, Value, VmError, VmResult, WaitState,
 };
@@ -486,8 +486,10 @@ pub(crate) enum StepAction {
     Jump,
     /// Spawn a new green thread for this function name.
     Spawn(String, Vec<Value>),
-    /// Main thread halted.
-    Finish(VmResult),
+    /// Main thread halted. Boxed: every step returns a `StepAction`, and an
+    /// inline `VmResult` made each one several times larger to move (perf
+    /// audit).
+    Finish(Box<VmResult>),
     /// Thread finished (RET on non-entry frame → pop; on entry → done).
     Done(Option<Value>),
     /// Join the innermost runtime scope frame (#176): block until its
@@ -643,6 +645,7 @@ fn run_from(
     mut err_sink: Option<&mut dyn FnMut(&str)>,
     start: Option<(&str, Vec<Value>)>,
 ) -> Result<VmResult, VmError> {
+    let _cycles = crate::cycles::RunEnd::start();
     // COSM K1.4: the program's Kinds, built (or refused, see `cosm_gate`)
     // before anything runs.
     let kinds = crate::cosm_rt::KindTable::load(program)?;
@@ -671,12 +674,8 @@ fn run_from(
             return_value: None,
         });
     }
-    let declared: std::collections::HashSet<&str> = program
-        .manifest
-        .permissions
-        .iter()
-        .map(|s| s.as_str())
-        .collect();
+    // Load-time verdicts for CAP_CALL (see `cap_gate`).
+    let gate = crate::cap_gate::CapGate::new(program, quotas, host_caps);
 
     let func_entry: HashMap<&str, usize> = program
         .manifest
@@ -684,6 +683,27 @@ fn run_from(
         .iter()
         .map(|(k, v)| (k.as_str(), v.entry))
         .collect();
+
+    // `CALL`'s operand is a const-pool index naming the function: resolve
+    // every const to its entry once, so a call is an index instead of a
+    // string hash (perf audit).
+    let const_entry: Vec<Option<usize>> = program
+        .consts
+        .iter()
+        .map(|c| func_entry.get(c.as_str()).copied())
+        .collect();
+
+    let ctx = StepCtx {
+        code,
+        n,
+        program,
+        quotas,
+        gate: &gate,
+        host_caps,
+        func_entry: &func_entry,
+        const_entry: &const_entry,
+        kinds: &kinds,
+    };
 
     let start_ip = program
         .manifest
@@ -768,6 +788,14 @@ fn run_from(
                                 Err(e) => crate::transcript::CapOutcome::Error(e),
                             },
                         );
+                        // Its fixed cost was charged when the call started.
+                        let mapped = mapped.and_then(|val| {
+                            if let Some(handler) = host_caps.and_then(|h| h.get(&cap_name)) {
+                                let cost = handler.cost().for_result(&val);
+                                charge(&mut threads[current].steps, 0, cost, quotas)?;
+                            }
+                            Ok(val)
+                        });
                         match mapped {
                             Ok(val) => threads[current].stack.push(val),
                             Err(err) => {
@@ -852,8 +880,11 @@ fn run_from(
         if ip >= n {
             return Err(VmError::TruncatedInstruction(ip));
         }
-        let isize =
-            bytecode::instruction_size(code[ip]).ok_or(VmError::UnknownOpcode(code[ip], ip))?;
+        // `let … else`, not `ok_or(VmError::…)`: the eager form built and
+        // dropped a `VmError` on every step (perf audit).
+        let Some(isize) = bytecode::instruction_size(code[ip]) else {
+            return Err(VmError::UnknownOpcode(code[ip], ip));
+        };
         if ip + isize > n {
             return Err(VmError::TruncatedInstruction(ip));
         }
@@ -869,6 +900,10 @@ fn run_from(
         {
             crate::wall::check(deadline, limit_ms)?;
         }
+        // Prototype cycle collector: a safepoint between instructions.
+        if crate::cycles::due(wall_ticks) {
+            crate::cycles::collect();
+        }
         // CRUSH-165 hook: the scheduler's one instruction-dispatch point.
         #[cfg(feature = "transcript")]
         crate::transcript::active::instruction(ip, &code[ip..next_ip]);
@@ -876,34 +911,52 @@ fn run_from(
         // Borrow ends when execute_one returns — index access is safe in the match below.
         let action = execute_one(
             &mut threads[current],
-            code,
+            &ctx,
             ip,
             next_ip,
-            n,
-            program,
-            quotas,
-            &declared,
-            host_caps,
-            &func_entry,
             &mut shared_out_parts,
             &mut shared_out_len,
             &mut shared_err_parts,
-            &kinds,
         );
         // Before acting on an error: what the program printed so far still goes out.
         // Stream from the shared buffer so worker thread output appears live too.
-        if let Some(sink) = sink.as_deref_mut() {
+        if shared_out_parts.len() > streamed
+            && let Some(sink) = sink.as_deref_mut()
+        {
             for part in &shared_out_parts[streamed..] {
                 sink(part);
             }
             streamed = shared_out_parts.len();
         }
-        if let Some(err_sink) = err_sink.as_deref_mut() {
+        if shared_err_parts.len() > streamed_err
+            && let Some(err_sink) = err_sink.as_deref_mut()
+        {
             for part in &shared_err_parts[streamed_err..] {
                 err_sink(part);
             }
             streamed_err = shared_err_parts.len();
         }
+        // The common case (perf audit): the instruction fell through or set
+        // `ip` itself. Skip the fault, task-finish and spawn handling below.
+        // (Matched by value: testing it with `matches!` and dropping it cost
+        // an out-of-line `StepAction` drop on every step.)
+        let action = match action {
+            Ok(StepAction::Continue) => {
+                threads[current].ip = next_ip;
+                None
+            }
+            Ok(StepAction::Jump) => None,
+            other => Some(other),
+        };
+        let Some(action) = action else {
+            slice_remaining -= 1;
+            if slice_remaining == 0 || threads[current].yielded {
+                threads[current].yielded = false;
+                current = (current + 1) % threads.len();
+                slice_remaining = SLICE_SIZE;
+            }
+            continue;
+        };
         // CRUSH-369: a catchable fault raised with a try handler active in this
         // thread becomes a caught `Value::Error` instead of aborting the run —
         // the same unwind a `THROW` would do (shared with PortableVm).
@@ -992,7 +1045,7 @@ fn run_from(
                 threads[current].stack.push(Value::Handle(new_id));
             }
             StepAction::Finish(result) => {
-                return Ok(result);
+                return Ok(*result);
             }
             StepAction::ParkCap {
                 cap_name,
@@ -1118,25 +1171,45 @@ fn run_from(
     }
 }
 
+/// What every step of one run reads and never changes, passed to
+/// [`execute_one`] as one reference instead of nine arguments (perf audit:
+/// the argument shuffling was a measurable share of each step).
+struct StepCtx<'a> {
+    code: &'a [u8],
+    n: usize,
+    program: &'a crate::bytecode::Program,
+    quotas: &'a Quotas,
+    /// Load-time verdicts for `CAP_CALL` (see `cap_gate`).
+    gate: &'a crate::cap_gate::CapGate<'a>,
+    host_caps: Option<&'a HostCaps>,
+    func_entry: &'a HashMap<&'a str, usize>,
+    /// `CALL`'s target for each const-pool entry that names a function.
+    const_entry: &'a [Option<usize>],
+    kinds: &'a crate::cosm_rt::KindTable,
+}
+
 /// Execute one instruction on the given thread. Returns the action for the
 /// scheduler to handle.
-#[allow(clippy::too_many_arguments)]
 fn execute_one(
     thread: &mut GreenThread,
-    code: &[u8],
+    ctx: &StepCtx<'_>,
     ip: usize,
     next_ip: usize,
-    n: usize,
-    program: &crate::bytecode::Program,
-    quotas: &Quotas,
-    declared: &std::collections::HashSet<&str>,
-    host_caps: Option<&HostCaps>,
-    func_entry: &HashMap<&str, usize>,
     shared_out_parts: &mut Vec<String>,
     shared_out_len: &mut usize,
     shared_err_parts: &mut Vec<String>,
-    kinds: &crate::cosm_rt::KindTable,
 ) -> Result<StepAction, VmError> {
+    let StepCtx {
+        code,
+        n,
+        program,
+        quotas,
+        gate,
+        host_caps,
+        func_entry,
+        const_entry,
+        kinds,
+    } = *ctx;
     // Convenience aliases for thread state
     let stack = &mut thread.stack;
     let call_stack = &mut thread.call_stack;
@@ -1151,7 +1224,12 @@ fn execute_one(
     let captures = &mut thread.captures;
 
     macro_rules! pop {
-        () => {{ stack.pop().ok_or(VmError::StackUnderflow)? }};
+        () => {{
+            match stack.pop() {
+                Some(v) => v,
+                None => return Err(VmError::StackUnderflow),
+            }
+        }};
     }
     macro_rules! push {
         ($v:expr) => {{
@@ -1387,7 +1465,7 @@ fn execute_one(
             let a = pop!();
             // No size check here: `max_output` bounds what is *printed*, not what is built
             // (CRUSH-186), and `str.concat` has no limit either. A memory quota is CRUSH-181.
-            let joined = format!("{}{}", a.as_text(), b.as_text());
+            let joined = crate::arithmetic::concat_values(a, &b);
             push!(Value::Str(joined));
         }
         ADD | SUB | MUL | DIV | MOD | LT | GT | LE | GE => {
@@ -1709,6 +1787,10 @@ fn execute_one(
                     let len = arr_rc.borrow().len();
                     push!(Value::Int(len as i64));
                 }
+                Value::Map(map_rc) => {
+                    let len = map_rc.borrow().len();
+                    push!(Value::Int(len as i64));
+                }
                 // CRUSH-114 / CRUSH-467 (#632): len() accepts strings (character
                 // length, shared with str.len and every other backend via crate::str_len).
                 Value::Str(s) => {
@@ -1716,7 +1798,7 @@ fn execute_one(
                 }
                 other => {
                     return Err(VmError::TypeError {
-                        expected: "array or string",
+                        expected: "array, map, or string",
                         got: other.type_name(),
                     });
                 }
@@ -1810,13 +1892,10 @@ fn execute_one(
         }
         LOAD => {
             let slot = u16::from_be_bytes(code[ip + 1..ip + 3].try_into().unwrap());
-            let v = call_stack
-                .last()
-                .unwrap()
-                .memory
-                .get(&slot)
-                .ok_or(VmError::UninitSlot(slot))?
-                .clone();
+            let Some(v) = call_stack.last().unwrap().memory.get(&slot) else {
+                return Err(VmError::UninitSlot(slot));
+            };
+            let v = v.clone();
             push!(v);
         }
         STORE => {
@@ -1852,26 +1931,27 @@ fn execute_one(
         CAP_CALL => {
             let idx = u16::from_be_bytes(code[ip + 1..ip + 3].try_into().unwrap()) as usize;
             let argc = code[ip + 3] as usize;
-            let cap = program
+            let cap: &str = program
                 .consts
                 .get(idx)
                 .ok_or(VmError::ConstOutOfRange(idx))?
-                .clone();
+                .as_str();
             let mut args = Vec::with_capacity(argc);
             for _ in 0..argc {
                 args.push(pop!());
             }
             args.reverse();
-            if crate::cosm_rt::is_text_cap(&cap) {
+            if gate.is_text(idx, cap) {
                 for a in args.iter_mut() {
                     if let Some(text) = render_hooked!(a) {
                         *a = text;
                     }
                 }
             }
-            if crate::cosm_rt::is_index_cap(&cap, &args) {
-                let access = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)
-                    .and_then(|()| crate::cosm_rt::index_cap(&cap, &args));
+            if gate.maybe_index(idx, cap) && crate::cosm_rt::is_index_cap(cap, &args) {
+                let access = gate
+                    .check(idx, cap)
+                    .and_then(|()| crate::cosm_rt::index_cap(cap, &args));
                 // CRUSH-165 hook: an index cap's outcome.
                 #[cfg(feature = "transcript")]
                 crate::transcript::active::cap(
@@ -1899,10 +1979,11 @@ fn execute_one(
                 }
                 return Ok(StepAction::Continue);
             }
-            let args = crate::cosm_rt::cap_args(&cap, args)?;
+            let args = crate::cosm_rt::cap_args(cap, args)?;
             if cap == "parallel_map" {
                 // Needs the program to start workers, so it isn't in dispatch_cap.
-                let mapped = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas)
+                let mapped = gate
+                    .check(idx, cap)
                     .and_then(|()| parallel_map(program, quotas, &args));
                 // CRUSH-165 hook: parallel_map's results (its workers aren't transcribed).
                 #[cfg(feature = "transcript")]
@@ -1930,8 +2011,8 @@ fn execute_one(
                     crate::block_capture::emit(captures, out_parts, output);
                 }
                 push!(results);
-            } else if !capabilities().contains_key(cap.as_str())
-                && let Some(handler) = host_caps.and_then(|h| h.get(&cap))
+            } else if !gate.is_builtin(idx, cap)
+                && let Some(handler) = gate.handler(idx, cap)
             {
                 // Non-blocking host capability path (Track A): start_async may
                 // return Pending so this green thread parks instead of blocking
@@ -1939,7 +2020,7 @@ fn execute_one(
                 #[cfg(feature = "transcript")]
                 let recorded_args = args.clone();
                 #[allow(clippy::question_mark)]
-                if let Err(e) = check_cap_permitted(&cap, declared.contains(cap.as_str()), quotas) {
+                if let Err(e) = gate.check(idx, cap) {
                     #[cfg(feature = "transcript")]
                     crate::transcript::active::cap(
                         &cap,
@@ -1953,7 +2034,7 @@ fn execute_one(
                     && args.len() != expected
                 {
                     let e = VmError::CapArity {
-                        cap: cap.clone(),
+                        cap: cap.to_string(),
                         expected,
                         got: args.len(),
                     };
@@ -1977,9 +2058,21 @@ fn execute_one(
                         return Err(e);
                     }
                 };
+                // Before the call: one the budget can't cover never runs.
+                let cost = handler.cost();
+                #[allow(clippy::question_mark)]
+                if let Err(e) = charge(&mut thread.steps, 0, u64::from(cost.fixed), quotas) {
+                    #[cfg(feature = "transcript")]
+                    crate::transcript::active::cap(
+                        cap,
+                        &recorded_args,
+                        crate::transcript::CapOutcome::Error(&e),
+                    );
+                    return Err(e);
+                }
                 match handler.start_async(args, deadline_ms) {
                     crate::host::HostCapPoll::Ready(res) => {
-                        let mapped = map_host_cap_result(&cap, quotas.max_wall_time_ms, res);
+                        let mapped = map_host_cap_result(cap, quotas.max_wall_time_ms, res);
                         #[cfg(feature = "transcript")]
                         crate::transcript::active::cap(
                             &cap,
@@ -1989,11 +2082,13 @@ fn execute_one(
                                 Err(e) => crate::transcript::CapOutcome::Error(e),
                             },
                         );
-                        push!(mapped?);
+                        let value = mapped?;
+                        charge(&mut thread.steps, 0, cost.for_result(&value), quotas)?;
+                        push!(value);
                     }
                     crate::host::HostCapPoll::Pending { op, wake_at } => {
                         return Ok(StepAction::ParkCap {
-                            cap_name: cap,
+                            cap_name: cap.to_string(),
                             #[cfg(feature = "transcript")]
                             recorded_args,
                             op,
@@ -2006,14 +2101,15 @@ fn execute_one(
                 #[cfg(feature = "transcript")]
                 let recorded_args = args.clone();
                 let result = dispatch_cap(
-                    &cap,
+                    cap,
                     args,
-                    declared,
+                    gate.check(idx, cap),
                     quotas,
                     out_parts,
                     out_len,
                     err_parts,
-                    host_caps,
+                    gate.builtin_spec(idx, cap),
+                    gate.handler(idx, cap),
                     captures,
                     call_stack.len(),
                 );
@@ -2031,14 +2127,11 @@ fn execute_one(
         }
         CALL => {
             let idx = u16::from_be_bytes(code[ip + 1..ip + 3].try_into().unwrap()) as usize;
-            let fname = program
-                .consts
-                .get(idx)
-                .ok_or(VmError::ConstOutOfRange(idx))?;
-            let entry = func_entry
-                .get(fname.as_str())
-                .copied()
-                .ok_or_else(|| VmError::UnknownFunction(fname.clone()))?;
+            let entry = match const_entry.get(idx) {
+                Some(Some(entry)) => *entry,
+                Some(None) => return Err(VmError::UnknownFunction(program.consts[idx].clone())),
+                None => return Err(VmError::ConstOutOfRange(idx)),
+            };
             if call_stack.len() >= quotas.max_call_depth {
                 return Err(VmError::CallDepthQuota(quotas.max_call_depth));
             }
@@ -2065,15 +2158,15 @@ fn execute_one(
                 captured.push(pop!());
             }
             captured.reverse();
-            push!(Value::Func(std::rc::Rc::new(crate::vm::FuncValue {
+            push!(Value::new_func(crate::vm::FuncValue {
                 name: fname.clone(),
                 arity,
                 captured,
-            })));
+            }));
         }
         CELL_NEW => {
             let v = pop!();
-            push!(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(v))));
+            push!(Value::new_cell(v));
         }
         CELL_GET => {
             let c = crate::vm::cell(&pop!())?;
@@ -2214,8 +2307,9 @@ fn execute_one(
             // exo-light: derived from the CapabilitySet). No grant → refuse, loudly.
             // The gate is a capability like any other: declared in the manifest (the compiler
             // declares it for every block) and inside the embedder's `allowed_caps` (CRUSH-226).
+            let gate_check = gate;
             let gate = polyglot_gate_name(lang);
-            check_cap_permitted(&gate, declared.contains(gate.as_str()), quotas)?;
+            gate_check.check_name(&gate)?;
             if host_caps.map(|h| h.get(&gate).is_none()).unwrap_or(true) {
                 return Err(VmError::UnknownCap(format!(
                     "@{lang} requires the '{gate}' capability (run with --polyglot to grant it); refusing to spawn"
@@ -2231,7 +2325,13 @@ fn execute_one(
             // built-in `SubprocessExecutor`. Every green task shares this
             // `host_caps`, so spawned tasks use the same executor.
             let outputs = crate::lang_exec::declared_outputs(&spec);
+            let grants = crate::lang_exec::effective_grants(
+                host_caps,
+                |name| gate_check.is_declared(name),
+                quotas,
+            );
             let request = crate::lang_exec::PolyglotRequest {
+                grants: &grants,
                 lang,
                 code: code_str,
                 vars: &env_vars,
@@ -2657,14 +2757,14 @@ fn execute_one(
             return Ok(StepAction::ScopeJoin { drain: true });
         }
         HALT => {
-            return Ok(StepAction::Finish(VmResult {
+            return Ok(StepAction::Finish(Box::new(VmResult {
                 output: out_parts.concat(),
                 stderr: err_parts.concat(),
                 steps: thread.steps,
                 halted: true,
                 stack: stack.clone(),
                 return_value: None,
-            }));
+            })));
         }
         _ => return Err(VmError::UnknownOpcode(opcode, ip)),
     }
@@ -2892,18 +2992,22 @@ pub(crate) fn parallel_map_counted(
 fn dispatch_cap(
     cap: &str,
     args: Vec<Value>,
-    declared: &std::collections::HashSet<&str>,
+    // The caller's verdict for `cap` (`CapGate::check`), made before the call.
+    permitted: Result<(), VmError>,
     quotas: &Quotas,
     out_parts: &mut Vec<String>,
     out_len: &mut usize,
     err_parts: &mut Vec<String>,
-    host_caps: Option<&HostCaps>,
+    // `cap`'s VM built-in spec and host handler, looked up by the caller
+    // (`CapGate::builtin_spec`, `CapGate::handler`).
+    builtin: Option<&'static crate::caps::CapabilitySpec>,
+    handler: Option<&dyn crate::host::HostCap>,
     captures: &mut Vec<crate::block_capture::OutputCapture>,
     call_depth: usize,
 ) -> Result<Option<Value>, VmError> {
-    check_cap_permitted(cap, declared.contains(cap), quotas)?;
+    permitted?;
 
-    if let Some(spec) = capabilities().get(cap) {
+    if let Some(spec) = builtin {
         if let Some(expected) = spec.argc
             && args.len() != expected
         {
@@ -2977,6 +3081,7 @@ fn dispatch_cap(
             "js.truthy" => Ok(Some(crate::js_ops::truthy(&args[0]))),
             "js.loose_eq" => crate::js_ops::loose_eq(&args[0], &args[1]).map(Some),
             "js.strict_eq" => crate::js_ops::strict_eq(&args[0], &args[1]).map(Some),
+            "js.length" => crate::js_ops::length(&args[0]).map(Some),
             "js.format" => crate::js_ops::format(&args).map(Some),
             "js.method" => crate::js_ops::method(&args).map(Some),
             "conv.text" => crate::num_text::text_as(&args[0], &args[1]).map(Some),
@@ -3093,9 +3198,7 @@ fn dispatch_cap(
         };
     }
 
-    if let Some(host) = host_caps
-        && let Some(handler) = host.get(cap)
-    {
+    if let Some(handler) = handler {
         let spec = handler.spec();
         if let Some(expected) = spec.argc
             && args.len() != expected
@@ -3138,6 +3241,9 @@ pub(crate) fn map_host_cap_result(
             timeout_ms,
             message,
         }) => Err(VmError::cap_timed_out(cap, timeout_ms, message)),
+        Err(crate::host::HostCapError::Network { message }) => {
+            Err(VmError::cap_network(cap, message))
+        }
         Err(crate::host::HostCapError::Exit(code)) => Err(VmError::Exit(code)),
     }
 }
@@ -3340,8 +3446,6 @@ mod wall_clock_limit_tests {
     #[test]
     fn unrepresentable_exec_lang_output_is_a_polyglot_error_not_unknown_cap() {
         use crate::vm::{LangFailurePhase, MapStore, Value, VmError};
-        use std::cell::RefCell;
-        use std::rc::Rc;
 
         let spec: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
             "lang": "javascript",
@@ -3355,16 +3459,9 @@ mod wall_clock_limit_tests {
         let mut issues = MapStore::new();
         issues.insert("out".to_string(), Value::Str("undefined".to_string()));
         let mut result = MapStore::new();
-        result.insert(
-            CRUSH_OUTPUT_ISSUE_KEY.to_string(),
-            Value::Map(Rc::new(RefCell::new(issues))),
-        );
-        let err = exec_lang_outputs(
-            &spec,
-            &Value::Map(Rc::new(RefCell::new(result))),
-            "javascript",
-        )
-        .expect_err("an unrepresentable output must be refused");
+        result.insert(CRUSH_OUTPUT_ISSUE_KEY.to_string(), Value::map_from(issues));
+        let err = exec_lang_outputs(&spec, &Value::map_from(result), "javascript")
+            .expect_err("an unrepresentable output must be refused");
         match &err {
             VmError::LangRuntimeError {
                 phase,
@@ -3390,12 +3487,8 @@ mod wall_clock_limit_tests {
 
         // Without an issue description (a protocol mismatch) the message
         // still names the output — never a silent null.
-        let err = exec_lang_outputs(
-            &spec,
-            &Value::Map(Rc::new(RefCell::new(MapStore::new()))),
-            "javascript",
-        )
-        .expect_err("a missing output must be refused");
+        let err = exec_lang_outputs(&spec, &Value::map_from(MapStore::new()), "javascript")
+            .expect_err("a missing output must be refused");
         assert!(
             err.to_string()
                 .contains("did not produce its declared output `out`"),
