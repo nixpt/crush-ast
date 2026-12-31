@@ -120,11 +120,11 @@ fn parallel_map_copies_captured_values_once_per_worker_thread() {
     let src = ".func main\n    RET\n.func get\n    STORE 0\n    STORE 1\n    LOAD 0\n    LOAD 1\n    ARR_GET\n    RET";
     let program = assemble(src, Some(&["parallel_map"]), None).expect("assembly");
     let table = Value::new_array((0..100_000).map(Value::Int).collect());
-    let f = Value::Func(std::rc::Rc::new(FuncValue {
+    let f = Value::new_func(FuncValue {
         name: "get".into(),
         arity: 1,
         captured: vec![table],
-    }));
+    });
     let items = Value::new_array((0..1000).map(|i| Value::Int(i * 7)).collect());
     let (_, results, rebuilds) =
         crate::scheduler::parallel_map_counted(&program, &Quotas::default(), &[items, f])
@@ -149,11 +149,11 @@ fn a_write_to_a_shared_captured_value_is_still_caught_per_item() {
     // push_to(seen, x): seen.push(x) — a captured array changed in place.
     let src = ".func main\n    RET\n.func push_to\n    STORE 0\n    STORE 1\n    LOAD 0\n    LOAD 1\n    ARR_PUSH\n    RET";
     let program = assemble(src, Some(&["parallel_map"]), None).expect("assembly");
-    let f = Value::Func(std::rc::Rc::new(FuncValue {
+    let f = Value::new_func(FuncValue {
         name: "push_to".into(),
         arity: 1,
         captured: vec![Value::new_array(vec![])],
-    }));
+    });
     let items = Value::new_array((0..50).map(Value::Int).collect());
     let e = crate::scheduler::parallel_map_counted(&program, &Quotas::default(), &[items, f])
         .unwrap_err();

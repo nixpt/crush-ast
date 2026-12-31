@@ -23,7 +23,7 @@
 //! statics, trait defaults, constructors, hooks) is treated as reachable — a
 //! safe over-approximation.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::bytecode::{self, OperandKind, Program};
 
@@ -38,6 +38,96 @@ struct FnFacts {
 /// reachable from its entry function (`manifest.entry`, else `main`; the
 /// whole program if neither exists). Errors on bytecode it cannot decode.
 pub fn capabilities_used(program: &Program) -> Result<BTreeSet<String>, String> {
+    Ok(walk(program, Roots::Entry)?
+        .into_values()
+        .flatten()
+        .collect())
+}
+
+/// [`capabilities_used`], grouped by the package that owns the code making
+/// each request (per-dependency limits, stage 2): the key is the package id
+/// from the program's COSM `fn_packages` (`pkg:<name>`, `dir:<label>`), or
+/// `None` for the root package, which also owns code before the first
+/// function. A request is attributed to the function whose code holds it, so
+/// a root closure that a dependency calls counts for the root. Packages
+/// whose reachable code requests nothing are left out.
+pub fn capabilities_used_by_package(
+    program: &Program,
+) -> Result<BTreeMap<Option<String>, BTreeSet<String>>, String> {
+    Ok(group_by_package(program, walk(program, Roots::Entry)?))
+}
+
+/// Like [`capabilities_used_by_package`], starting from `roots` (see
+/// [`capabilities_used_from_roots`]).
+pub fn capabilities_used_by_package_from_roots<'a>(
+    program: &Program,
+    roots: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeMap<Option<String>, BTreeSet<String>>, String> {
+    Ok(group_by_package(
+        program,
+        walk(program, Roots::Named(roots.into_iter().collect()))?,
+    ))
+}
+
+fn group_by_package(
+    program: &Program,
+    by_fn: BTreeMap<Option<String>, BTreeSet<String>>,
+) -> BTreeMap<Option<String>, BTreeSet<String>> {
+    let owners: HashMap<&str, &str> = program
+        .cosm
+        .iter()
+        .flat_map(|m| &m.fn_packages)
+        .map(|(f, p)| (f.as_str(), p.as_str()))
+        .collect();
+    let mut out: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
+    for (func, caps) in by_fn {
+        if caps.is_empty() {
+            continue;
+        }
+        let package = func
+            .as_deref()
+            .and_then(|f| owners.get(f))
+            .map(|p| p.to_string());
+        out.entry(package).or_default().extend(caps);
+    }
+    out
+}
+
+/// The capability names each reachable function's own code requests (see
+/// [`capabilities_used`] for what counts as reachable). `None` is the code
+/// before the first function. Every reachable function has an entry, empty
+/// when it requests nothing.
+pub fn capabilities_used_by_function(
+    program: &Program,
+) -> Result<BTreeMap<Option<String>, BTreeSet<String>>, String> {
+    walk(program, Roots::Entry)
+}
+
+/// Like [`capabilities_used`], but the walk starts at the named functions
+/// instead of the entry: a static check of a package, where each of its own
+/// functions is an entry point (a library's `pub fn`s) whether or not
+/// anything calls it. The prologue and the kind table are roots as always; a
+/// name the program has no function for is ignored.
+pub fn capabilities_used_from_roots<'a>(
+    program: &Program,
+    roots: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeSet<String>, String> {
+    Ok(walk(program, Roots::Named(roots.into_iter().collect()))?
+        .into_values()
+        .flatten()
+        .collect())
+}
+
+/// Where the reachability walk starts, besides the prologue and kind table.
+enum Roots<'a> {
+    Entry,
+    Named(Vec<&'a str>),
+}
+
+fn walk(
+    program: &Program,
+    roots: Roots<'_>,
+) -> Result<BTreeMap<Option<String>, BTreeSet<String>>, String> {
     let code = &program.code;
     let mut starts: Vec<(usize, &str)> = program
         .manifest
@@ -103,10 +193,15 @@ pub fn capabilities_used(program: &Program) -> Result<BTreeSet<String>, String> 
     let functions: HashSet<&str> = starts.iter().map(|(_, name)| *name).collect();
     let entry = program.manifest.entry.as_deref().unwrap_or("main");
     let mut todo: Vec<Option<&str>> = vec![None];
-    if functions.contains(entry) {
-        todo.push(Some(entry));
-    } else {
-        todo.extend(functions.iter().map(|name| Some(*name)));
+    match roots {
+        Roots::Entry if functions.contains(entry) => todo.push(Some(entry)),
+        Roots::Entry => todo.extend(functions.iter().map(|name| Some(*name))),
+        Roots::Named(names) => todo.extend(
+            names
+                .iter()
+                .filter_map(|name| functions.get(name))
+                .map(|name| Some(*name)),
+        ),
     }
     // Everything a Kind can run (see the module docs).
     if let Some(module) = program.kind_table() {
@@ -117,13 +212,15 @@ pub fn capabilities_used(program: &Program) -> Result<BTreeSet<String>, String> 
         }
     }
     let mut seen: HashSet<Option<&str>> = HashSet::new();
-    let mut used = BTreeSet::new();
+    let mut used: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
     while let Some(func) = todo.pop() {
         if !seen.insert(func) {
             continue;
         }
         let Some(f) = facts.get(&func) else { continue };
-        used.extend(f.caps.iter().cloned());
+        used.entry(func.map(str::to_string))
+            .or_default()
+            .extend(f.caps.iter().cloned());
         for name in f.calls.iter().chain(&f.strings) {
             if let Some(name) = functions.get(name.as_str()) {
                 todo.push(Some(*name));
@@ -188,7 +285,7 @@ fn kind_table_functions(module: &crush_cosm::CosmModule) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::capabilities_used;
+    use super::{capabilities_used, capabilities_used_from_roots};
     use crate::assembler::assemble;
 
     fn used(asm: &str) -> Vec<String> {
@@ -216,6 +313,30 @@ mod tests {
     RET
 "#;
         assert_eq!(used(asm), ["fs.cat", "io.print"]);
+    }
+
+    #[test]
+    fn a_named_root_is_walked_though_nothing_calls_it() {
+        let asm = r#"
+.func main
+    PUSH_STR "x"
+    CAP_CALL "io.print" 1
+    HALT
+.func uncalled
+    CAP_CALL "net.http_get" 0
+    RET
+.func other
+    CAP_CALL "time.now" 0
+    RET
+"#;
+        assert_eq!(used(asm), ["io.print"]);
+        let program = assemble(asm, None, None).expect("assemble");
+        let rooted: Vec<String> = capabilities_used_from_roots(&program, ["uncalled", "absent"])
+            .expect("decode")
+            .into_iter()
+            .collect();
+        // Only the named roots: the entry is not implied.
+        assert_eq!(rooted, ["net.http_get"]);
     }
 
     #[test]
