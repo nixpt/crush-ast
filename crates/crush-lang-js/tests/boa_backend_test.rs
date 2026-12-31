@@ -491,7 +491,7 @@ fn test_boa_builtin_table_refusals() {
     // A planned row names the ticket that adds it.
     assert!(loud("console.log(parseInt('4'));").contains("`parseInt()` (CRUSH-zorro-17"));
     assert!(
-        loud("let a = [1];\nconsole.log(a.map((x) => x));").contains("`.map()` (CRUSH-zorro-20")
+        loud("let a = [[1]];\nconsole.log(a.flat());").contains("`.flat()` (CRUSH-zorro-15")
     );
     // A callback-free String/Array method is a `js.method` call (CRUSH-zorro-14/15).
     let cast =
