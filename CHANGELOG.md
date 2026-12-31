@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.71] - 2026-12-30
+
+- test(sdk): update conformance_collections map len expectations for #854
+
 ## [0.15.70] - 2026-12-30
 
 - test(sdk): pin parameter passing for arrays, maps and ints (#683)
