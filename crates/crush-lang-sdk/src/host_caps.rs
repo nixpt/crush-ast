@@ -465,10 +465,10 @@ impl HostCapsBuilder {
             }
         }
         #[cfg(feature = "db")]
-        if let Some(path) = self.db_path {
-            if let Err(e) = crate::db::register(&mut caps, &path) {
-                eprintln!("crush-lang-sdk: failed to register db capabilities: {e}");
-            }
+        if let Some(path) = self.db_path
+            && let Err(e) = crate::db::register(&mut caps, &path)
+        {
+            eprintln!("crush-lang-sdk: failed to register db capabilities: {e}");
         }
         // The stdlib is pure: declared with no effects as a family.
         #[cfg(feature = "stdlib")]
@@ -2149,8 +2149,8 @@ impl HostCap for CryptoSha256Cap {
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
         use sha2::{Digest, Sha256};
-        let data = crate::caps::value_as_text(&args[0]);
-        let hash = Sha256::digest(data.as_bytes());
+        let data = crypto_bytes(&args[0]);
+        let hash = Sha256::digest(&data);
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         Ok(Some(Value::Str(hex)))
     }
@@ -2872,6 +2872,17 @@ io.print(await b)
     fn crypto_sha256_matches_known_vector() {
         let cap = CryptoSha256Cap;
         let result = cap.call(vec![Value::Str("hello".to_string())]).unwrap();
+        let hex = crate::caps::value_as_text(&result.unwrap());
+        assert_eq!(
+            hex,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
+    fn crypto_sha256_hashes_raw_bytes() {
+        let cap = CryptoSha256Cap;
+        let result = cap.call(vec![Value::Bytes(b"hello".to_vec())]).unwrap();
         let hex = crate::caps::value_as_text(&result.unwrap());
         assert_eq!(
             hex,
