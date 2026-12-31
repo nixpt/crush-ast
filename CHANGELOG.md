@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.87] - 2026-12-30
+
 ### Changed
 
 - Behaviour change (#808): a failure of the network itself under `net.*` /
@@ -22,6 +24,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - API: new variants `HostCapError::Network`, `VmError::CapNetwork` and
   `FastError::CapNetwork`. Exhaustive matches on these enums need a new arm
   (minor release).
+- fix(net): a network failure under net.* / tcp.* is catchable (#808)
 
 ## [0.15.86] - 2026-12-30
 
