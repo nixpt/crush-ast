@@ -186,6 +186,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "api-drift"
+version = "0.1.0"
+source = "git+https://github.com/nixpt/api-drift?rev=2bb6cb7d7cbb35801e6c9c7a8fe9734ad5e0da99#2bb6cb7d7cbb35801e6c9c7a8fe9734ad5e0da99"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "api-drift-ledger"
+version = "0.1.0"
+source = "git+https://github.com/nixpt/api-drift?rev=2bb6cb7d7cbb35801e6c9c7a8fe9734ad5e0da99#2bb6cb7d7cbb35801e6c9c7a8fe9734ad5e0da99"
+dependencies = [
+ "api-drift",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "app_units"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2040,6 +2061,8 @@ name = "crush-vm"
 version = "0.16.8"
 dependencies = [
  "anyhow",
+ "api-drift",
+ "api-drift-ledger",
  "casm",
  "crush-buckets",
  "crush-cosm",
@@ -2050,9 +2073,11 @@ dependencies = [
  "indexmap",
  "libc",
  "libloading 0.9.1",
+ "quote",
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "thiserror 1.0.69",
 ]
 

@@ -1528,3 +1528,17 @@ Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known
 Author type: agent
 
 
+## 2026-12-31T16:30:00-06:00 — CRUSH-804: the instruction-set ledger reads the tables from source, not from a list
+
+Reason:
+A hand-typed list (api-drift's `enum_surface!`) passes when someone adds an instruction and forgets the list, which is the case that matters; api-drift's own list of `ItemKind` had missed `Row` that way. The test parses `bytecode.rs` and `to_opcode` with `syn`, cross-checks them against the running code, and panics on a shape it can't read. It lives in `crush-vm/tests`, not `xtask`, because `xtask` is due for deletion (errand P3).
+
+Rejected alternatives:
+- **`api_drift_ledger::check` / `ledger!`**: passes a table that matches any earlier ledger line, so undoing a recorded change needs no note, and accepts an empty note
+- **one macro that declares opcodes and the table together**: rewrites `bytecode.rs` while several PRs touch the VM
+
+Artifacts: crates/crush-vm/tests/instruction_set_ledger.rs, api-drift/
+
+Author type: agent
+
+

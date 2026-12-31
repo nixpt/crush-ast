@@ -79,6 +79,12 @@ runs the same check locally.
   pattern exists to prevent (CRUSH-114). If you add a capability, add its
   shared logic in one file and have every backend call into it, not
   reimplement it.
+- **An instruction-set change is a format change.** Compiled programs outlive
+  the build that wrote them, so `crush-vm/tests/instruction_set_ledger.rs` fails
+  when a CVM1 opcode, a CASM instruction or a format version constant is added,
+  removed or altered without a note. The failure prints the command that records
+  one; commit `api-drift/` with the change, and check the version rule in
+  `docs/planning/RELEASE-1.0-CRITERIA.md` §4.5.
 - **Capability-based security**: every VM-external operation (I/O, network,
   filesystem, process) is gated behind an explicit, named, opt-in capability
   (`--cap io.read`, etc.) — never ambient. A new capability follows the

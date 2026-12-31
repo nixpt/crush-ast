@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- test(crush-vm): the CVM1 opcodes, the CASM instruction set and their format
+  versions are held against a committed snapshot, and a change needs a note in
+  `api-drift/ledger.jsonl` (CRUSH-804)
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)

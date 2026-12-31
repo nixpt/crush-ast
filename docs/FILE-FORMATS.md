@@ -89,6 +89,16 @@ grant then travels with the file, as it does in `.cvm1` and `.casm`, and
 `crush-compile` produces the same manifest `crushc` does.) A `.cvms` written
 by hand declares what it uses the same way, or is granted with `--cap`.
 
+## Instruction-set ledger
+
+`api-drift/cvm1.snapshot.json` and `api-drift/casm.snapshot.json` list every
+CVM1 opcode (byte and operand layout), every CASM instruction (the fields the
+decoder reads) and the format version constants. `api-drift/ledger.jsonl` has a
+note for each change, with the format version it was made under.
+`crates/crush-vm/tests/instruction_set_ledger.rs` reads the tables from the
+source and fails when they differ from the snapshot; its header says how to
+record a change.
+
 ## CAST version
 
 `crush_cast::CAST_VERSION` is `"0.2.0"`. Every producer in this repository
