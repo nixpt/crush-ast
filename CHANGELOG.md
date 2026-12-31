@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.74] - 2026-12-30
+
+- fix: optimizer mutated vars (#726), crypto.sha256 bytes (#727), @python dedent (#728), crush-diff feature gate (#730)
+
 ## [0.15.73] - 2026-12-30
 
 - fix(compiler): unwind try and scope guards in LIFO order on break/continue/return (#725)
