@@ -510,6 +510,13 @@ fn a_polyglot_block_reading_a_block_local_after_its_block_is_an_error() {
     // The guest has its own `len`, and the script its own `i`.
     compile("for len in [1] { }\n@python { print(len([1])) }").expect("Python's len");
     compile("for i in [1] { }\n@bash { for i in 1 2; do echo $i; done }").expect("the shell's i");
+    // So is a name that a `use @lang` import binds.
+    for import in [r#""math" as np"#, r#""math" { "np" }"#] {
+        crush_lang_sdk::compile::compile_crush_source(&format!(
+            "use @lang python {import}\nfor np in [1] {{ }}\n@python {{ print(np) }}"
+        ))
+        .expect("the import's np");
+    }
     // An output of that name is a new variable.
     compile("if 1 == 1 { let x = 5 }\n@python -> x { x = 1 }\nprint(x)").expect("a new x");
 }

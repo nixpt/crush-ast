@@ -755,6 +755,21 @@ fn refuse_ended_local(
     )
 }
 
+/// The names the `use @lang` imports bind in a block, which it reads as its own
+/// (`use @lang python "math" as np`). `bound` lists what guest code binds.
+#[cfg(any(feature = "polyglot-python", feature = "polyglot-javascript"))]
+fn imported_names(
+    lang: &str,
+    imports: &[crush_cast::ImportStatement],
+    bound: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    match crush_frontend::lang_imports::import_header(lang, imports) {
+        Ok(Some(header)) => bound(&header),
+        // A bad import is reported when the block is compiled.
+        _ => Vec::new(),
+    }
+}
+
 /// Python's builtin functions and constants that make plausible variable names.
 const PYTHON_BUILTINS: &str = "\
     abs all any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile \
@@ -836,6 +851,7 @@ fn prepare_stmts(
                 code,
                 variables,
                 outputs,
+                imports,
                 meta,
                 ..
             } if lang == "python" || lang == "javascript" || lang == "js" || lang == "node" => {
@@ -859,11 +875,21 @@ fn prepare_stmts(
                             top_level_bound,
                             bound_anywhere,
                         } = free_vars;
+                        let imported = imported_names(lang, imports, |header| {
+                            crush_lang_python::analyzer::free_variables(header)
+                                .map(|names| names.bound_anywhere.into_iter().collect())
+                                .unwrap_or_default()
+                        });
+                        let unbound: Vec<String> = reads
+                            .iter()
+                            .filter(|name| !imported.contains(name))
+                            .cloned()
+                            .collect();
                         refuse_ended_local(
                             lang,
                             code,
                             meta.get("line"),
-                            &reads,
+                            &unbound,
                             known_locals,
                             &pass.ended,
                         )?;
@@ -896,7 +922,7 @@ fn prepare_stmts(
                         *variables = inputs;
                     }
                     #[cfg(not(feature = "polyglot-python"))]
-                    let _ = (lang, code, variables);
+                    let _ = (lang, code, variables, imports);
                     #[cfg(not(feature = "polyglot-python"))]
                     declare_unanalyzed_outputs(outputs, meta, known_locals);
                 } else {
@@ -908,11 +934,21 @@ fn prepare_stmts(
                             top_level_bound,
                             bound_anywhere,
                         } = free_vars;
+                        let imported = imported_names(lang, imports, |header| {
+                            crush_lang_js::freevars::free_variables(header)
+                                .map(|names| names.bound_anywhere.into_iter().collect())
+                                .unwrap_or_default()
+                        });
+                        let unbound: Vec<String> = reads
+                            .iter()
+                            .filter(|name| !imported.contains(name))
+                            .cloned()
+                            .collect();
                         refuse_ended_local(
                             lang,
                             code,
                             meta.get("line"),
-                            &reads,
+                            &unbound,
                             known_locals,
                             &pass.ended,
                         )?;
@@ -943,7 +979,7 @@ fn prepare_stmts(
                         *variables = inputs;
                     }
                     #[cfg(not(feature = "polyglot-javascript"))]
-                    let _ = (lang, code, variables);
+                    let _ = (lang, code, variables, imports);
                     #[cfg(not(feature = "polyglot-javascript"))]
                     declare_unanalyzed_outputs(outputs, meta, known_locals);
                 }

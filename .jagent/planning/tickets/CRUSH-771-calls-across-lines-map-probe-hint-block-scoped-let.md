@@ -75,7 +75,7 @@ Found by reading and by about 3,000 random programs checked against a lexically 
 - [x] A range loop variable (`for helper in 0..2`) or `@lang` output named like a function read the function.
 - [x] `let helper = helper(1)` in a function's own scope read the unset variable.
 - [x] A `@python`, `@javascript` or `@bash` block that reads a variable whose Crush block has ended is a
-      compile error; it used to get the leaked value.
+      compile error; it used to get the leaked value. A name that a `use @lang` import binds is not refused.
 - [x] `crush-debug`: `print x` also shows an inner block's `x`, and finds a name only blocks bind. Which one is
       in scope isn't recorded in the debug info, so both are shown.
 - [x] CRUSH-772.
