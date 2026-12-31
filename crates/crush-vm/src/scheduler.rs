@@ -2299,7 +2299,7 @@ fn execute_one(
             let outputs = crate::lang_exec::declared_outputs(&spec);
             let grants = crate::lang_exec::effective_grants(
                 host_caps,
-                |name| declared.contains(name),
+                |name| gate_check.is_declared(name),
                 quotas,
             );
             let request = crate::lang_exec::PolyglotRequest {
