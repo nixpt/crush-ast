@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.68] - 2026-12-30
+
+- docs: release checklist (docs/RELEASE.md)
+
 ## [0.15.67] - 2026-12-30
 
 - test(crush-lang-sdk): conformance_numeric_edges, numeric edges on three engines
