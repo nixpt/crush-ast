@@ -56,8 +56,15 @@ managed block below this content without clobbering it; see CONTRIBUTING.md.
 
 ## Build / Test
 
-`crush-pkg` and `crush-vm` path-depend on a sibling `nixpt/buckets` checkout
-(`git clone https://github.com/nixpt/buckets ../buckets`; CI does the same).
+A plain clone builds: there are no sibling checkouts. `crush-pkg` and `crush-vm`
+take `nixpt/buckets` from crates.io as `crush-buckets`; the version is set once,
+in the root `Cargo.toml`. To try an unreleased buckets, add this locally and
+don't commit it (its version must satisfy the requirement):
+
+```toml
+[patch.crates-io]
+crush-buckets = { path = "../buckets" }
+```
 
 ```bash
 cargo build                    # default members: everything but crush-gui

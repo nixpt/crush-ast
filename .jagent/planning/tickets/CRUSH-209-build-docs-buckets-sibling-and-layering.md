@@ -32,6 +32,6 @@
 ## Success criteria
 
 - [x] README "Building from Source" documents the sibling clone (done in the filing PR); longer term,
-      depend on the published `crush-buckets` crate by version.
+      depend on the published `crush-buckets` crate by version (done: 0.2.0, no sibling clone needed).
 - [ ] `crush-bucketspike` removed or excluded.
 - [ ] `cargo tree -p crush-cast` doesn't contain `crush-vm`.

@@ -1476,13 +1476,16 @@ dependencies = [
 
 [[package]]
 name = "crush-buckets"
-version = "0.1.0"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5346cd60d39eafadbb35c1daa566d9231e72d5bcdd5942ce754455e795b43b8"
 dependencies = [
  "anyhow",
  "clap",
  "fd-lock 4.0.4",
  "libc",
  "regex",
+ "ring",
  "semver",
  "serde",
  "serde_json",

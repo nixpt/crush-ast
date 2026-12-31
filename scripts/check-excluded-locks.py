@@ -19,8 +19,6 @@ version bump happens at merge time, outside the pull request, and refreshes
 the root Cargo.lock only. Failing on that lag would turn every open pull
 request red after every merge. Once the bump refreshes these locks too, make
 this an error.
-
-Needs the sibling `buckets` checkout, like any other cargo command here.
 """
 
 import argparse

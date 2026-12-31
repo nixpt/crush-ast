@@ -61,14 +61,9 @@ crush-ffi = { version = "0.17.3", path = "../crush-ffi", optional = true }
 
 # CRUSH-20: the 4th, sandboxed `EXEC_LANG` execution path. Optional + off by
 # default (same pattern as `python`/`native-plugins` above) so crush-vm stays
-# dep-light for consumers who don't want it. Path is relative to a sibling
-# `buckets` checkout at the worktrees root (same convention already used by
-# crush-pkg's own `buckets` dep, see that crate's Cargo.toml) — NOT the
-# absolute path the CRUSHAST-BUCKETSPIKE-1/2 spike used, which was
-# deliberately throwaway-only. Package is published as `crush-buckets`
-# ("buckets" was already taken on crates.io); the CLI binary/repo name stays
-# "buckets".
-buckets = { package = "crush-buckets", path = "../../../buckets", version = "0.1.0", optional = true }
+# dep-light for consumers who don't want it. Published as `crush-buckets`; the
+# version is set in the workspace Cargo.toml, shared with crush-pkg.
+buckets = { workspace = true, optional = true }
 
 # CRUSH-165: the tamper-evident execution transcript's SHA-256 chain. Optional,
 # behind `transcript`. Same version `casm` already depends on, so turning the

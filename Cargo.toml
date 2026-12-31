@@ -104,6 +104,11 @@ clap        = { version = "4.0", features = ["derive"] }
 uuid        = { version = "1", features = ["v4", "serde"] }
 # std-only time library that replaces chrono.
 kaal        = "0.2.1"
+# Sandboxed polyglot runtimes (crush-pkg, and crush-vm's `sandboxed-polyglot`).
+# From crates.io only, so what CI tests is what a published crate resolves to.
+# Published as `crush-buckets`: "buckets" was already taken there. To try an
+# unreleased buckets, use a local, uncommitted `[patch.crates-io]`.
+buckets     = { package = "crush-buckets", version = "0.2.0" }
 indexmap    = "2.0"
 
 [profile.release]

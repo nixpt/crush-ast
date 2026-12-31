@@ -115,11 +115,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
-      - uses: actions/checkout@v4
-        with:
-          repository: nixpt/buckets
-          path: buckets
-      - run: mv buckets ..
+      # Tags up to v0.17.x path-depend on ../buckets; newer ones take it from
+      # crates.io. bb3694b is the newest buckets their Cargo.lock accepts.
+      - name: buckets checkout, for tags that still need one
+        run: |
+          if grep -q 'path = "../../../buckets"' crates/crush-vm/Cargo.toml; then
+            git clone -q https://github.com/nixpt/buckets ../buckets
+            git -C ../buckets checkout -q bb3694ba93ce617c5e8205073e41f266a9d369e2
+          fi
       - uses: dtolnay/rust-toolchain@stable
       # Cold on purpose (cache-targets: false), same reason as ci.yml's release
       # build: a partially restored release target/ breaks the ort-sys relink.
@@ -182,11 +185,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
-      - uses: actions/checkout@v4
-        with:
-          repository: nixpt/buckets
-          path: buckets
-      - run: mv buckets ..
+      # Tags up to v0.17.x path-depend on ../buckets; newer ones take it from
+      # crates.io. bb3694b is the newest buckets their Cargo.lock accepts.
+      - name: buckets checkout, for tags that still need one
+        run: |
+          if grep -q 'path = "../../../buckets"' crates/crush-vm/Cargo.toml; then
+            git clone -q https://github.com/nixpt/buckets ../buckets
+            git -C ../buckets checkout -q bb3694ba93ce617c5e8205073e41f266a9d369e2
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
