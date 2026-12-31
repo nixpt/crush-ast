@@ -8751,9 +8751,9 @@ dependencies = [
 
 [[package]]
 name = "zandbox"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5920ec55a4d8c78b932159c9a8e8f5d77216569a863fdab707afb2f9fb8ef60a"
+checksum = "bc8fee92ae2fae0188be20f75481978253e7121d61a07acccf04d5546d415692"
 dependencies = [
  "caps",
  "libc",
