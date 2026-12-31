@@ -8,6 +8,10 @@ Run after `maturin develop --release` (or install a built wheel):
 directory or the cwd, so this exercises the installed `crush` package.
 """
 
+import importlib.metadata
+import pathlib
+import re
+import tomllib
 import unittest
 
 import crush
@@ -16,7 +20,19 @@ from crush import validate_cast, parse_cast, cast_version
 VALID = '{"cast_version": "0.1.0", "entry": "main", "functions": {}}'
 
 
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+
 class ImportSmoke(unittest.TestCase):
+    def test_package_version_is_the_workspace_version(self):
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        workspace = manifest["workspace"]["package"]["version"]
+        installed = importlib.metadata.version("crush-python")
+        # Release numbers only: maturin spells a pre-release the Python way
+        # (1.0.0-rc.1 -> 1.0.0rc1).
+        number = re.compile(r"\d+(\.\d+)*")
+        self.assertEqual(number.match(installed)[0], number.match(workspace)[0])
+
     def test_module_imports_and_version_matches_crate(self):
         # Must equal crush_cast::CAST_VERSION; the crate's own unit test pins it.
         self.assertEqual(cast_version(), "0.1.0")

@@ -333,6 +333,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # crush-vm-py is outside the workspace, so it can't inherit the version,
+      # and a pyproject.toml literal goes stale unnoticed (#394, #395).
+      - name: Python packages carry the workspace version
+        run: python3 scripts/check-python-versions.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: |
