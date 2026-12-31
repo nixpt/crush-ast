@@ -23,6 +23,7 @@ pub(crate) mod cap_gate;
 pub mod cap_inference;
 pub mod caps;
 pub mod cosm_gate;
+pub mod cycles;
 pub mod cosm_rt;
 pub mod debug;
 pub mod dom_args;
