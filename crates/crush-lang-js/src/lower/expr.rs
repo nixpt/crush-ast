@@ -497,7 +497,9 @@ impl Lower<'_> {
         let Some((first, rest)) = ops.split_first() else {
             return self.expr(base);
         };
-        if !first.shorted() {
+        // An object literal is never null, so its `?.` needs no test (and
+        // the literal is evaluated once, whatever it holds) (#714).
+        if !first.shorted() || matches!(unparen(pure), Expression::ObjectLiteral(_)) {
             let applied = self.optional_applied(first, base, span)?;
             let applied_pure = self.optional_applied(first, pure, span)?;
             return self.optional_chain2(&applied, &applied_pure, rest, span, m);
@@ -529,17 +531,11 @@ impl Lower<'_> {
                     && !self.instance_kinds.contains_key(&self.resolve(id.sym()))
                     && !self.host_kinds.contains_key(&self.resolve(id.sym())) =>
             {
-                let span_of = pure.span();
-                Expression::PropertyAccess(PropertyAccess::Simple(SimplePropertyAccess::new(
-                    Expression::ArrayLiteral(boa_ast::expression::literal::ArrayLiteral::new(
-                        vec![Some(pure.clone())],
-                        false,
-                        span_of,
-                    )),
-                    PropertyAccessField::Expr(Box::new(Expression::Literal(
-                        boa_ast::expression::literal::Literal::new(0i32, span_of),
-                    ))),
-                )))
+                first_element_of(pure)
+            }
+            // `null?.b` itself: the same wrap, for the same reason (#714).
+            Expression::Literal(lit) if matches!(lit.kind(), LiteralKind::Null) => {
+                first_element_of(pure)
             }
             _ => base.clone(),
         };
@@ -1603,4 +1599,16 @@ fn has_side_effects(e: &Expression) -> bool {
             .any(|el| matches!(el, TemplateElement::Expr(e) if has_side_effects(e))),
         _ => true,
     }
+}
+
+/// `[e][0]`: the value of `e`, which the checker types `any`.
+fn first_element_of(e: &Expression) -> Expression {
+    let span = e.span();
+    let array = boa_ast::expression::literal::ArrayLiteral::new(vec![Some(e.clone())], false, span);
+    Expression::PropertyAccess(PropertyAccess::Simple(SimplePropertyAccess::new(
+        Expression::ArrayLiteral(array),
+        PropertyAccessField::Expr(Box::new(Expression::Literal(
+            boa_ast::expression::literal::Literal::new(0i32, span),
+        ))),
+    )))
 }
