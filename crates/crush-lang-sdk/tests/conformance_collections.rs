@@ -705,19 +705,18 @@ const MAP_BASICS: &[Case] = &[
     ),
 ];
 
-/// pins today's behaviour; open question: should `len` count a map's keys?
-/// The engines word the refusal differently.
+/// `len` of a map counts its entries (#854).
 #[test]
-fn len_of_a_map_is_refused() {
+fn len_of_a_map_counts_entries() {
     native(&[
-        ("len {}", "return len(a);", "{}", "0", "0", Want::Err("")),
+        ("len {}", "return len(a);", "{}", "0", "0", Want::Int(0)),
         (
             "len of one key",
             "return len(a);",
             "{\"x\": 1}",
             "0",
             "0",
-            Want::Err(""),
+            Want::Int(1),
         ),
     ]);
 }
@@ -1055,14 +1054,7 @@ mod stdlib {
         const ZIP: &str = "return \"\" + collections.zip(a, b);";
         check_all(&[
             ("len []", LEN, "[]", "0", "0", Int(0)),
-            (
-                "len of a map",
-                LEN,
-                "{}",
-                "0",
-                "0",
-                Err("expected array or string"),
-            ),
+            ("len of a map", LEN, "{}", "0", "0", Int(0)),
             ("reverse []", REVERSE, "[]", "0", "0", Str("[]")),
             ("reverse", REVERSE, ABC, "0", "0", Str("[3, 2, 1]")),
             (
