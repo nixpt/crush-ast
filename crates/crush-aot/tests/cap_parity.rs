@@ -58,6 +58,7 @@ const ARMS: &[(&str, usize)] = &[
     ("js.loose_eq", 2),
     ("js.strict_eq", 2),
     ("js.format", 1),
+    ("js.length", 1),
     ("rust.debug", 2),
     ("conv.text", 2),
     ("seq.slice", 4),
