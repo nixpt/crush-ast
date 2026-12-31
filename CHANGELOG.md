@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.97] - 2026-12-31
+
+- perf: compile in linear time and cut per-step VM overhead
+
 ## [0.15.96] - 2026-12-31
 
 - fix(cli): crush-debug honours --cap; --term restores the terminal everywhere (#731)

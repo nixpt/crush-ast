@@ -414,7 +414,7 @@ fn run_compiler(cli: &Cli) -> anyhow::Result<()> {
     // ── Step 2: Semantic analysis + type-checking ───────────────────
     // Lowered first, as every library compile path does, so the
     // constructors of constructed Kinds are declared (#260).
-    let (mut lowered, cosm) = match crush_frontend::lower_and_check(program.clone()) {
+    let (mut lowered, cosm) = match crush_frontend::lower_and_check(program) {
         Ok(checked) => checked,
         Err(e) => {
             // Render the underlying message under a `[type]` badge so the
