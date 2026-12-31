@@ -11,7 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.85] - 2026-12-30
+
 - crush-gui: `crush-gui run app.crush` resolves `import` like `crush-run` (the program's directory, then `CRUSH_PATH`); before, any program with an import was refused.
+- fix(crush-gui): resolve imports in crush-gui run
 
 ## [0.15.84] - 2026-12-30
 
