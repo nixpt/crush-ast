@@ -1204,6 +1204,17 @@ static Value _power(Value a, Value b) {
     double fb = (b.tag == TAG_INT) ? (double)b.i : b.f;
     return mk_float(pow(fa, fb));
 }
+/* Mirrors crush-vm floor_core::divmod_float: returns a // b, stores a % b. */
+static double _floor_divmod_float(double a, double b, double* mod) {
+    double m = fmod(a, b);
+    double div = (a - m) / b;
+    if (m == 0.0) m = copysign(0.0, b);
+    else if ((b < 0.0) != (m < 0.0)) { m += b; div -= 1.0; }
+    if (mod) *mod = m;
+    if (div == 0.0) return copysign(0.0, a / b);
+    double q = floor(div);
+    return (div - q > 0.5) ? q + 1.0 : q;
+}
 static Value _floor_div(Value a, Value b) {
     if (a.tag == TAG_INT && b.tag == TAG_INT) {
         if (b.i == 0) _crush_arith_error("division by zero");
@@ -1218,19 +1229,23 @@ static Value _floor_div(Value a, Value b) {
     if (a.tag != TAG_INT && a.tag != TAG_FLOAT) _crush_arith_error("type error: floordiv non-numeric");
     if (b.tag != TAG_INT && b.tag != TAG_FLOAT) _crush_arith_error("type error: floordiv non-numeric");
     if (fb == 0.0) _crush_arith_error("division by zero");
-    return mk_float(floor(fa / fb));
+    return mk_float(_floor_divmod_float(fa, fb, NULL));
 }
 static Value _floor_mod(Value a, Value b) {
     if (a.tag == TAG_INT && b.tag == TAG_INT) {
-        Value qv = _floor_div(a, b);
-        return mk_int(a.i - b.i * qv.i);
+        if (b.i == 0) _crush_arith_error("division by zero");
+        if (a.i == INT64_MIN && b.i == -1) _crush_arith_error("arithmetic overflow");
+        int64_t r = a.i % b.i;
+        return mk_int((r != 0 && (r ^ b.i) < 0) ? r + b.i : r);
     }
     double fa = (a.tag == TAG_INT) ? (double)a.i : (a.tag == TAG_FLOAT) ? a.f : 0.0;
     double fb = (b.tag == TAG_INT) ? (double)b.i : (b.tag == TAG_FLOAT) ? b.f : 0.0;
     if (a.tag != TAG_INT && a.tag != TAG_FLOAT) _crush_arith_error("type error: floormod non-numeric");
     if (b.tag != TAG_INT && b.tag != TAG_FLOAT) _crush_arith_error("type error: floormod non-numeric");
     if (fb == 0.0) _crush_arith_error("division by zero");
-    return mk_float(fa - fb * floor(fa / fb));
+    double m;
+    _floor_divmod_float(fa, fb, &m);
+    return mk_float(m);
 }
 /* CPython repr / str for print (mirrors crush-vm io_print::py_value_to_text). */
 static void _py_float_tb(_TextBuf* t, double f) {
@@ -1367,6 +1382,15 @@ static bool _obj_get_opt(CrushObject* obj, const char* key, Value* out) {
     return false;
 }
 
+/* Exact int == float, as on the VMs: the int is never rounded to double.
+   NaN, the infinities and anything outside int64 fail the range test, so the
+   cast is defined; a fraction fails the round trip. */
+static inline int _int_eq_float(int64_t i, double f) {
+    if (!(f >= -9223372036854775808.0 && f < 9223372036854775808.0)) return 0;
+    int64_t t = (int64_t)f;
+    return (double)t == f && t == i;
+}
+
 /* Deep structural equality — mirrors crush-vm `Value::eq` (IndexMap/Vec
    PartialEq). Maps (TAG_OBJECT) compare key set + value, order-insensitive;
    arrays (TAG_ARRAY) compare length + elementwise, order-sensitive. Cross-type
@@ -1378,9 +1402,9 @@ static bool _obj_get_opt(CrushObject* obj, const char* key, Value* out) {
 static bool _value_eq(Value a, Value b) {
     if (a.tag == TAG_INT && b.tag == TAG_INT) return a.i == b.i;
     if (_is_num(a) && _is_num(b)) {
-        double fa = (a.tag == TAG_INT) ? (double)a.i : a.f;
-        double fb = (b.tag == TAG_INT) ? (double)b.i : b.f;
-        return fa == fb;
+        if (a.tag == TAG_INT) return _int_eq_float(a.i, b.f);
+        if (b.tag == TAG_INT) return _int_eq_float(b.i, a.f);
+        return a.f == b.f;
     }
     if (a.tag == TAG_STRING && b.tag == TAG_STRING) return strcmp(a.s, b.s) == 0;
     if (a.tag == TAG_BOOL && b.tag == TAG_BOOL) return a.b == b.b;

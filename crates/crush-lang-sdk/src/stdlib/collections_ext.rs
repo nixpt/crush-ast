@@ -122,28 +122,52 @@ std_cap!(
     }
 );
 
+/// A total order over sort keys: numbers by value, then strings, then keys
+/// that are missing or not comparable (all equal, so the stable sort keeps
+/// them in input order). It has to be total: `slice::sort_by` may panic on an
+/// inconsistent comparison, and "incomparable means equal" is one (`2 = "a"`
+/// and `"a" = 1`, yet `2 > 1`).
 fn compare(a: &Option<Value>, b: &Option<Value>) -> Ordering {
     match (a, b) {
-        (Some(Value::Int(x)), Some(Value::Int(y))) => x.cmp(y),
         (Some(Value::Str(x)), Some(Value::Str(y))) => x.cmp(y),
-        (Some(x), Some(y)) => match (as_f64(x), as_f64(y)) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => Ordering::Equal,
-        },
-        _ => Ordering::Equal,
+        (Some(Value::Int(x)), Some(Value::Int(y))) => x.cmp(y),
+        (Some(Value::Float(x)), Some(Value::Float(y))) => compare_floats(*x, *y),
+        (Some(Value::Int(x)), Some(Value::Float(y))) => compare_int_float(*x, *y),
+        (Some(Value::Float(x)), Some(Value::Int(y))) => compare_int_float(*y, *x).reverse(),
+        _ => rank(a).cmp(&rank(b)),
     }
 }
 
-fn as_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Int(i) => Some(*i as f64),
-        Value::Float(f) => Some(*f),
-        _ => None,
+fn rank(key: &Option<Value>) -> u8 {
+    match key {
+        Some(Value::Int(_) | Value::Float(_)) => 0,
+        Some(Value::Str(_)) => 1,
+        _ => 2,
     }
 }
 
-// Stable sort of records by one field (ints, floats, strings); items whose
-// field is missing or not comparable keep their relative position.
+/// By value (`-0.0` equals `0.0`), with NaN after every other number.
+fn compare_floats(x: f64, y: f64) -> Ordering {
+    x.partial_cmp(&y)
+        .unwrap_or_else(|| x.is_nan().cmp(&y.is_nan()))
+}
+
+/// Exact: converting the int to `f64` would round it above 2^53, and two
+/// different ints could then both equal the same float.
+fn compare_int_float(i: i64, f: f64) -> Ordering {
+    const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+    if f.is_nan() || f >= TWO_POW_63 {
+        Ordering::Less
+    } else if f < -TWO_POW_63 {
+        Ordering::Greater
+    } else {
+        i.cmp(&(f.trunc() as i64))
+            .then_with(|| compare_floats(0.0, f.fract()))
+    }
+}
+
+// Stable sort of records by one field: numbers, then strings, then the items
+// whose field is missing or not comparable, in input order.
 std_cap!(
     CollSortByCap,
     "collections.sort_by",
@@ -261,6 +285,93 @@ mod tests {
                 Value::new_array(vec![s("a"), Value::Int(1)]),
             ])))
         );
+    }
+
+    fn sort_by_k(keys: Vec<Option<Value>>) -> Vec<Value> {
+        let records = keys
+            .into_iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let mut pairs = vec![("i", Value::Int(i as i64))];
+                pairs.extend(k.map(|k| ("k", k)));
+                map(&pairs)
+            })
+            .collect();
+        let sorted = call("collections.sort_by", vec![Value::new_array(records), s("k")])
+            .unwrap()
+            .unwrap();
+        array_arg("test", &sorted).unwrap()
+    }
+
+    /// "Not comparable means equal" is not a total order: `slice::sort_by`
+    /// panicked on it, taking the whole process down.
+    #[test]
+    fn sort_by_mixed_keys_does_not_panic() {
+        let keys = (0..60i64)
+            .map(|i| match i {
+                _ if i % 7 == 0 => None,
+                _ if i % 3 == 0 => Some(s(&format!("s{}", i * 7 % 11))),
+                _ => Some(Value::Int(i * 37 % 50)),
+            })
+            .collect();
+        let sorted = sort_by_k(keys);
+        assert_eq!(sorted.len(), 60);
+        let ranks: Vec<u8> = sorted.iter().map(|r| rank(&field(r, "k"))).collect();
+        assert!(ranks.is_sorted(), "{ranks:?}");
+    }
+
+    #[test]
+    fn sort_by_puts_missing_keys_last_in_input_order() {
+        let sorted = sort_by_k(vec![
+            None,
+            Some(Value::Int(3)),
+            Some(Value::Null),
+            Some(s("a")),
+            Some(Value::Float(1.5)),
+        ]);
+        let order: Vec<Value> = sorted.iter().map(|r| field(r, "i").unwrap()).collect();
+        assert_eq!(order, [4, 1, 3, 0, 2].map(Value::Int));
+    }
+
+    #[test]
+    fn sort_key_order_is_total() {
+        let big = 1i64 << 53;
+        let keys: Vec<Option<Value>> = vec![
+            Some(Value::Int(i64::MIN)),
+            Some(Value::Int(i64::MAX)),
+            Some(Value::Int(big)),
+            Some(Value::Int(big + 1)),
+            Some(Value::Int(-1)),
+            Some(Value::Int(0)),
+            Some(Value::Float(big as f64)),
+            Some(Value::Float(-0.5)),
+            Some(Value::Float(-0.0)),
+            Some(Value::Float(0.5)),
+            Some(Value::Float(i64::MAX as f64)),
+            Some(Value::Float(i64::MIN as f64)),
+            Some(Value::Float(f64::INFINITY)),
+            Some(Value::Float(f64::NEG_INFINITY)),
+            Some(Value::Float(f64::NAN)),
+            Some(s("a")),
+            Some(s("b")),
+            Some(Value::Null),
+            None,
+        ];
+        for a in &keys {
+            for b in &keys {
+                assert_eq!(compare(a, b), compare(b, a).reverse(), "{a:?} {b:?}");
+                for c in &keys {
+                    if compare(a, b).is_le() && compare(b, c).is_le() {
+                        assert!(compare(a, c).is_le(), "{a:?} {b:?} {c:?}");
+                    }
+                }
+            }
+        }
+        let int_float = |i, f| compare(&Some(Value::Int(i)), &Some(Value::Float(f)));
+        assert_eq!(int_float(big + 1, big as f64), Ordering::Greater);
+        assert_eq!(int_float(0, -0.5), Ordering::Greater);
+        assert_eq!(int_float(0, 0.5), Ordering::Less);
+        assert_eq!(int_float(2, 2.0), Ordering::Equal);
     }
 
     #[test]
