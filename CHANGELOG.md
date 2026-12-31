@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.81] - 2026-12-30
+
+- AOT: `a.arr_set(i, v)` and `a.arr_get(i)` on a receiver known only at run time raise the VM's
+  array-index errors on AOT Rust and AOT C (#447). AOT C used to truncate the index to `int` there,
+  so `a.arr_set(4294967296, 7)` overwrote `a[0]`. The other array-write paths already raised.
+- fix(aot): array index errors on every AOT write path (#447)
+
 ## [0.15.80] - 2026-12-30
 
 - fix(vm): an extra argument to the array built-ins `push`, `append`, `arr_get` or `arr_set` is an
@@ -188,7 +195,6 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(frontend): the reported type error no longer changes from run to run
 
 
->>>>>>> origin/main
 
 ## [0.15.44] - 2026-12-28
 
@@ -486,6 +492,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(sdk): collections.sort_by no longer panics on mixed or missing keys
 
 
+>>>>>>> origin/main
 >>>>>>> origin/main
 
 ## [0.15.5] - 2026-12-21
