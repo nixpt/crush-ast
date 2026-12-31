@@ -19,7 +19,9 @@ binary format rather than a mock.
 """
 from __future__ import annotations
 
+import importlib.metadata
 import sys
+import tomllib
 from pathlib import Path
 
 try:
@@ -33,6 +35,13 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def _blob(name: str) -> bytes:
     return (FIXTURES / name).read_bytes()
+
+
+def test_wheel_version_is_the_crate_version():
+    """pyproject.toml takes its version from Cargo.toml (#394)."""
+    manifest = Path(__file__).parents[1] / "Cargo.toml"
+    crate = tomllib.loads(manifest.read_text())["package"]["version"]
+    assert importlib.metadata.version("crush-vm") == crate
 
 
 def test_run_blob_returns_the_documented_keys():

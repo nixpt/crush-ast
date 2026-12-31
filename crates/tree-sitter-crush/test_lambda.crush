@@ -1,8 +1,9 @@
-// expect-error: [runtime] Parse errors: Unexpected token at line 1, column 13: unexpected token in expression: `,...
+// expect: 15
 let add = |a, b| {
     return a + b;
 };
 
 let mul = |x, y| => x * y;
 
-let res = add(1, 2) | mul(3);
+let res = add(1, 2) | mul(3, 4);
+print(res);
