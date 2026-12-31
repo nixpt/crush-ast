@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.99] - 2026-12-31
+
+- crush-vm: `PolyglotRequest::grants` carries the capabilities the program holds for the run, and `polyglot_access` derives from them what a confined `@lang` block may touch (#696). No built-in executor uses it yet.
+- crush-vm `sandboxed-polyglot` blocks and crush-pkg script capsules whose toolchain buckets resolves are refused when `bwrap` is not on `PATH`, also in builds against crates.io `crush-buckets` 0.1.0, which would run them unsandboxed.
+- CRUSH-696: grants on PolyglotRequest and the grant-to-access derivation
+
 ## [0.15.98] - 2026-12-31
 
 - fix(js): `.length` of a string counts UTF-16 code units, as in JavaScript (CRUSH-748):
