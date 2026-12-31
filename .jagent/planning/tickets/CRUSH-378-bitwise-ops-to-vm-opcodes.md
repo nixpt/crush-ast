@@ -25,3 +25,7 @@ Measured at `main` `495d9995` (v0.11.1) by the 2026-11-06 Maya-through-Crush aud
 
 - [ ] All six operators compile and match CPython on non-negative integers
 - [ ] Negative and overflow behaviour follows the CRUSH-384 decision
+
+## 2026-12-23 review notes (claude)
+
+Still open at `53807f6`. Related: #425 (bitwise and `??` in the compiler, in progress), and #450: native Crush `a &= 10` silently does nothing. This and `??` are the first blockers for the `ops_bitwise` and `ops_nullish` node-corpus programs on boa.

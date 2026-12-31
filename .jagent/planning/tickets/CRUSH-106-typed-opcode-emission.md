@@ -66,3 +66,7 @@ Imported from `workspace-meta/prompts/crush-backlog/CRUSH-106.txt` on 2026-08-24
 - Verification: satisfy this ticket's Definition of done, include test evidence, and quote the real post-commit `HEAD` hash.
 - Lane guard: avoid `crates/crush-vm/src/fastvm/` and `crates/crush-vm/src/python.rs` unless this ticket explicitly scopes them; flag `crush_cast::Function`/`Program` shape changes before landing.
 - Halt: stop and DM foreman if gates are unmet, scope is wrong, the repro no longer exists, sandbox blocks required work, or budget is nearly exhausted.
+
+## 2026-12-23 review notes (claude)
+
+Measured in the 2026-12-23 perf pass (massif, `crushc` on 3,000 generated functions, after PR #740): about half of compile peak heap is `BTreeMap<String, serde_json::Value>` nodes, i.e. CASM instruction `args` stored as JSON objects, and dropping `serde_json::Value` trees is about 18% of compile instructions. Typed args are the largest remaining compile-memory win. `casm` is a public crate, so the serialized form must stay the same. Related: CRUSH-728 (analyses on CAST instead of JSON), CRUSH-727 (skip freeing at CLI exit).

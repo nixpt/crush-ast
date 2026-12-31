@@ -68,3 +68,7 @@ Same shape as Antarikshya's kernel reclaim (every reaped task reports
 ## Survey 2026-10-31 (status)
 
 No GC / root-set commit on main since 2026-09-24 (`git log --since=2026-09-24` grep for gc/garbage/root set: only CRUSH-256 planning). Previous status: `open — captured 2026-09-24 (captain), from the [main] foreman's`.
+
+## 2026-12-23 review notes (claude)
+
+The scheduler VM and PortableVm (the engines `crush-run` uses) free by `Rc` and are outside this ticket's arena. Their cycle reclamation is filed as CRUSH-731 (trial deletion, no root scanning), with the reasoning for preferring it there over a tracing GC: a tracing collector must find every root, including values held on the Rust stack by host capabilities, other green threads and embedders, which is the bug class this ticket found in FastVM. This ticket stays the home for FastVM and the JIT, whose arena the JIT never collects during a run (strings built in a loop kept 343 MB for 20k concatenations in the VM comparison).

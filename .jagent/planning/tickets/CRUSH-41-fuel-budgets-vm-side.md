@@ -53,3 +53,11 @@ Imported from `workspace-meta/prompts/crush-backlog/CRUSH-41.txt` on 2026-08-24 
 - Verification: satisfy this ticket's Definition of done, include test evidence, and quote the real post-commit `HEAD` hash.
 - Lane guard: avoid `crates/crush-vm/src/fastvm/` and `crates/crush-vm/src/python.rs` unless this ticket explicitly scopes them; flag `crush_cast::Function`/`Program` shape changes before landing.
 - Halt: stop and DM foreman if gates are unmet, scope is wrong, the repro no longer exists, sandbox blocks required work, or budget is nearly exhausted.
+
+## 2026-12-23 review notes (claude)
+
+From the VM comparison with exosphere's nanovm, read at `main` `53807f6`. The "zero fuel hits" line above is stale: `Quotas` now has `max_steps` (default 1,000,000, `--max-steps`), plus wall clock, stack, output and call depth. What this ticket should add on top:
+
+- **Host-call cost:** let `HostCap` declare a cost (fixed plus per byte of result) in `crates/crush-vm/src/host.rs`, charged in CAP_CALL. Land it with CRUSH-721, which owns that arm.
+- **Reporting:** fuel used in `--stats` and the transcript (`crush-run.rs` `print_result`, `transcript.rs`).
+- Skip from exosphere: its 64-instruction batching (crush-vm's check is already a compare per step), gauges and refunds.

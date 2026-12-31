@@ -50,3 +50,7 @@ Baseline, all loud: `undefined` as a value and as a missing property or index (`
 - Reference implementation: `node` on PATH (v26; TypeScript runs with built-in type stripping). Never hand-write a `.out`.
 - `crates/crush-lang-js/src/lower_swc.rs` is shared by most tickets. Until CRUSH-zorro-11 lands, keep edits local to the area you own and merge `origin/main` often; after it lands, add entries to the builtin/method table instead of new match arms.
 - Gates before the PR: `cargo test -p crush-lang-js -p crush-lang-sdk -p crush-aot`, the walker set, and clippy. A new loud error must say what isn't supported, never "load from uninitialised slot".
+
+## 2026-12-23 review notes (claude)
+
+`undefined` as a value (and the `NaN`/`Infinity` names) is the first blocker for 5 node-corpus programs on boa and 31 of 569 failing three.js r180 files (`53807f6`, CRUSH-276 harness). It also lets `[].pop()` and `.at()` past the end match JS; PR #739 keeps those loud for now. Needs a VM value decision first.
