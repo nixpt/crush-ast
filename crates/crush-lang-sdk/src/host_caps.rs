@@ -465,10 +465,10 @@ impl HostCapsBuilder {
             }
         }
         #[cfg(feature = "db")]
-        if let Some(path) = self.db_path {
-            if let Err(e) = crate::db::register(&mut caps, &path) {
-                eprintln!("crush-lang-sdk: failed to register db capabilities: {e}");
-            }
+        if let Some(path) = self.db_path
+            && let Err(e) = crate::db::register(&mut caps, &path)
+        {
+            eprintln!("crush-lang-sdk: failed to register db capabilities: {e}");
         }
         // The stdlib is pure: declared with no effects as a family.
         #[cfg(feature = "stdlib")]
@@ -1835,6 +1835,7 @@ macro_rules! sleep_cap {
                 // No deadline, so the only error is a bad argument.
                 sleep_ms($name, &args, None).map_err(|e| match e {
                     crush_vm::host::HostCapError::Message(m)
+                    | crush_vm::host::HostCapError::Network { message: m }
                     | crush_vm::host::HostCapError::TimedOut { message: m, .. } => m,
                     crush_vm::host::HostCapError::Timeout => format!("{}: timed out", $name),
                     crush_vm::host::HostCapError::Exit(code) => format!("{}: exit {code}", $name),
@@ -2148,8 +2149,8 @@ impl HostCap for CryptoSha256Cap {
 
     fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
         use sha2::{Digest, Sha256};
-        let data = crate::caps::value_as_text(&args[0]);
-        let hash = Sha256::digest(data.as_bytes());
+        let data = crypto_bytes(&args[0]);
+        let hash = Sha256::digest(&data);
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         Ok(Some(Value::Str(hex)))
     }
@@ -2266,7 +2267,7 @@ mod tests {
         );
 
         let cells = [0xCA, 0xFE, 0, 0].map(Value::Int).to_vec();
-        let buf = Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(cells)));
+        let buf = Value::new_vector(cells);
         write.call(vec![path("v.bin"), buf]).unwrap();
         assert_eq!(
             std::fs::read(dir.path().join("v.bin")).unwrap(),
@@ -2292,9 +2293,7 @@ mod tests {
         let write = FsWriteCap::new(dir.path().to_str().unwrap());
         let path = |s: &str| Value::Str(s.to_string());
 
-        let bad = Value::Vector(std::rc::Rc::new(std::cell::RefCell::new(vec![Value::Int(
-            300,
-        )])));
+        let bad = Value::new_vector(vec![Value::Int(300)]);
         let err = write.call(vec![path("bad.bin"), bad]).unwrap_err();
         assert!(
             err.contains("fs.write") && err.contains("not a byte"),
@@ -2871,6 +2870,17 @@ io.print(await b)
     fn crypto_sha256_matches_known_vector() {
         let cap = CryptoSha256Cap;
         let result = cap.call(vec![Value::Str("hello".to_string())]).unwrap();
+        let hex = crate::caps::value_as_text(&result.unwrap());
+        assert_eq!(
+            hex,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
+    fn crypto_sha256_hashes_raw_bytes() {
+        let cap = CryptoSha256Cap;
+        let result = cap.call(vec![Value::Bytes(b"hello".to_vec())]).unwrap();
         let hex = crate::caps::value_as_text(&result.unwrap());
         assert_eq!(
             hex,

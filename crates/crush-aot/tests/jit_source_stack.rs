@@ -114,9 +114,7 @@ fn math_pow_in_a_loop_matches_fastvm() {
     );
     let (r, ctx) = jit(&p);
     match &r {
-        FastYield::Error(FastError::ExecutionError(m)) => {
-            assert!(m.contains("Invalid capability index: 0"), "{m}")
-        }
+        FastYield::Error(FastError::InvalidCapability(0)) => {}
         other => panic!("JIT should fail closed like FastVM, got {other:?}"),
     }
     assert!(ctx.stack_top <= JIT_STACK_SIZE);

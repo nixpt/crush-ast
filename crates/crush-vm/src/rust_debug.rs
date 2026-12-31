@@ -41,7 +41,7 @@ mod tests {
         Value::Str(s.into())
     }
     fn array(v: Vec<Value>) -> Value {
-        Value::Array(Rc::new(RefCell::new(v)))
+        Value::new_array(v)
     }
     fn debug(v: &Value, d: &str) -> Result<String, String> {
         match format(v, &text(d))? {

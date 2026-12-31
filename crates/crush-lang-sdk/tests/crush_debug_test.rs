@@ -171,6 +171,28 @@ fn a_program_that_needs_a_capability_it_is_not_granted_is_refused_up_front() {
     assert!(r.stderr.contains("--env"), "{}", r.stderr);
 }
 
+/// #731: `--cap fs.read` grants that one capability in `.crush` mode, as it
+/// does for `crush run`; it used to be ignored there, so the run was refused.
+#[test]
+fn cap_grants_a_single_fs_capability_in_crush_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("in.txt"), "hello\n").unwrap();
+    let path = dir.path().join("read.crush");
+    std::fs::write(&path, "fn main() {\n    print(fs.read(\"in.txt\"))\n}\n").unwrap();
+    let root = dir.path().to_str().unwrap();
+
+    let r = debug(
+        &[path.to_str().unwrap(), "--step", "--fs-root", root, "--cap", "fs.read"],
+        "continue\n",
+    );
+    assert!(r.ok, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("hello"), "{}", r.stdout);
+
+    let refused = debug(&[path.to_str().unwrap(), "--step", "--fs-root", root], "continue\n");
+    assert!(!refused.ok);
+    assert!(refused.stderr.contains("does not grant"), "{}", refused.stderr);
+}
+
 #[test]
 fn json_mode_is_one_event_per_line() {
     let r = debug(

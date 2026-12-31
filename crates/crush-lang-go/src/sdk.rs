@@ -59,4 +59,44 @@ mod tests {
         r.register(Box::new(crate::GoAdapter));
         assert!(r.walk("package main\nfunc main() {}", "test.go").is_ok());
     }
+
+    fn output(body: &str) -> String {
+        run_go(&format!("package main\nfunc main() {{\n{body}\n}}\n")).unwrap()
+    }
+
+    // Expected values are what `go run` prints.
+    #[test]
+    fn compound_assignment_uses_the_old_value() {
+        assert_eq!(
+            output("i := 5\ni += 2\nfmt.Println(i)\ni -= 9\nfmt.Println(i)\ni *= 7\nfmt.Println(i)\ni /= 4\nfmt.Println(i)\ni %= 2\nfmt.Println(i)"),
+            "7\n-2\n-14\n-3\n-1"
+        );
+        assert_eq!(
+            output("b := 6\nb |= 1\nfmt.Println(b)\nb &= 3\nfmt.Println(b)\nb ^= 1\nfmt.Println(b)\nb <<= 4\nfmt.Println(b)\nb >>= 1\nfmt.Println(b)"),
+            "7\n3\n2\n32\n16"
+        );
+        assert_eq!(output("s := \"a\"\ns += \"b\"\nfmt.Println(s)"), "ab");
+        assert_eq!(
+            output("t := 0\nfor i := 0; i < 10; i += 3 {\n t += i\n}\nfmt.Println(t)"),
+            "18"
+        );
+        let err = run_go("package main\nfunc main() {\n a := 7\n a &^= 2\n}\n").unwrap_err();
+        assert!(err.to_string().contains("not supported"), "{err}");
+    }
+
+    #[test]
+    fn parallel_assignment_evaluates_every_value_first() {
+        assert_eq!(
+            output("a, b := 1, 2\na, b = b, a\nfmt.Println(a)\nfmt.Println(b)"),
+            "2\n1"
+        );
+        assert_eq!(
+            output("a, b := 0, 1\nfor i := 0; i < 10; i++ {\n a, b = b, a + b\n}\nfmt.Println(a)"),
+            "55"
+        );
+        assert_eq!(
+            output("x := 1\nx, y := 5, x\nfmt.Println(x)\nfmt.Println(y)"),
+            "5\n1"
+        );
+    }
 }
