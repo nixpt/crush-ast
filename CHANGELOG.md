@@ -11,9 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.81] - 2026-12-30
+
 - AOT: `a.arr_set(i, v)` and `a.arr_get(i)` on a receiver known only at run time raise the VM's
   array-index errors on AOT Rust and AOT C (#447). AOT C used to truncate the index to `int` there,
   so `a.arr_set(4294967296, 7)` overwrote `a[0]`. The other array-write paths already raised.
+- fix(aot): array index errors on every AOT write path (#447)
 
 ## [0.15.80] - 2026-12-30
 
