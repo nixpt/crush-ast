@@ -1464,7 +1464,6 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
-
 ## 2026-12-23T20:35:17-06:00 — CRUSH-686: JS files are linked in the walker, before CAST
 
 Reason:
@@ -1473,6 +1472,8 @@ Lowering `new A()` or `class B extends A` needs the kind and the signatures of `
 Artifacts: crates/crush-lang-js/src/lower/link.rs, crates/crush-lang-js/src/lower/stmt.rs, crates/crush-aot/src/bin/walk_run.rs, docs/design/import-system.md
 
 Author type: agent
+
+
 ## 2026-12-23T20:03:42-06:00 — [ARCHITECTURAL] [ADOPTED] CRUSH-800: a host capability declares its cost in steps, charged against max_steps
 
 Reason:

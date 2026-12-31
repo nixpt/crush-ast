@@ -16,7 +16,8 @@
 //! to the exporter's binding, which is what makes JS's live bindings live.
 //!
 //! **Resolution** is node's for relative specifiers: `./a.js` and `../b.mjs`
-//! name exactly that file. A bare specifier (`three`) needs a package or a
+//! name exactly that file, looked up from the importing module's real path
+//! (symlinks followed). A bare specifier (`three`) needs a package or a
 //! host module and is refused by name, and so is a cycle.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -161,6 +162,7 @@ impl Loader {
             .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
         let members =
             namespace_members(&mut module, &mut self.interner).with_context(|| shown.clone())?;
+        let base = module_base(path, &canonical);
         self.stack.push((canonical.clone(), shown.clone()));
         let mut requests = BTreeMap::new();
         for spec in requested(&module) {
@@ -168,7 +170,7 @@ impl Loader {
                 continue;
             }
             let text = self.interner.resolve_expect(spec).to_string();
-            let target = resolve_specifier(&text, &shown, path)?;
+            let target = resolve_specifier(&text, &shown, base)?;
             let i = self.load(&target, Some((&text, &shown)))?;
             requests.insert(spec, i);
         }
@@ -183,6 +185,20 @@ impl Loader {
         });
         self.done.insert(canonical, i);
         Ok(i)
+    }
+}
+
+/// The path a module's own imports are relative to. As in node that is the real
+/// file, not a symlink to it. `path` is kept when both are in one directory,
+/// so errors show files the way the user named them.
+fn module_base<'p>(path: &'p Path, canonical: &'p Path) -> &'p Path {
+    let dir = match path.parent() {
+        Some(dir) if dir != Path::new("") => dir,
+        _ => Path::new("."),
+    };
+    match dir.canonicalize() {
+        Ok(real) if canonical.parent() == Some(real.as_path()) => path,
+        _ => canonical,
     }
 }
 
@@ -202,9 +218,19 @@ fn resolve_specifier(spec: &str, shown: &str, from: &Path) -> anyhow::Result<Pat
         ),
     }
     let dir = from.parent().unwrap_or(Path::new(""));
-    // `./a.js` beside `src/b.js` shows as `src/a.js`.
-    let spec = spec.strip_prefix("./").unwrap_or(spec);
-    Ok(dir.join(spec))
+    // `./a.js` beside `src/b.js` shows as `src/a.js`. A specifier is a URL, so
+    // `./x/../a.js` is `./a.js` whatever `x` is, a symlink included.
+    let mut parts: Vec<&str> = Vec::new();
+    for part in spec.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    Ok(dir.join(parts.join("/")))
 }
 
 /// The specifiers a module imports or re-exports from, in source order.

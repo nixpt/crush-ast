@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(js): `crush-walk-run --js-lowering boa main.js` loads the relative `.js`/`.mjs` files the program
+  imports and runs them as one program (CRUSH-686): default, named and namespace imports, re-exports,
+  live bindings, and `new`/`extends` of an imported class. Bare specifiers (`three`), import cycles and
+  assigning to an import, a loop head such as `for (n of …)` included, are refused by name. On the boa
+  lowering, assigning to a top-level function or class is refused too; it used to be ignored. The
+  default JS frontend is unchanged.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)

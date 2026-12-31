@@ -123,7 +123,7 @@ pub(crate) struct Lower<'a> {
     field_host_poisons: std::collections::HashSet<(String, String)>,
     /// Field reads/calls that assumed a host kind, validated at end
     /// of module by [`Lower::check_field_host`].
-    field_host_uses: Vec<host::FieldHostUse>,
+    field_host_uses: Vec<host::FieldHostUse<'a>>,
     /// The synthesized Map/Set helper functions' names, chosen on
     /// first use (CRUSH-288).
     host_fns: Option<host::HostFns>,
@@ -170,7 +170,7 @@ pub(crate) struct Lower<'a> {
     /// must be valid for every override the receiver could dispatch to,
     /// and a raw call must not be able to land in a member's flag/rest
     /// slots.
-    member_calls: Vec<MemberCall>,
+    member_calls: Vec<MemberCall<'a>>,
     /// The class whose method/constructor body is being lowered (its
     /// JS [[HomeObject]]), for `super.m()` (CRUSH-277 S5). Set only
     /// around a class member's body, never across a function boundary.
@@ -215,7 +215,7 @@ pub(super) struct CompletionSignal {
 /// known receiver kind and the signature its arguments were adapted
 /// to, if any. Checked in [`Lower::check_member_calls`] once the whole
 /// module — every class and override — has been lowered.
-pub(super) struct MemberCall {
+pub(super) struct MemberCall<'a> {
     pub(super) method: String,
     /// The receiver's statically known kind (for `this`, the home
     /// class); `None` when the receiver's kind is unknown.
@@ -226,6 +226,8 @@ pub(super) struct MemberCall {
     /// The call goes through `this` in a static method (the target is
     /// a static, resolved on the class value).
     pub(super) is_static: bool,
+    /// The file the call is in: the check runs after every module.
+    pub(super) file: &'a str,
     pub(super) span: Option<Span>,
 }
 
@@ -313,6 +315,22 @@ impl<'a> Lower<'a> {
             at,
         }
         .into()
+    }
+
+    /// [`Lower::unsupported`] from an end-of-program check. By then every
+    /// module of a linked program is lowered, so the error says which `file`
+    /// the span is in.
+    fn unsupported_in(
+        &self,
+        file: &str,
+        construct: impl Into<String>,
+        span: Option<Span>,
+    ) -> anyhow::Error {
+        let e = self.unsupported(construct, span);
+        match self.module {
+            Some(_) => e.context(file.to_string()),
+            None => e,
+        }
     }
 }
 

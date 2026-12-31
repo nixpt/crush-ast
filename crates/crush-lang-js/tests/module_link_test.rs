@@ -144,6 +144,16 @@ fn an_import_that_cannot_be_linked_is_refused_by_name() {
             &["assigning to `n`, which is imported"],
         ),
         (
+            "forof",
+            "import { n } from './a.js'; for (n of [1, 2]) {}",
+            &["assigning to `n`, which is imported", "line 1, column 34"],
+        ),
+        (
+            "forin",
+            "import { n } from './a.js'; for (n in { k: 1 }) {}",
+            &["assigning to `n`, which is imported"],
+        ),
+        (
             "nonew",
             "import { A } from './a.js'; A();",
             &["calling the class `A` without `new`"],
@@ -203,6 +213,107 @@ fn an_error_in_an_imported_file_names_the_file() {
         &[("main.js", "import './a.js';"), ("a.js", "let = ;")],
     );
     assert!(files.error().contains("a.js: "));
+}
+
+/// The checks that wait for the whole program name the file of the call they
+/// refuse, not the last one lowered and not none.
+#[test]
+fn an_error_found_at_the_end_names_the_file() {
+    let call = "export function call(p) {\n  return p[0].up();\n}";
+    let class = "export class P { up(by = 5) { return by; } }";
+    let host = "export class Bag {
+  constructor() { this.m = new Map(); }
+  get(k) { return this.m.get(k); }
+}";
+    for (name, files, needles) in [
+        (
+            "end_unknown",
+            [
+                (
+                    "main.js",
+                    "import { call } from './lib/a.js';\nimport { P } from './p.js';\ncall([new P()]);",
+                ),
+                ("lib/a.js", call),
+                ("p.js", class),
+            ],
+            ["lib/a.js: calling `.up(...)`", "line 2"],
+        ),
+        (
+            "end_override",
+            [
+                (
+                    "main.js",
+                    "import { P } from './p.js';\nimport { go } from './lib/a.js';
+class Q extends P { up(...all) { return all; } }\ngo();",
+                ),
+                (
+                    "lib/a.js",
+                    "import { P } from '../p.js';\nexport function go() {\n  const p = new P();\n  return p.up();\n}",
+                ),
+                ("p.js", class),
+            ],
+            ["lib/a.js: the call `", "line 4"],
+        ),
+        (
+            "end_host",
+            [
+                (
+                    "main.js",
+                    "import { Bag } from './lib/a.js';
+class Odd extends Bag { reset() { this.m = 1; } }\nnew Odd();",
+                ),
+                ("lib/a.js", host),
+                ("p.js", class),
+            ],
+            ["lib/a.js: the Map kind of the field `m`", "line 3"],
+        ),
+    ] {
+        let files = Files::new(name, &files);
+        let err = link_file(&files.main()).unwrap_err();
+        let shown = format!("{err:#}");
+        for needle in needles {
+            assert!(shown.contains(needle), "{name}: no `{needle}` in: {shown}");
+        }
+        assert!(err.chain().any(|e| e.is::<Unsupported>()), "{shown}");
+    }
+}
+
+/// Node looks an import up from the importing module's real path, so a
+/// symlinked module finds the files beside its target, and it collapses
+/// `x/..` in a specifier before it looks at the disk.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_module_imports_from_its_real_directory() {
+    let files = Files::new(
+        "symlink",
+        &[
+            (
+                "main.js",
+                "import { who } from './mod.js';
+                 import { up } from './link/../up.js';
+                 import { real } from './link/deep.js';
+                 console.log(who, up, real);",
+            ),
+            ("dep.js", "export const dep = 'beside the link';"),
+            ("up.js", "export const up = 'beside main';"),
+            ("real/lib/mod.js", "export { dep as who } from './dep.js';"),
+            ("real/lib/dep.js", "export const dep = 'beside the target';"),
+            ("real/lib/deep.js", "export { up as real } from '../up.js';"),
+            ("real/up.js", "export const up = 'above the target';"),
+        ],
+    );
+    std::os::unix::fs::symlink("real/lib/mod.js", files.0.join("mod.js")).unwrap();
+    std::os::unix::fs::symlink("real/lib", files.0.join("link")).unwrap();
+    // As `node main.js` prints.
+    assert_eq!(
+        run(&files.main(), false).as_deref(),
+        Ok("beside the target beside main above the target\n")
+    );
+    // The entry file too.
+    std::fs::create_dir(files.0.join("bin")).unwrap();
+    let entry = files.0.join("bin/start.js");
+    std::os::unix::fs::symlink("../main.js", &entry).unwrap();
+    assert_eq!(run(&entry, false), run(&files.main(), false));
 }
 
 /// Two `export *` of different bindings under one name leave the name out, as

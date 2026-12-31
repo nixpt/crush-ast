@@ -2020,7 +2020,7 @@ impl Lower<'_> {
     ) -> anyhow::Result<(String, Vec<CastStmt>, bool)> {
         match head {
             IterableLoopInitializer::Identifier(id) => {
-                let name = self.resolve(id.sym());
+                let name = self.assigned(id.sym(), Some(id.span()))?;
                 Ok((name, self.body(body)?, false))
             }
             IterableLoopInitializer::Var(v) => {

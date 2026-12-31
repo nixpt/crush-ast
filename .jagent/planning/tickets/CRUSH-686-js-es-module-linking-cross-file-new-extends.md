@@ -68,6 +68,7 @@ export function f() { return new A().v; }
 - **Bindings.** Default, named and namespace imports, `export { x } from`, `export *`, `export * as ns`, and `export default` of an expression, function or class. `export default A` after `class A` exports the class, so an importer can construct and extend it. An import sees later changes the exporting file makes, as in JS.
 - **Refused, by name, with the file:** a bare specifier (`three`), a specifier with no extension or another extension, a missing file or export, an import cycle (shown), a namespace used as a value or shadowed, assigning to an import, and graphs nested deeper than 256.
 - **Also loud now:** assigning to a top-level function or a class (`function f() {} f = g;`). It was ignored before, in one file too, because calls and `new` find both by name.
+- **Paths.** Looked up from the importing file's real path, symlinks followed, as node does.
 - **Opt-in.** The default frontend for `.js` is unchanged. `crush-walk-run --js-lowering boa main.js` links and runs a program.
 - **Tests.** `tests/module_corpus/` (six multi-file programs, output from node, on the scheduler and the portable VM), `tests/module_link_test.rs`, and one CLI case. `scene/` is the maya-shaped case: a scene, game objects and components in separate files.
 

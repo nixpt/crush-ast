@@ -1101,6 +1101,7 @@ impl Lower<'_> {
                         kind: recv_kind.clone(),
                         adapted: sig,
                         is_static,
+                        file: self.ctx.file,
                         span,
                     });
                     // Marked as a walker-resolved member call: if the
@@ -1169,6 +1170,7 @@ impl Lower<'_> {
                         kind: recv_kind,
                         adapted: sig,
                         is_static: false,
+                        file: self.ctx.file,
                         span,
                     });
                     return Ok(CastExpr::MethodCall {

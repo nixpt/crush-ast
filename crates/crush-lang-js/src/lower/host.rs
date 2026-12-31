@@ -50,10 +50,12 @@ impl HostKind {
 
 /// A use of a class field as a host collection: validated once the
 /// whole module — every assignment in the hierarchy — is lowered.
-pub(super) struct FieldHostUse {
+pub(super) struct FieldHostUse<'a> {
     pub class: String,
     pub field: String,
     pub kind: HostKind,
+    /// The file the use is in: the check runs after every module.
+    pub file: &'a str,
     pub span: Option<Span>,
 }
 
@@ -609,6 +611,7 @@ impl<'a> Lower<'a> {
                             class: home,
                             field,
                             kind,
+                            file: self.ctx.file,
                             span,
                         });
                         return Some(kind);
@@ -777,7 +780,8 @@ impl<'a> Lower<'a> {
                         .get(&key)
                         .is_some_and(|kind| *kind != u.kind);
                 if conflict {
-                    return Err(self.unsupported(
+                    return Err(self.unsupported_in(
+                        u.file,
                         format!(
                             "the {} kind of the field `{}` on `{}` cannot be proven: the field is assigned a value that is not a fresh {} somewhere in the class hierarchy",
                             u.kind.label(),

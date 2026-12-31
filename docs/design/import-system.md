@@ -81,7 +81,8 @@ do not apply to it; JS has its own.
 
 - **Paths.** Only a relative path that names a `.js` or `.mjs` file (`./a.js`, `../b/c.js`). A bare name
   (`three`) is refused by name: there are no host modules yet. There is no search path and no
-  `node_modules` lookup.
+  `node_modules` lookup. As in node, the path is looked up from the real location of the importing file
+  (symlinks followed), and `x/..` in it is collapsed first.
 - **Code runs.** Unlike a Crush module, a JS module has top-level code. Each file's runs once, imports
   before importers, in one `main`.
 - **Names.** Top-level names of every file but the entry are made unique, classes included, so two files
