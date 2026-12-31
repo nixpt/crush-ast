@@ -439,15 +439,17 @@ pub enum Expression {
         #[serde(default)]
         meta: HashMap<String, serde_json::Value>,
     },
-    /// Lexical structured-concurrency scope (`scope { ... }`, part of issue #176):
-    /// every `spawn` written directly inside `body` is joined before the scope
-    /// exits, and the expression evaluates to the array of their results in
-    /// spawn order.
+    /// Structured-concurrency scope (`scope { ... }`, issue #176): a `spawn`
+    /// that the scope's task runs while the scope is open, including from a
+    /// function or lambda called by `body`, is joined before the scope exits.
+    /// On a normal exit the expression evaluates to the array of those
+    /// children's results in spawn order, and a child's unhandled error is
+    /// raised here (the first in spawn order), where a surrounding `try`
+    /// catches it. When a `throw`, `return`, `break` or `continue` leaves the
+    /// scope, children are joined and their errors dropped.
     ///
-    /// Limit (lexical v1): only `spawn` calls written directly inside the scope
-    /// block are joined; tasks spawned by a helper function or lambda called
-    /// from inside the scope are not joined, and a child's `throw` is not
-    /// caught by a `try` around the scope (same as plain `await`).
+    /// A `spawn` made inside a child task is not joined by the parent's scope,
+    /// and a failing child does not cancel its siblings.
     Scope {
         body: Vec<Statement>,
         #[serde(default)]
