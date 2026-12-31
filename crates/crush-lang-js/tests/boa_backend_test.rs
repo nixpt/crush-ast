@@ -2573,7 +2573,7 @@ fn run_harness(source: &str, portable: bool) -> Result<String, String> {
 #[test]
 fn test_boa_callback_methods_agree_on_the_portable_vm() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_corpus");
-    for name in ["hof_basic", "hof_callbacks", "hof_sort"] {
+    for name in ["hof_basic", "hof_callbacks", "hof_sort", "hof_instances"] {
         let source = std::fs::read_to_string(dir.join(format!("{name}.js"))).unwrap();
         let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).unwrap();
         assert_eq!(run_harness(&source, true).unwrap(), expected, "{name}");

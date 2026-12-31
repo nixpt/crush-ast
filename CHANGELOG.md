@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(js): on the opt-in boa lowering, the array methods that take a callback (`map`, `flatMap`,
+  `filter`, `forEach`, `find`, `findIndex`, `some`, `every`, `reduce`, `reduceRight`, `sort(cmp)`)
+  run as node runs them (VM only). `sort(cmp)` is stable. A new capability, `js.arity`, gives how
+  many parameters a function value declares.
+- fix(vm): `a[i] = p` and `a.push(p)` store a struct or class instance itself. They stored a copy as
+  a plain map, which lost its methods and later changes.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)

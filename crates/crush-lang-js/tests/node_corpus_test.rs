@@ -146,6 +146,10 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-20: callback array methods (fixed on boa)",
     ),
     (
+        "hof_instances",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
         "misc_console_error",
         "CRUSH-zorro-23: `console.error` / `console.warn` (stderr output) is not supported by the JS walker yet",
     ),
@@ -289,6 +293,10 @@ const BOA_FIXED: &[(&str, &str)] = &[
     (
         "hof_sort",
         "`sort(cmp)` is a stable sort helper (CRUSH-zorro-20)",
+    ),
+    (
+        "hof_instances",
+        "class instances keep their identity (CRUSH-zorro-20/763)",
     ),
     (
         "ops_logical_assign",

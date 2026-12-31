@@ -1472,6 +1472,18 @@ Reason:
 Artifacts: crates/crush-lang-js/src/lower/hof.rs, crates/crush-vm/src/js_ops.rs
 
 Author type: agent
+
+
+## 2026-12-31T15:41:27-06:00 — CRUSH-763: writing a struct into an array or map follows assignment
+
+Reason:
+`a[i] = p`, `a.push(p)` and `m[k] = p` run as capability calls, so the VMs stored a plain map of the struct's fields: no methods, no later changes, no identity. They now store what an assignment would: the instance, or a copy for a `value(copy)` / `value(move)` Kind. The AOT backends already kept a plain struct shared. Rejected: passing the arguments through untouched, which would share `value(…)` structs too.
+
+Artifacts: crates/crush-vm/src/cosm_rt.rs, crates/crush-lang-sdk/tests/cosm_k1_records.rs
+
+Author type: agent
+
+
 ## 2026-12-23T20:03:42-06:00 — [ARCHITECTURAL] [ADOPTED] CRUSH-800: a host capability declares its cost in steps, charged against max_steps
 
 Reason:
