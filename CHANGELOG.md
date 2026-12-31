@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.60] - 2026-12-30
+
+- test(frontend): a match binding with a struct's name is the matched value
+
 ## [0.15.59] - 2026-12-30
 
 - docs: build and run crush-run on Android (Termux)
