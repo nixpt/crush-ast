@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::lower_common::{
-    contains_loop_continue, for_in_guarded, js_cap, js_div, js_length, length_of, rewrite_continue,
+    contains_loop_continue, for_in_guarded, js_cap, js_condition, js_div, js_length, length_of,
+    rewrite_continue,
 };
 use crush_cast::{CastType, Expression, Function, ImportStatement, Program, Statement};
 use crush_walker_core::LowerCtx;
@@ -686,7 +687,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
             span,
             ..
         }) => {
-            let condition = lower_expr(test, ctx)?;
+            let condition = lower_condition(test, ctx)?;
             let then_body = block_or_stmt_to_vec(cons, ctx)?;
             let else_body = match alt {
                 Some(alt) => Some(block_or_stmt_to_vec(alt, ctx)?),
@@ -702,7 +703,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
         Stmt::While(WhileStmt {
             test, body, span, ..
         }) => {
-            let condition = lower_expr(test, ctx)?;
+            let condition = lower_condition(test, ctx)?;
             let body = block_or_stmt_to_vec(body, ctx)?;
             Statement::While {
                 condition: Box::new(condition),
@@ -718,7 +719,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
             let exit_check = Statement::If {
                 condition: Expression::UnaryOp {
                     operator: "!".to_string(),
-                    operand: Box::new(lower_expr(test, ctx)?),
+                    operand: Box::new(lower_condition(test, ctx)?),
                     meta: meta(span, ctx),
                 },
                 then_body: vec![Statement::Break {
@@ -775,7 +776,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
             let mut per_iteration: Vec<String> = per_iteration.into_iter().collect();
             per_iteration.sort();
             let condition = match test {
-                Some(t) => lower_expr(t, ctx)?,
+                Some(t) => lower_condition(t, ctx)?,
                 None => Expression::BoolLiteral {
                     value: true,
                     meta: meta(span, ctx),
@@ -1482,7 +1483,10 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         }),
         Expr::Lit(lit) => lower_lit(lit, ctx),
         Expr::Unary(UnaryExpr { op, arg, .. }) => {
-            let operand = lower_expr(arg, ctx)?;
+            let operand = match op {
+                UnaryOp::Bang => lower_condition(arg, ctx)?,
+                _ => lower_expr(arg, ctx)?,
+            };
             let operator = match op {
                 UnaryOp::Minus => "-",
                 UnaryOp::Plus => "+",
@@ -1591,7 +1595,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         Expr::Cond(CondExpr {
             test, cons, alt, ..
         }) => {
-            let test = lower_expr(test, ctx)?;
+            let test = lower_condition(test, ctx)?;
             let cons = lower_expr(cons, ctx)?;
             let alt = lower_expr(alt, ctx)?;
             // `__crush_ternary__` is compiled lazily (jumps), so only the
@@ -2396,6 +2400,42 @@ fn prop_name_to_string(key: &PropName) -> anyhow::Result<String> {
 /// Strings measure in UTF-16 code units, as in JS (CRUSH-748).
 fn is_length_read(field: &str, obj: &Expr) -> bool {
     field == "length" && !matches!(unparen(obj), Expr::Object(_))
+}
+
+/// `e` as the condition of an `if`, a loop, `?:` or `!`.
+fn lower_condition(e: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
+    Ok(js_condition(
+        lower_expr(e, ctx)?,
+        is_js_bool(e),
+        ctx.meta_at(0),
+    ))
+}
+
+/// Whether JS evaluates `e` to a boolean whatever the variables hold: a
+/// comparison, `!`, a boolean literal, and `&&` / `||` / `?:` between those.
+fn is_js_bool(e: &Expr) -> bool {
+    match unparen(e) {
+        Expr::Lit(Lit::Bool(_)) => true,
+        Expr::Unary(UnaryExpr { op, .. }) => *op == UnaryOp::Bang,
+        Expr::Bin(BinExpr {
+            op, left, right, ..
+        }) => match op {
+            BinaryOp::EqEq
+            | BinaryOp::NotEq
+            | BinaryOp::EqEqEq
+            | BinaryOp::NotEqEq
+            | BinaryOp::Lt
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq
+            | BinaryOp::In
+            | BinaryOp::InstanceOf => true,
+            BinaryOp::LogicalAnd | BinaryOp::LogicalOr => is_js_bool(left) && is_js_bool(right),
+            _ => false,
+        },
+        Expr::Cond(CondExpr { cons, alt, .. }) => is_js_bool(cons) && is_js_bool(alt),
+        _ => false,
+    }
 }
 
 /// Whether JS evaluates `e` to a number whatever the variables hold: number

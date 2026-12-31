@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
+  `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.
+  Such a condition calls the built-in `js.truthy` unless it is always a boolean (`a < b`, `!x`).
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
