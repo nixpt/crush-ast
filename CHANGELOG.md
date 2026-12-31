@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.91] - 2026-12-30
+
+- fix(frontend): name an unknown character in the lexer error; pin that none lexes as an identifier (CRUSH-343)
+
 ## [0.15.90] - 2026-12-30
 
 - test(corpus): fix the six stale conformance annotations (CRUSH-790, #667)
