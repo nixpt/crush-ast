@@ -15,6 +15,7 @@ pub fn gen_c_source(program: &casm::Program) -> Result<String, crate::Unsupporte
     crate::refuse_cosm(program, "C")?;
     crate::refuse_green_task(program, "C")?;
     crate::refuse_host_ops(program, "C")?;
+    crate::refuse_undeclared_caps(program, "C")?;
     crate::method_support::check_c(program)?;
     let mut out = String::new();
 

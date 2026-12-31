@@ -795,6 +795,41 @@ impl Program {
         }
     }
 
+    /// One message per `cap_call` whose capability `manifest.permissions`
+    /// does not declare, naming the capability, function and instruction
+    /// index, in function-name order (#473). CVM1 refuses such a call at run
+    /// time (`CapNotDeclared`); a native backend refuses the whole program
+    /// before generating code, reached or not.
+    pub fn undeclared_cap_calls(&self) -> Vec<String> {
+        let declared: std::collections::HashSet<&str> = self
+            .manifest
+            .permissions
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut functions: Vec<_> = self.functions.iter().collect();
+        functions.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let mut undeclared = Vec::new();
+        for (function, f) in functions {
+            for (i, instr) in f.body.iter().enumerate() {
+                if instr.op != "cap_call" {
+                    continue;
+                }
+                let name = instr
+                    .args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !declared.contains(name) {
+                    undeclared.push(format!(
+                        "cap_call '{name}' (fn {function}, instruction {i}): capability not declared in the program's manifest"
+                    ));
+                }
+            }
+        }
+        undeclared
+    }
+
     /// Serialize program to bytes
     pub fn serialize(&self, format: Format) -> Result<Vec<u8>> {
         match format {

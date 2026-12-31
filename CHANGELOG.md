@@ -11,6 +11,18 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.6] - 2026-12-31
+
+### Security
+
+- The AOT backends (`crush-aot`, Rust and C, and `crush-aotc`) refuse a program
+  that calls a capability its manifest does not declare, naming the capability,
+  function and instruction, as CVM1 does (#473). The compiler now declares every
+  capability the code it emits calls, builtins such as `arr_set` and
+  `make_range` included. Hand-written CASM must list them in
+  `manifest.permissions`.
+- fix(aot): refuse capabilities the manifest does not declare (#473)
+
 ## [0.16.5] - 2026-12-31
 
 - feat(crush-vm): a host capability can declare what a call costs (`HostCap::cost`, CRUSH-800): a

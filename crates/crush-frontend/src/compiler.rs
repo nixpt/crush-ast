@@ -831,6 +831,17 @@ impl Compiler {
             anyhow::bail!("invalid COSM owner id at `{path}`: {problem}");
         }
 
+        // Every capability the emitted code calls is declared, builtins such
+        // as `arr_set` and `make_range` included: engines that check the
+        // manifest (the AOT backends, #473) refuse an undeclared one.
+        for f in casm_program.functions.values() {
+            for instr in f.body.iter().filter(|i| i.op == "cap_call") {
+                if let Some(name) = instr.args.get("name").and_then(|v| v.as_str()) {
+                    self.all_permissions.insert(name.to_string());
+                }
+            }
+        }
+
         if !self.all_permissions.is_empty() {
             // Sorted, so the same source writes the same CASM JSON (#365).
             let mut permissions: Vec<String> = self.all_permissions.iter().cloned().collect();
