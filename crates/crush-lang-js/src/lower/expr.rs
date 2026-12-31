@@ -20,7 +20,7 @@ use super::hof::Hof;
 use super::scope::{Param, Sig};
 use super::stmt::{comma_parts, unparen};
 use super::{Lower, MemberCall, Meta};
-use crate::lower_common::{js_cap, js_div, js_length, length_of};
+use crate::lower_common::{js_cap, js_condition, js_div, js_length, length_of};
 
 /// 2^63: the first integer an `i64` can't hold.
 const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
@@ -33,6 +33,13 @@ impl Lower<'_> {
         let r = self.expr_top(e);
         self.expr_depth -= 1;
         r
+    }
+
+    /// `e` as the condition of an `if`, a loop, `?:` or `!`.
+    pub(super) fn condition(&mut self, e: &Expression) -> anyhow::Result<CastExpr> {
+        let value = self.expr(e)?;
+        let meta = self.meta(Some(e.span()));
+        Ok(js_condition(value, is_js_bool(e), meta))
     }
 
     fn expr_top(&mut self, e: &Expression) -> anyhow::Result<CastExpr> {
@@ -73,7 +80,10 @@ impl Lower<'_> {
                     UnaryOp::Void => "void",
                     UnaryOp::Delete => "delete",
                 };
-                let operand = self.expr(u.target())?;
+                let operand = match u.op() {
+                    UnaryOp::Not => self.condition(u.target())?,
+                    _ => self.expr(u.target())?,
+                };
                 Ok(CastExpr::UnaryOp {
                     operator: operator.to_string(),
                     operand: Box::new(operand),
@@ -84,7 +94,7 @@ impl Lower<'_> {
             Expression::Conditional(c) => {
                 // `__crush_ternary__` compiles to jumps: only the taken branch runs.
                 let args = vec![
-                    self.expr(c.condition())?,
+                    self.condition(c.condition())?,
                     self.expr(c.if_true())?,
                     self.expr(c.if_false())?,
                 ];
@@ -1660,6 +1670,24 @@ impl Lower<'_> {
             )),
             _ => Ok(()),
         }
+    }
+}
+
+/// Whether JS evaluates `e` to a boolean whatever the variables hold: a
+/// comparison, `!`, a boolean literal, and `&&` / `||` / `?:` between those.
+fn is_js_bool(e: &Expression) -> bool {
+    match unparen(e) {
+        Expression::Literal(l) => matches!(l.kind(), LiteralKind::Bool(_)),
+        Expression::Unary(u) => u.op() == UnaryOp::Not,
+        Expression::Binary(b) => match b.op() {
+            BinaryOp::Relational(_) => true,
+            BinaryOp::Logical(LogicalOp::And | LogicalOp::Or) => {
+                is_js_bool(b.lhs()) && is_js_bool(b.rhs())
+            }
+            _ => false,
+        },
+        Expression::Conditional(c) => is_js_bool(c.if_true()) && is_js_bool(c.if_false()),
+        _ => false,
     }
 }
 

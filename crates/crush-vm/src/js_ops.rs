@@ -99,9 +99,16 @@ pub fn add(a: &Value, b: &Value) -> Result<Value, VmError> {
         })
 }
 
-/// `js.truthy(v)`: JS truthiness.
+/// `js.truthy(v)`: JS truthiness. Every JS condition calls it, so it looks at
+/// primitives only: an array, object, instance or function is truthy whatever
+/// it holds, and isn't converted.
 pub fn truthy(v: &Value) -> Value {
-    Value::Bool(js_core::truthy(&node(v, 0)))
+    Value::Bool(match v {
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
+            js_core::truthy(&node(v, 0))
+        }
+        _ => true,
+    })
 }
 
 /// `js.loose_eq(a, b)`: JS `==`.

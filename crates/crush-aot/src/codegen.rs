@@ -118,6 +118,15 @@ fn js_fail(e: String) -> ! {
     std::process::exit(1);
 }
 
+// Every JS condition calls it: nothing is converted (js_node copies a string).
+fn js_truthy(v: &RuntimeValue) -> RuntimeValue {
+    RuntimeValue::Bool(match v {
+        RuntimeValue::String(s) => !s.is_empty(),
+        RuntimeValue::Array(_) | RuntimeValue::Object(_) => true,
+        v => js_core::truthy(&js_node(v, 0)),
+    })
+}
+
 fn js_add(a: &RuntimeValue, b: &RuntimeValue) -> RuntimeValue {
     if let (RuntimeValue::String(x), RuntimeValue::String(y)) = (a, b) {
         return RuntimeValue::String(format!("{x}{y}"));
@@ -1569,7 +1578,7 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "js.truthy" => {
-                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(RuntimeValue::Bool(js_core::truthy(&js_node(&__v, 0)))); }}\n"));
+                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(js_truthy(&__v)); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "js.loose_eq" => {

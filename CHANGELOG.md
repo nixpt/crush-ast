@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
+- fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
+  `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.
+  Such a condition calls the built-in `js.truthy` unless it is always a boolean (`a < b`, `!x`).
 - feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
   (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
