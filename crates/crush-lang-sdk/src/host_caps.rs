@@ -465,10 +465,10 @@ impl HostCapsBuilder {
             }
         }
         #[cfg(feature = "db")]
-        if let Some(path) = self.db_path {
-            if let Err(e) = crate::db::register(&mut caps, &path) {
-                eprintln!("crush-lang-sdk: failed to register db capabilities: {e}");
-            }
+        if let Some(path) = self.db_path
+            && let Err(e) = crate::db::register(&mut caps, &path)
+        {
+            eprintln!("crush-lang-sdk: failed to register db capabilities: {e}");
         }
         // The stdlib is pure: declared with no effects as a family.
         #[cfg(feature = "stdlib")]
