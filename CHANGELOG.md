@@ -11,6 +11,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(js): an assignment used as a value gives the assigned value, as in JS. `a = b = 4` left `a` null,
+  and `x => (y = x)`, `return z = 1` and `while ((x = next()) != null)` saw null, or the whole object for
+  `x = o.n = 7`. Compound assignments (`y += 5`) too, in both JS lowerings.
+- fix(aot): `arr_set(xs, i, v)` used as a value gives back `xs` on the AOT backends, as on the VM. They
+  left nothing, and the expression around the call lost one of its values.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)

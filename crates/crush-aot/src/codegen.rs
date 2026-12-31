@@ -1482,7 +1482,9 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {
-                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array or map\", &__r); }} }}\n")); // cap_call arr_set
+                    // Leaves the container, as on the VM: every `cap_call` pushes one
+                    // value, and what follows pops it.
+                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop().unwrap_or(RuntimeValue::Null); if let RuntimeValue::Array(ref a) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let RuntimeValue::Object(ref m) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ index_receiver_loud(\"array or map\", &__arr); }} stack.push(__arr); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "make_range" => {

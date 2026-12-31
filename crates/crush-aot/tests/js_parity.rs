@@ -118,6 +118,10 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-251: AOT backends can't compile `make_closure` (function values, #194) yet",
     ),
     (
+        "fn_assign_value",
+        "CRUSH-251: AOT backends can't compile `make_closure` (function values, #194) yet",
+    ),
+    (
         "fn_closure_counter",
         "CRUSH-zorro-20: closure capture (CRUSH-251)",
     ),
