@@ -11,6 +11,14 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.84] - 2026-12-30
+
+- fix(frontend): two modules with the same import path no longer stop a compile with
+  `duplicate function "util"` (CRUSH-801). It hit a program using two packages that each have a
+  `util.crush`. **Compiled output changes** for such programs only: the second file's functions are
+  named `util::2::f` in CASM and CVM1 (`util#2::f` in CASM before, cut to `util` in CVM1).
+- fix(frontend): two modules under one import path no longer collide (CRUSH-801)
+
 ## [0.15.83] - 2026-12-30
 
 - fix(pkg): `crush-pkg check` counts every function of the package's own in the compiled program,
