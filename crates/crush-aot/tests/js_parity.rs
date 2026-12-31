@@ -93,6 +93,14 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "COSM objects aren't supported on the AOT backends yet (CRUSH-zorro-43)",
     ),
     (
+        "class_truthiness",
+        "COSM objects aren't supported on the AOT backends yet (CRUSH-zorro-43)",
+    ),
+    (
+        "ctrl_catch_no_binding",
+        "CRUSH-zorro-19: try/throw has no AOT lowering",
+    ),
+    (
         "ctrl_finally",
         "CRUSH-zorro-7: try/finally has no AOT lowering (silently wrong on the VM)",
     ),
@@ -118,6 +126,10 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-251: AOT backends can't compile `make_closure` (function values, #194) yet",
     ),
     (
+        "fn_assign_value",
+        "CRUSH-251: AOT backends can't compile `make_closure` (function values, #194) yet",
+    ),
+    (
         "fn_closure_counter",
         "CRUSH-zorro-20: closure capture (CRUSH-251)",
     ),
@@ -126,6 +138,7 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-20: function values (CRUSH-251)",
     ),
     ("fn_closure_let_loop", "closures are VM-only (CRUSH-251)"),
+    ("fn_truthiness", "function values are VM-only (CRUSH-251)"),
     (
         "fn_default_param",
         "CRUSH-zorro-18: a default parameter value (`x = …`) is not supported by the swc walker",

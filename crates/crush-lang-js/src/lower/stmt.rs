@@ -1671,7 +1671,7 @@ impl Lower<'_> {
             Statement::Empty | Statement::Debugger => vec![],
             Statement::Expression(e) => self.expr_to_stmts(e)?,
             Statement::If(i) => {
-                let condition = self.expr(i.cond())?;
+                let condition = self.condition(i.cond())?;
                 let then_body = self.body(i.body())?;
                 let else_body = match i.else_node() {
                     Some(e) => Some(self.body(e)?),
@@ -1685,7 +1685,7 @@ impl Lower<'_> {
                 }]
             }
             Statement::WhileLoop(w) => {
-                let condition = self.expr(w.condition())?;
+                let condition = self.condition(w.condition())?;
                 let body = self.loop_body_with_prefix(w.body(), &[])?;
                 vec![CastStmt::While {
                     condition: Box::new(condition),
@@ -1699,7 +1699,7 @@ impl Lower<'_> {
                 let exit_check = CastStmt::If {
                     condition: CastExpr::UnaryOp {
                         operator: "!".to_string(),
-                        operand: Box::new(self.expr(dw.cond())?),
+                        operand: Box::new(self.condition(dw.cond())?),
                         meta: m.clone(),
                     },
                     then_body: vec![CastStmt::Break { meta: m.clone() }],
@@ -1975,7 +1975,7 @@ impl Lower<'_> {
             None => {}
         }
         let condition = match fl.condition() {
-            Some(t) => self.expr(t)?,
+            Some(t) => self.condition(t)?,
             None => CastExpr::BoolLiteral {
                 value: true,
                 meta: m.clone(),
@@ -2198,6 +2198,7 @@ impl Lower<'_> {
                 Expression::Call(c) => {
                     self.call(c.function(), c.args(), true, Some(p.span()), meta.clone())?
                 }
+                Expression::Assign(a) => self.assign_stmt(a, Some(p.span()), meta.clone())?,
                 _ => self.expr(p)?,
             };
             out.push(CastStmt::ExprStmt { expr, meta });

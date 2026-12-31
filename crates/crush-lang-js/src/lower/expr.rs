@@ -19,7 +19,9 @@ use super::builtins::{self, Lowering};
 use super::scope::{Param, Sig};
 use super::stmt::{comma_parts, unparen};
 use super::{Lower, MemberCall, Meta};
-use crate::lower_common::{js_cap, js_div, js_length, length_of};
+use crate::lower_common::{
+    AssignTo, assign_discard, assign_value, js_cap, js_condition, js_div, js_length, length_of,
+};
 
 /// 2^63: the first integer an `i64` can't hold.
 const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
@@ -32,6 +34,13 @@ impl Lower<'_> {
         let r = self.expr_top(e);
         self.expr_depth -= 1;
         r
+    }
+
+    /// `e` as the condition of an `if`, a loop, `?:` or `!`.
+    pub(super) fn condition(&mut self, e: &Expression) -> anyhow::Result<CastExpr> {
+        let value = self.expr(e)?;
+        let meta = self.meta(Some(e.span()));
+        Ok(js_condition(value, is_js_bool(e), meta))
     }
 
     fn expr_top(&mut self, e: &Expression) -> anyhow::Result<CastExpr> {
@@ -72,7 +81,10 @@ impl Lower<'_> {
                     UnaryOp::Void => "void",
                     UnaryOp::Delete => "delete",
                 };
-                let operand = self.expr(u.target())?;
+                let operand = match u.op() {
+                    UnaryOp::Not => self.condition(u.target())?,
+                    _ => self.expr(u.target())?,
+                };
                 Ok(CastExpr::UnaryOp {
                     operator: operator.to_string(),
                     operand: Box::new(operand),
@@ -83,7 +95,7 @@ impl Lower<'_> {
             Expression::Conditional(c) => {
                 // `__crush_ternary__` compiles to jumps: only the taken branch runs.
                 let args = vec![
-                    self.expr(c.condition())?,
+                    self.condition(c.condition())?,
                     self.expr(c.if_true())?,
                     self.expr(c.if_false())?,
                 ];
@@ -152,7 +164,7 @@ impl Lower<'_> {
             }
             Expression::ArrowFunction(f) => self.lambda(f.parameters(), f.body(), span),
             Expression::FunctionExpression(f) => self.lambda(f.parameters(), f.body(), span),
-            Expression::Assign(a) => self.assign(a, span, m),
+            Expression::Assign(a) => self.assign(a, true, span, m),
             Expression::Update(u) => {
                 let UpdateTarget::Identifier(id) = u.target() else {
                     return Err(self.unsupported("`++`/`--` on a property or element", span));
@@ -643,9 +655,25 @@ impl Lower<'_> {
         }
     }
 
+    /// An assignment in statement position: its value is thrown away, so this
+    /// is the plain write.
+    pub(super) fn assign_stmt(
+        &mut self,
+        a: &boa_ast::expression::operator::Assign,
+        span: Option<Span>,
+        m: Meta,
+    ) -> anyhow::Result<CastExpr> {
+        self.expr_depth += 1;
+        let r = self.assign(a, false, span, m);
+        self.expr_depth -= 1;
+        r
+    }
+
+    /// `value_used`: whether the expression must leave the assigned value.
     fn assign(
         &mut self,
         a: &boa_ast::expression::operator::Assign,
+        value_used: bool,
         span: Option<Span>,
         m: Meta,
     ) -> anyhow::Result<CastExpr> {
@@ -664,13 +692,8 @@ impl Lower<'_> {
                 span,
             ));
         }
-        // Where the value goes: a variable, or an object field / array slot.
-        enum Target {
-            Var(String),
-            Slot(CastExpr, CastExpr),
-        }
         let target = match a.lhs() {
-            AssignTarget::Identifier(id) => Target::Var(self.assigned(id.sym(), span)?),
+            AssignTarget::Identifier(id) => AssignTo::Var(self.assigned(id.sym(), span)?),
             AssignTarget::Access(PropertyAccess::Simple(s)) => {
                 // Writing a member of a proven host collection
                 // (`m[k] = v`, `m.x = v`) would write its array
@@ -706,7 +729,7 @@ impl Lower<'_> {
                         span,
                     ));
                 }
-                Target::Slot(obj, key)
+                AssignTo::Slot(obj, key)
             }
             AssignTarget::Access(_) => {
                 return Err(self.unsupported("assigning to a private or `super` field", span));
@@ -729,7 +752,7 @@ impl Lower<'_> {
         // - inside a nested function the assignment poisons the
         //   binding for good: a call to that function can swap it at
         //   any later point.
-        if let Target::Var(name) = &target {
+        if let AssignTo::Var(name) = &target {
             if self.branch_depth > 0 {
                 self.flow_assigned.insert(name.clone());
             }
@@ -761,12 +784,12 @@ impl Lower<'_> {
             self.note_field_assign(&field, a.op(), a.rhs());
         }
         let right = self.expr(a.rhs())?;
-        let current = |t: &Target| match t {
-            Target::Var(name) => CastExpr::Var {
+        let current = |t: &AssignTo| match t {
+            AssignTo::Var(name) => CastExpr::Var {
                 name: name.clone(),
                 meta: m.clone(),
             },
-            Target::Slot(obj, key) => CastExpr::Index {
+            AssignTo::Slot(obj, key) => CastExpr::Index {
                 target: Box::new(obj.clone()),
                 index: Box::new(key.clone()),
                 meta: m.clone(),
@@ -777,26 +800,6 @@ impl Lower<'_> {
             left: Box::new(l),
             right: Box::new(r),
             meta: m.clone(),
-        };
-        // The write itself: `x = value` / `o[k] = value`, built the same way
-        // for the plain and the logical path.
-        let assign_to = |value: CastExpr| match &target {
-            Target::Var(name) => CastExpr::Call {
-                function: "__crush_assign__".to_string(),
-                args: vec![
-                    CastExpr::Var {
-                        name: name.clone(),
-                        meta: m.clone(),
-                    },
-                    value,
-                ],
-                meta: m.clone(),
-            },
-            Target::Slot(obj, key) => CastExpr::Call {
-                function: "__crush_setindex__".to_string(),
-                args: vec![obj.clone(), key.clone(), value],
-                meta: m.clone(),
-            },
         };
         let value = match a.op() {
             AssignOp::Assign => right,
@@ -827,15 +830,9 @@ impl Lower<'_> {
                         meta: m.clone(),
                     },
                 };
-                // `__crush_assign__` leaves null (not the value), so the
-                // assign branch writes first — as a `__crush_ternary__`
-                // condition, whose value is dropped — and then re-reads the
-                // target. Identical branches whatever that value is.
-                let assigned = CastExpr::Call {
-                    function: "__crush_ternary__".to_string(),
-                    args: vec![assign_to(right), kept.clone(), kept.clone()],
-                    meta: m.clone(),
-                };
+                // The assign branch leaves the assigned value.
+                let temp = self.hidden("__assign_val_");
+                let assigned = assign_value(target, right, temp, m.clone());
                 // The conditional does the whole write; nothing wraps it.
                 return Ok(CastExpr::Call {
                     function: "__crush_ternary__".to_string(),
@@ -856,7 +853,12 @@ impl Lower<'_> {
             AssignOp::Shr => binop(">>", current(&target), right),
             AssignOp::Ushr => binop(">>>", current(&target), right),
         };
-        Ok(assign_to(value))
+        Ok(if value_used {
+            let temp = self.hidden("__assign_val_");
+            assign_value(target, value, temp, m)
+        } else {
+            assign_discard(target, value, m)
+        })
     }
 
     /// Call arguments. A spread argument would lose its `...`.
@@ -1561,6 +1563,24 @@ impl Lower<'_> {
             }
             Lowering::Planned(_) => unreachable!("refused above"),
         })
+    }
+}
+
+/// Whether JS evaluates `e` to a boolean whatever the variables hold: a
+/// comparison, `!`, a boolean literal, and `&&` / `||` / `?:` between those.
+fn is_js_bool(e: &Expression) -> bool {
+    match unparen(e) {
+        Expression::Literal(l) => matches!(l.kind(), LiteralKind::Bool(_)),
+        Expression::Unary(u) => u.op() == UnaryOp::Not,
+        Expression::Binary(b) => match b.op() {
+            BinaryOp::Relational(_) => true,
+            BinaryOp::Logical(LogicalOp::And | LogicalOp::Or) => {
+                is_js_bool(b.lhs()) && is_js_bool(b.rhs())
+            }
+            _ => false,
+        },
+        Expression::Conditional(c) => is_js_bool(c.if_true()) && is_js_bool(c.if_false()),
+        _ => false,
     }
 }
 
