@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
