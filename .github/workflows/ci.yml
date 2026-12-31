@@ -397,8 +397,8 @@ jobs:
           fetch-depth: 0 # tickets-next considers every ref (run by hand, not here)
       - uses: nixpt/setup-crush@v1
         with:
-          version: "0.13.0"
-          sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
+          version: "0.16.0"
+          sha256: ecdd01aa739784ceaa62dd93a06ce34159501b6384b4962e89675d5fb5d80a1a
       - name: errand ci
         run: crush-run run --fs --process tools/errand/src/errand.crush -- ci
 
@@ -424,8 +424,8 @@ jobs:
       - run: cargo build -p crush-lang-sdk --bin crush-run
       - uses: nixpt/setup-crush@v1
         with:
-          version: "0.13.0"
-          sha256: 8c51e7dcd8415146e48bf6a705e75b6f62e0c65093db9adc6b8d3cc56cf8f745
+          version: "0.16.0"
+          sha256: ecdd01aa739784ceaa62dd93a06ce34159501b6384b4962e89675d5fb5d80a1a
       - name: errand conformance
         run: crush-run run --fs --process tools/errand/src/errand.crush -- run conformance -- --runner target/debug/crush-run
 

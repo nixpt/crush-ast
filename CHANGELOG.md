@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-31
+
+- ci(errand): bump setup-crush pin to 0.16.0
+
 ## [0.16.0] - 2026-12-31
 
 ### Breaking (embedders)
