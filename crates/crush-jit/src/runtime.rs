@@ -32,6 +32,8 @@
 
 use crate::value::{JitValue, TAG_FALSE, TAG_NULL};
 use crush_vm::fastvm::similarity::calculate_similarity;
+use crush_vm::float_text::crush_float_to_text;
+use crush_vm::io_print::runtime_value_to_text;
 use crush_vm::memory::{Arena, Object};
 use crush_vm::value::RuntimeValue;
 use std::ffi::c_void;
@@ -240,13 +242,6 @@ fn jit_val_to_string(v: JitValue, arena: &Arena) -> Option<String> {
     None
 }
 
-/// Fallback: convert a non-string JitValue to its text representation.
-/// Used by `OP_ADD_STR` when `jit_val_to_string` returns `None` (e.g. int,
-/// float, bool, null, or non-string ref). Delegates to `Display`.
-fn jit_value_to_text(v: JitValue) -> String {
-    v.to_string()
-}
-
 /// Helper: convert a Vec<JitValue> to Vec<RuntimeValue>.
 fn jit_vec_to_rtv(items: Vec<JitValue>) -> Vec<RuntimeValue> {
     items.into_iter().map(jit_to_rtv).collect()
@@ -372,58 +367,19 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
         // OP_INDEX (3)
         // ════════════════════════════════════════════════════════════════════
         OP_INDEX => {
-            let key = ctx.pop().unwrap_or(JitValue::null());
-            let container = ctx.pop().unwrap_or(JitValue::null());
-            let mut indexed_char: Option<char> = None;
-            let result = {
-                let arena = match arena_ref(ctx.arena) {
-                    Some(a) => a,
-                    None => {
-                        ctx.push(JitValue::null());
-                        return;
-                    }
-                };
-                match container.to_ref() {
-                    Some(ref_idx) => match arena.get(ref_idx) {
-                        Some(Object::Array(items)) => match key.to_int() {
-                            Some(idx) => wrap_index(idx, items.len())
-                                .and_then(|i| items.get(i))
-                                .map(rtv_to_jit)
-                                .unwrap_or(JitValue::null()),
-                            None => JitValue::null(),
-                        },
-                        Some(Object::Map(map)) => jit_val_to_string(key, arena)
-                            .and_then(|s| map.get(&s))
-                            .map(rtv_to_jit)
-                            .unwrap_or(JitValue::null()),
-                        Some(Object::Str(s)) => {
-                            if let Some(idx) = key.to_int() {
-                                indexed_char = if s.is_ascii() {
-                                    wrap_index(idx, s.len()).map(|i| s.as_bytes()[i] as char)
-                                } else {
-                                    wrap_index(idx, s.chars().count())
-                                        .and_then(|i| s.chars().nth(i))
-                                };
-                            }
-                            JitValue::null()
-                        }
-                        _ => JitValue::null(),
-                    },
-                    None => JitValue::null(),
+            let key = jit_to_rtv(ctx.pop().unwrap_or(JitValue::null()));
+            let container = jit_to_rtv(ctx.pop().unwrap_or(JitValue::null()));
+            // FastVM's own read, so the two cannot drift (#710).
+            let val = arena_mut(ctx.arena).and_then(|arena| {
+                crush_vm::fastvm::execution::index_value(arena, &container, &key).ok()
+            });
+            match val {
+                Some(v) => ctx.push(rtv_to_jit(&v)),
+                None => {
+                    ctx.error = 1; // FastVM: TypeError / ArrayBounds / BadIndex
+                    ctx.push(JitValue::null());
                 }
-            };
-            let result = if let Some(c) = indexed_char {
-                // Shared borrow of `ctx.arena` has ended; safe to take `&mut Arena`.
-                if let Some(a) = arena_mut(ctx.arena) {
-                    let cp = a.alloc(Object::Str(c.to_string()));
-                    JitValue::from_ref(cp)
-                } else {
-                    JitValue::null()
-                }
-            } else {
-                result
-            };
-            ctx.push(result);
+            }
         }
 
         // ════════════════════════════════════════════════════════════════════
@@ -621,20 +577,20 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
         // OP_ARR_SET (9)
         // ════════════════════════════════════════════════════════════════════
         OP_ARR_SET => {
-            let val = ctx.pop().unwrap_or(JitValue::null());
-            let key = ctx.pop().unwrap_or(JitValue::null());
+            let val = jit_to_rtv(ctx.pop().unwrap_or(JitValue::null()));
+            let key = jit_to_rtv(ctx.pop().unwrap_or(JitValue::null()));
             let container = ctx.pop().unwrap_or(JitValue::null());
-            if let Some(ref_idx) = container.to_ref()
-                && let Some(arena) = arena_mut(ctx.arena)
-                && let Ok(Object::Array(arr)) = arena.get_mut(ref_idx)
-            {
-                // #442: a negative index counts from the end; a write out of
-                // range or with a non-Int index is an error, as on FastVM
-                // (it used to be dropped silently).
-                match key.to_int().and_then(|idx| wrap_index(idx, arr.len())) {
-                    Some(i) => arr[i] = jit_to_rtv(val),
-                    None => ctx.error = 1,
+            let written = arena_mut(ctx.arena).map(|arena| {
+                crush_vm::fastvm::execution::set_index(arena, &jit_to_rtv(container), &key, val)
+            });
+            match written {
+                Some(Ok(())) => {}
+                // A sealed Kind's refusal carries its own message.
+                Some(Err(crush_vm::fastvm::FastError::ExecutionError(msg))) => {
+                    set_error_message(msg);
+                    ctx.error = ERR_COSM;
                 }
+                _ => ctx.error = 1,
             }
             // CVM1 and FastVM push the array back (the compiler POPs it after
             // `a[i] = v`); without it that POP ate a live value (CRUSH-146).
@@ -924,7 +880,7 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                     let s = if let Some(v) = val.to_int() {
                         v.to_string()
                     } else if let Some(v) = val.to_float() {
-                        v.to_string()
+                        crush_float_to_text(v)
                     } else if let Some(b) = val.to_bool() {
                         b.to_string()
                     } else if val.is_null() {
@@ -1152,7 +1108,7 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
             };
             match target.to_ref() {
                 Some(ref_idx) => match arena.get(ref_idx) {
-                    Some(Object::Object { fields, .. }) => {
+                    Some(Object::Map(fields) | Object::Object { fields, .. }) => {
                         let name = strings
                             .and_then(|ss| ss.get(field_name_idx))
                             .cloned()
@@ -1178,30 +1134,37 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
             let target = ctx.pop().unwrap_or(JitValue::null());
             if let Some(ref_idx) = target.to_ref()
                 && let Some(arena) = arena_mut(ctx.arena)
-                && let Ok(Object::Object {
-                    fields, class_name, ..
-                }) = arena.get_mut(ref_idx)
             {
                 let name = strings
                     .and_then(|ss| ss.get(field_name_idx))
                     .cloned()
                     .unwrap_or_default();
-                // COSM K1.4: an instance of a sealed Kind takes only
-                // its declared fields, as on the VMs.
-                if let Err(msg) = crush_vm::fastvm::check_sealed_write(class_name, &name) {
-                    set_error_message(msg);
-                    ctx.error = ERR_COSM;
-                    ctx.push(target);
-                    return;
+                match arena.get_mut(ref_idx) {
+                    Ok(Object::Map(map)) => {
+                        map.insert(name, jit_to_rtv(val));
+                    }
+                    Ok(Object::Object {
+                        fields, class_name, ..
+                    }) => {
+                        // COSM K1.4: an instance of a sealed Kind takes only
+                        // its declared fields, as on the VMs.
+                        if let Err(msg) = crush_vm::fastvm::check_sealed_write(class_name, &name) {
+                            set_error_message(msg);
+                            ctx.error = ERR_COSM;
+                            ctx.push(target);
+                            return;
+                        }
+                        fields.insert(name, jit_to_rtv(val));
+                    }
+                    _ => {}
                 }
-                fields.insert(name, jit_to_rtv(val));
             }
             // CVM1's contract: push the map back (CRUSH-145).
             ctx.push(target);
         }
 
         // ════════════════════════════════════════════════════════════════════
-        // OP_NEW_OBJ (32): create empty Object
+        // OP_NEW_OBJ (32): create an empty map (#710)
         // ════════════════════════════════════════════════════════════════════
         OP_NEW_OBJ => {
             let arena = match arena_mut(ctx.arena) {
@@ -1211,11 +1174,7 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                     return;
                 }
             };
-            let ptr = arena.alloc(Object::Object {
-                lang: "crush".to_string(),
-                class_name: "Object".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
+            let ptr = arena.alloc(Object::Map(std::collections::HashMap::new()));
             ctx.push(JitValue::from_ref(ptr));
         }
 
@@ -1402,10 +1361,8 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                         return;
                     }
                 };
-                let text_a =
-                    jit_val_to_string(a_val, arena).unwrap_or_else(|| jit_value_to_text(a_val));
-                let text_b =
-                    jit_val_to_string(b_val, arena).unwrap_or_else(|| jit_value_to_text(b_val));
+                let text_a = runtime_value_to_text(&jit_to_rtv(a_val), arena);
+                let text_b = runtime_value_to_text(&jit_to_rtv(b_val), arena);
                 let result = format!("{}{}", text_a, text_b);
                 let ptr = arena.alloc(Object::Str(result));
                 ctx.push(JitValue::from_ref(ptr));
@@ -1808,14 +1765,6 @@ impl Default for JitContext {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// A Python-style index into a sequence of `len` items: a negative index
-/// counts from the end. `None` when it is out of range (#442).
-fn wrap_index(idx: i64, len: usize) -> Option<usize> {
-    let ilen = i64::try_from(len).ok()?;
-    let i = if idx < 0 { idx.checked_add(ilen)? } else { idx };
-    (0..ilen).contains(&i).then_some(i as usize)
 }
 
 #[cfg(test)]
