@@ -11,6 +11,557 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.91] - 2026-12-30
+
+- fix(frontend): name an unknown character in the lexer error; pin that none lexes as an identifier (CRUSH-343)
+
+## [0.15.90] - 2026-12-30
+
+- test(corpus): fix the six stale conformance annotations (CRUSH-790, #667)
+
+## [0.15.89] - 2026-12-30
+
+- **Breaking:** a string literal with an escape the lexer doesn't know (`"\d"`, `"\$"`, `"\0"`,
+  `"\b"`, `"\f"`, a backslash before a line break, …) is now a compile error that names the escape and
+  its line and column (#648). It used to drop the backslash and keep the rest, so `"a\qb"` silently
+  became `"aqb"`. Write `\\` for a literal backslash. `\xHH` is new (ASCII `\x01`–`\x7F`); the
+  supported escapes are `\n \t \r \\ \" \' \xHH \uXXXX \u{X…} \UXXXXXXXX`.
+- fix(frontend): refuse unknown string escapes; add \xHH (#648)
+
+## [0.15.88] - 2026-12-30
+
+- fix(crush-run): a quota error names the flag that raises it (#723)
+
+## [0.15.87] - 2026-12-30
+
+### Changed
+
+- Behaviour change (#808): a failure of the network itself under `net.*` /
+  `tcp.*` (connection refused or reset, broken pipe, DNS resolution, TLS
+  handshake, a response cut short) can now be caught by `try`, like a timeout.
+  Uncaught, it still ends the run with the same `<call>: <cause>` message. A
+  missing grant, a sandbox denial, a bad argument and an HTTP error status from
+  the verbs that fail on one stay fatal.
+- API: new variants `HostCapError::Network`, `VmError::CapNetwork` and
+  `FastError::CapNetwork`. Exhaustive matches on these enums need a new arm
+  (minor release).
+- fix(net): a network failure under net.* / tcp.* is catchable (#808)
+
+## [0.15.86] - 2026-12-30
+
+- tools: add `vm-bench` (not published), a capsule-level speed benchmark across the interpreter, portable, FastVM, JIT and AOT engines. It compares stdout byte for byte across them (exit 1 on a mismatch) and has a baseline-vs-branch mode. See `tools/vm-bench/README.md`.
+- tools: add vm-bench, a capsule speed benchmark across the engines
+
+## [0.15.85] - 2026-12-30
+
+- crush-gui: `crush-gui run app.crush` resolves `import` like `crush-run` (the program's directory, then `CRUSH_PATH`); before, any program with an import was refused.
+- fix(crush-gui): resolve imports in crush-gui run
+
+## [0.15.84] - 2026-12-30
+
+- fix(frontend): two modules with the same import path no longer stop a compile with
+  `duplicate function "util"` (CRUSH-801). It hit a program using two packages that each have a
+  `util.crush`. **Compiled output changes** for such programs only: the second file's functions are
+  named `util::2::f` in CASM and CVM1 (`util#2::f` in CASM before, cut to `util` in CVM1).
+- fix(frontend): two modules under one import path no longer collide (CRUSH-801)
+
+## [0.15.83] - 2026-12-30
+
+- fix(pkg): `crush-pkg check` counts every function of the package's own in the compiled program,
+  not only what one entry function reaches, so a library's `pub fn`s and code `main` never calls can no longer
+  use an undeclared capability and pass (#618, #617). A dependency's functions count when the
+  package reaches them. New: `crush_vm::capabilities_used_from_roots`.
+- fix(pkg): check counts every function of the package's own source (#618, #617)
+
+## [0.15.82] - 2026-12-30
+
+- fix(jit): a capability call with no capability at its index returns `FastError::InvalidCapability`, the same error FastVM returns, not `ExecutionError` with the same text (#472, #436). Hosts that matched the JIT's `ExecutionError` for this case need to match `InvalidCapability`.
+- fix(jit): refuse a missing capability with FastVM's InvalidCapability (#472)
+
+## [0.15.81] - 2026-12-30
+
+- AOT: `a.arr_set(i, v)` and `a.arr_get(i)` on a receiver known only at run time raise the VM's
+  array-index errors on AOT Rust and AOT C (#447). AOT C used to truncate the index to `int` there,
+  so `a.arr_set(4294967296, 7)` overwrote `a[0]`. The other array-write paths already raised.
+- fix(aot): array index errors on every AOT write path (#447)
+
+## [0.15.80] - 2026-12-30
+
+- fix(vm): an extra argument to the array built-ins `push`, `append`, `arr_get` or `arr_set` is an
+  arity error (#702). The scheduler and PortableVm silently dropped it, so `xs.push(2, 3)` gave
+  `[1, 2]`. FastVM and the JIT report the same arity error instead of treating the call as an
+  unknown host capability. Push one value per call.
+- fix(vm): an array built-in refuses a wrong argument count (#702)
+
+## [0.15.79] - 2026-12-30
+
+- fix(sdk): maps returned by host caps print in the same key order on every run (#770): the
+  `ai_native.*`, `concurrency_native.*` and `dom_native.*` stubs (`ok`, `kind`, `echo`, as the
+  AOT stubs already do), `net.http_request` results and their `headers` (as the server sent them),
+  `db.query` rows (column order) and `text_as_value` (order of the text). They were built through a
+  `HashMap`, whose order changes from run to run.
+- fix(sdk): host cap result maps keep a fixed key order
+
+## [0.15.78] - 2026-12-30
+
+- docs(cast): the `Scope` docs no longer state the first, lexical limits (#769). A `scope { ... }`
+  joins tasks spawned by helpers and lambdas, and a `try` around it catches a child's error. The
+  text now also says what is still not covered: spawns made inside a child task, sibling
+  cancellation, and child errors when `throw`/`return`/`break`/`continue` leaves the scope.
+- docs(cast): Scope is dynamic; drop the lexical v1 limits
+
+## [0.15.77] - 2026-12-30
+
+- chore(milestones): statuses back in the summary; crush-lang-python/js on crates.io
+
+## [0.15.76] - 2026-12-30
+
+- test(sdk): pin struct method names against array member calls (#435)
+
+## [0.15.75] - 2026-12-30
+
+- fix(frontend,js): compare a map with null; JS ?. works on a map and on null (#714)
+
+## [0.15.74] - 2026-12-30
+
+- fix: optimizer mutated vars (#726), crypto.sha256 bytes (#727), @python dedent (#728), crush-diff feature gate (#730)
+
+## [0.15.73] - 2026-12-30
+
+- fix(compiler): unwind try and scope guards in LIFO order on break/continue/return (#725)
+
+## [0.15.72] - 2026-12-30
+
+- fix(vm,jit,aot): compare int == float exactly
+
+## [0.15.71] - 2026-12-30
+
+- test(sdk): update conformance_collections map len expectations for #854
+
+## [0.15.70] - 2026-12-30
+
+- test(sdk): pin parameter passing for arrays, maps and ints (#683)
+
+## [0.15.69] - 2026-12-30
+
+- ci: advisory aarch64 check and core tests on ubuntu-24.04-arm
+
+## [0.15.68] - 2026-12-30
+
+- docs: release checklist (docs/RELEASE.md)
+
+## [0.15.67] - 2026-12-30
+
+- test(crush-lang-sdk): conformance_numeric_edges, numeric edges on three engines
+
+## [0.15.66] - 2026-12-30
+
+- test(sdk): conformance cases for string ops on non-ASCII text
+
+## [0.15.65] - 2026-12-30
+
+- test(math): conformance cases for the math.* stdlib edges
+
+## [0.15.64] - 2026-12-30
+
+- fix(c): a compound assignment never runs its target twice
+
+## [0.15.63] - 2026-12-30
+
+- fix(go): grouped parameters and named results
+
+## [0.15.62] - 2026-12-30
+
+- fix(c): a double stored in an int is converted or refused, never kept
+
+## [0.15.61] - 2026-12-30
+
+- test(sdk): conformance cases for arrays and maps
+
+## [0.15.60] - 2026-12-30
+
+- test(frontend): a match binding with a struct's name is the matched value
+
+## [0.15.59] - 2026-12-30
+
+- docs: build and run crush-run on Android (Termux)
+
+## [0.15.58] - 2026-12-30
+
+- an empty instance of an unsealed kind is truthy on FastVM and the JIT, as on the other engines (#842)
+- fix(vm,jit): an empty instance of an unsealed kind is truthy on FastVM and the JIT
+
+## [0.15.57] - 2026-12-30
+
+- fix(vm,jit): an object literal is a map on FastVM and the JIT (#710). Behaviour changes on
+  those two engines: an empty literal `{}` is now falsy, and `typeof` a literal is `"map"`.
+- fix(jit): a failed `m[k]` or `a[i] = v` stops the run with an error at the fault (#710).
+  The JIT used to run on.
+- fix(vm,jit): `len` of a map, and `collections.len` of one, is its entry count on every engine
+- fix(vm,jit): len of a map is its entry count
+
+## [0.15.56] - 2026-12-30
+
+- test(sdk): conformance cases for formatting values as text
+
+## [0.15.55] - 2026-12-30
+
+- test(sdk): conformance cases for functions, recursion and closures
+
+## [0.15.54] - 2026-12-30
+
+- feat(crush-run): --version prints the package version
+
+## [0.15.53] - 2026-12-30
+
+- ci(artifacts): dry_run builds the release artifacts without a tag
+
+## [0.15.52] - 2026-12-30
+
+- test(sdk): conformance cases for truthiness and short-circuit
+
+## [0.15.51] - 2026-12-30
+
+- test(sdk): conformance cases for operators on mixed types
+
+## [0.15.50] - 2026-12-30
+
+- fix(crush-web): a very long flat chain is a compile error, not a dead module
+
+## [0.15.49] - 2026-12-28
+
+- Merge origin/main into fix/duplicate-definitions (merge-bump, before the version bump)
+- fix(frontend): a repeated function or parameter name is an error
+
+
+
+## [0.15.48] - 2026-12-28
+
+- Merge origin/main into fix/combining-marks-in-names (merge-bump, before the version bump)
+- fix(lexer): names may contain combining marks
+
+
+
+## [0.15.47] - 2026-12-28
+
+- Merge origin/main into fix/non-ascii-function-names (merge-bump, before the version bump)
+- fix(vm): assemble functions with non-ASCII names
+
+
+
+## [0.15.46] - 2026-12-28
+
+- Merge origin/main into fix/shell-hash-expansion (merge-bump, before the version bump)
+- fix(shell): `#` inside `${…}` is not a comment
+
+
+
+## [0.15.45] - 2026-12-28
+
+- Merge origin/main into claude/project-thread-qd98i0 (merge-bump, before the version bump)
+- fix(frontend): the reported type error no longer changes from run to run
+
+
+
+## [0.15.44] - 2026-12-28
+
+- Merge origin/main into fix/rust-loop-labels (merge-bump, before the version bump)
+- fix(rust): a labelled break or continue is refused unless it names the innermost loop
+
+
+
+## [0.15.43] - 2026-12-28
+
+- Merge origin/main into fix/python-exception-text (merge-bump, before the version bump)
+- fix(python): a raise runs its argument once, and print(e) shows the message
+
+
+
+## [0.15.42] - 2026-12-28
+
+- Merge origin/main into fix/go-println-spaces (merge-bump, before the version bump)
+- fix(go): fmt.Println puts spaces between its operands, fmt.Print writes no newline
+
+
+
+## [0.15.41] - 2026-12-28
+
+- Merge origin/main into fix/floormod-overflow (merge-bump, before the version bump)
+- fix(vm,aot): floor division and modulo match CPython at the edges
+
+
+
+## [0.15.40] - 2026-12-28
+
+- Merge origin/main into fix/js-compound-target-once (merge-bump, before the version bump)
+- fix(js): a compound assignment never runs its target twice
+
+
+
+## [0.15.39] - 2026-12-28
+
+- Merge origin/main into fix/rust-not-int (merge-bump, before the version bump)
+- fix(rust): `!` on an integer flips its bits, not a truth test
+
+
+
+## [0.15.38] - 2026-12-28
+
+- Merge origin/main into fix/pkg-site-own-output (merge-bump, before the version bump)
+- fix(pkg): rebuilding a site capsule leaves the previous one out
+
+
+
+## [0.15.37] - 2026-12-28
+
+- Merge origin/main into fix/pkg-pack-contents (merge-bump, before the version bump)
+- fix(pkg): pack leaves out its own archive and packs from any directory
+
+
+
+## [0.15.36] - 2026-12-28
+
+- Merge origin/main into fix/go-string-escapes (merge-bump, before the version bump)
+- fix(go): string escapes are decoded
+
+
+
+## [0.15.35] - 2026-12-28
+
+- Merge origin/main into fix/go-assignment (merge-bump, before the version bump)
+- fix(go): x += e adds, and a, b = b, a swaps
+
+
+
+## [0.15.34] - 2026-12-28
+
+- Merge origin/main into fix/c-static-local (merge-bump, before the version bump)
+- fix(c): a static local is refused, not treated as a plain local
+
+
+
+## [0.15.33] - 2026-12-28
+
+- Merge origin/main into fix/c-go-int-literals (merge-bump, before the version bump)
+- fix(c,go): integer literals keep their base: 010 is 8, not 10
+
+
+
+## [0.15.32] - 2026-12-28
+
+- Merge origin/main into fix/c-switch-default (merge-bump, before the version bump)
+- fix(c): switch picks the right case wherever default is written
+
+
+
+## [0.15.31] - 2026-12-28
+
+- Merge origin/main into fix/return-bitnot (merge-bump, before the version bump)
+- fix(parser): `return ~x` returns the value, not null
+
+
+
+## [0.15.30] - 2026-12-28
+
+- Merge origin/main into fix/python-and-or-value (merge-bump, before the version bump)
+- test(python): keep closures out of the corpus the AOT backends share
+- Merge branch 'fix/python-walrus' into fix/python-and-or-value
+- fix(python): `and` and `or` yield an operand, not a bool
+
+
+
+## [0.15.29] - 2026-12-28
+
+- Merge origin/main into fix/python-walrus (merge-bump, before the version bump)
+- test(sdk): the walrus compiles; pin the assignment contract with its own program
+- fix(python): `x := v` stores in x and has its value
+
+
+
+## [0.15.28] - 2026-12-28
+
+- Merge origin/main into fix/c-block-scope (merge-bump, before the version bump)
+- fix(c): a variable declared in an inner block leaves the outer one alone
+
+
+
+## [0.15.27] - 2026-12-28
+
+- Merge origin/main into fix/go-block-scope (merge-bump, before the version bump)
+- fix(go): a variable declared in an inner block leaves the outer one alone
+
+
+
+## [0.15.26] - 2026-12-28
+
+- Merge origin/main into fix/go-var-zero-values (merge-bump, before the version bump)
+- fix(go): var x int starts at 0, not null
+
+
+
+## [0.15.25] - 2026-12-28
+
+- Merge origin/main into fix/c-double-conversion (merge-bump, before the version bump)
+- fix(c): an int stored in a double becomes a double
+
+
+
+## [0.15.24] - 2026-12-28
+
+- Merge origin/main into fix/c-assignment-value (merge-bump, before the version bump)
+- fix(c): an assignment used as a value yields the stored value
+
+
+
+## [0.15.23] - 2026-12-28
+
+- Merge origin/main into agent/panini/CRUSH-807-local-callee (merge-bump, before the version bump)
+- Merge #758's re-head (main v0.15.21) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main v0.15.16) into agent/panini/CRUSH-807-local-callee
+- Merge #758's re-head (main f7a5848d) into agent/panini/CRUSH-807-local-callee
+- fix(frontend): refuse spawning a module's builtin probe (#807)
+- fix(frontend): a local holding a function is never taken by another file's function (#807)
+
+
+
+## [0.15.22] - 2026-12-28
+
+- Merge origin/main (v0.15.21) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main (v0.15.16) into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- Merge origin/main into agent/altair/CRUSH-802-map-probe-shadow (CHANGELOG only)
+- fix(frontend): keep has_key/map_get shadowing inside its own file (CRUSH-802)
+- fix(frontend): a file's own has_key or map_get shadows the builtin (CRUSH-802)
+
+
+
+- fix(frontend): a file's own `has_key` or `map_get` function shadows the builtin again; since 0.15
+  the builtin took those calls silently, changing packages that define them (CRUSH-802). Shadowing is
+  per file: an imported module's calls stay the builtin unless that module has its own.
+- fix(frontend): a local or parameter holding a function is called through its value even when
+  another file has a function of that name; `let start = f; start(5)` in a module no longer calls
+  the importing file's `fn start` (#807). Also covers `catch` and `match` bindings, and a module's
+  `spawn has_key(..)` or `has_key` used as a value is now a compile error instead of taking the
+  importing file's function.
+
+## [0.15.21] - 2026-12-28
+
+- Merge origin/main into fix/web-stray-provide-lang (merge-bump, before the version bump)
+- fix(crush-web): a stray provide_lang doesn't end the session
+
+
+
+## [0.15.20] - 2026-12-28
+
+- Merge origin/main into fix/web-eprint (merge-bump, before the version bump)
+- feat(crush-web): results carry io.eprint's text as stderr
+
+
+
+## [0.15.19] - 2026-12-28
+
+- Merge origin/main into fix/wasm32-index-wrap (merge-bump, before the version bump)
+- fix(vm,sdk): numbers of 2^32 and up don't wrap on wasm32
+
+
+
+## [0.15.18] - 2026-12-28
+
+- Merge origin/main into fix/web-deep-nesting (merge-bump, before the version bump)
+- fix(crush-web): deeply nested source is a compile error, not a dead module
+
+
+
+## [0.15.17] - 2026-12-28
+
+- Merge origin/main into agent/vedvyas/pad-width-bytes
+- fix(stdlib): count pad width in bytes against the allocation cap
+
+
+
+- `str.pad_left` / `str.pad_right`: the pad width is now counted in bytes against the 64 MiB allocation cap, as `str.repeat` does; a wide pad character that would go over the cap is an error.
+
+## [0.15.16] - 2026-12-27
+
+- Merge origin/main into agent/hammond/CRUSH-cargo-update (merge-bump, before the version bump)
+- fix(crush-net): name the ring provider for TLS configs (rustls 0.23.49)
+- chore(deps): serde_json 1.0.157 in the crush-web and crush-vm-py locks
+- chore(deps): cargo update of the semver-compatible set (232 packages)
+
+## [0.15.15] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-719-py-function-scope (merge-bump, before the version bump)
+- fix(python): a scope:python body knows every name it assigns (#719)
+- fix(python): a hoisted declaration binds nothing at run time (#719)
+- fix(python): declare block-assigned names in their function scope (#719)
+
+
+
+## [0.15.14] - 2026-12-26
+
+- Merge origin/main into agent/bhasha/CRUSH-713-py-comprehension-scope (merge-bump, before the version bump)
+- fix(python): keep a comprehension's assigned name in the statement's own scope (#713)
+
+
+
+## [0.15.13] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-jit-concat-text (merge-bump, before the version bump)
+- test(fastvm): spawn and watchdog take joined strings too
+- refactor(fastvm): rtv_str stays inside the fastvm module
+- fix(fastvm,jit): joining a float or an array to a string gives its printed text
+
+
+
+## [0.15.12] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-inline-strings (merge-bump, before the version bump)
+- fix(fastvm): string ops accept joined strings, not only literals
+
+
+
+## [0.15.11] - 2026-12-26
+
+- Merge origin/main into fix/fs-cp-onto-itself (merge-bump, before the version bump)
+- fix(sdk): fs.cp onto the same file is refused and no longer empties it
+
+
+
+## [0.15.10] - 2026-12-26
+
+- Merge origin/main into fix/fastvm-string-similarity (merge-bump, before the version bump)
+- fix(fastvm): string similarity of equal strings is 1, not 0
+
+
+
+## [0.15.9] - 2026-12-26
+
+- Merge origin/main into fix/bytes-from-hex-sign (merge-bump, before the version bump)
+- fix(sdk): bytes.from_hex refuses a sign in a hex pair
+
+
+
+## [0.15.8] - 2026-12-26
+
+- Merge origin/main into fix/collections-len-chars (merge-bump, before the version bump)
+- fix(sdk): collections.len of a string counts characters, like len
+
+
+
+## [0.15.7] - 2026-12-26
+
+- Merge origin/main into fix/path-normalize-dotdot (merge-bump, before the version bump)
+- fix(sdk): path.normalize keeps the root and leading `..` (CRUSH-185)
+
+
+
+## [0.15.6] - 2026-12-26
+
+- fix(sdk): collections.sort_by no longer panics on mixed or missing keys
+
+
+>>>>>>> origin/main
+>>>>>>> origin/main
+
 ## [0.15.5] - 2026-12-21
 
 - chore(milestones): release and crates.io facts as of v0.15

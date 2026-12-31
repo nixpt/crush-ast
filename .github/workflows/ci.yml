@@ -360,6 +360,7 @@ jobs:
             -p crush-vm-capi \
             -p crush-aotc \
             -p crush-python \
+            -p vm-bench \
             2>&1
       # CRUSH-206: the Python module must import under its documented name
       # (`crush`), not just compile. Build a real wheel and import it from a
