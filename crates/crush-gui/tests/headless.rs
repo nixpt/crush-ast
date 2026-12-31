@@ -276,3 +276,26 @@ fn bad_arguments_are_runtime_errors_not_panics() {
         "{message}"
     );
 }
+
+#[test]
+fn a_program_imports_a_module_from_its_own_directory() {
+    let program =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/imports/imports.crush");
+    let mut app = HeadlessApp::start(Source::File(program), ui());
+    assert!(app.is_running(), "ended early: {:?}", app.outcome());
+    assert_eq!(app.text_of("tally").as_deref(), Some("Tally: 0"));
+    app.click("inc").unwrap();
+    assert_eq!(app.text_of("tally").as_deref(), Some("Tally: 1"));
+    app.close();
+    assert_eq!(app.outcome(), Some(&Ok(RunEnd::Finished)));
+}
+
+#[test]
+fn source_text_with_an_import_is_still_refused() {
+    let app = HeadlessApp::start(
+        Source::Text("import tally { label }\nui.render(label(1));".into()),
+        ui(),
+    );
+    assert_eq!(app.renders(), 0, "nothing may render");
+    assert!(matches!(app.outcome(), Some(Err(_))), "{:?}", app.outcome());
+}

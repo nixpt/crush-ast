@@ -81,7 +81,8 @@ fn else_branch_of_not_equal_does_not_inherit_the_then_narrowing() {
     let result = crush_frontend::semantics::SemanticAnalyzer::new().check(&program);
     let err = result.err().map(|e| e.to_string());
     assert!(
-        err.as_deref().is_some_and(|e| e.contains("Cannot access field")),
+        err.as_deref()
+            .is_some_and(|e| e.contains("Cannot access field")),
         "the else branch of != null must not see x unwrapped, got: {:?}",
         err
     );
@@ -155,8 +156,33 @@ fn ordering_against_null_stays_refused() {
     let result = compile_crush_source(&src);
     let err = result.err().map(|e| e.to_string());
     assert!(
-        err.as_deref().is_some_and(|e| e.contains("Cannot compare types")),
+        err.as_deref()
+            .is_some_and(|e| e.contains("Cannot compare types")),
         "ordering against null must stay a type error, got: {:?}",
+        err
+    );
+}
+
+#[test]
+fn map_compares_against_null() {
+    // crush-ast#714: a map-typed value takes the same presence test.
+    let src = "fn main() {\n    let m = {\"b\": 1}\n    print(m == null)\n    print(m != null)\n    print(null == m)\n    print(null != m)\n}\n";
+    let result = compile_crush_source(src);
+    assert!(
+        result.is_ok(),
+        "map vs null must type-check, got: {:?}",
+        result.err().map(|e| e.to_string())
+    );
+}
+
+#[test]
+fn map_ordering_against_null_stays_refused() {
+    let src = "fn main() {\n    let m = {\"b\": 1}\n    print(m < null)\n}\n";
+    let err = compile_crush_source(src).err().map(|e| e.to_string());
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("Cannot compare types")),
+        "ordering a map against null must stay a type error, got: {:?}",
         err
     );
 }
