@@ -34,7 +34,7 @@ use std::time::Instant;
 
 #[derive(Parser)]
 #[command(name = "crush-aotc")]
-#[command(author, version = concat!("0.2.0"))]
+#[command(author, version)]
 #[command(about = "Ahead-of-Time compile Crush source to native shared libraries")]
 struct Cli {
     #[command(subcommand)]

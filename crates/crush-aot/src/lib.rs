@@ -60,6 +60,21 @@ fn refuse_cosm(program: &casm::Program, backend: &'static str) -> Result<(), Uns
         })
 }
 
+/// #473: AOT enforces the manifest check CVM1 does. A program that calls a
+/// capability `manifest.permissions` does not declare is refused before any
+/// code is generated.
+fn refuse_undeclared_caps(
+    program: &casm::Program,
+    backend: &'static str,
+) -> Result<(), UnsupportedOps> {
+    let ops = program.undeclared_cap_calls();
+    if ops.is_empty() {
+        Ok(())
+    } else {
+        Err(UnsupportedOps { backend, ops })
+    }
+}
+
 /// issue #161: AOT doesn't run green tasks. A program that `spawn`s is refused
 /// before any code is generated, naming `spawn` — not the `make_closure` a
 /// `spawn` compiles through, and never silently skipping the task. `yield` and

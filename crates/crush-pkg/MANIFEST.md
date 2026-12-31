@@ -184,13 +184,47 @@ How "used" is worked out, and where it can be wrong:
 - It reads the compiled bytecode, so it sees every lowering: a builtin that
   becomes a capability call counts, and capability names are always
   constants. There are no dynamic capability names.
-- Only code reachable from the entry function counts, so a dependency's
-  functions that are never called don't add anything. A function counts as
-  reachable if it's called, or if its name appears as a string constant
-  (that's how `spawn` names its target). A spawn target whose name is built
-  at run time is missed.
+- Every function of the package's own in the compiled program counts,
+  whether or not the entry function calls it, so a library's `pub fn`s and
+  dead code are checked too. A dependency's functions count only when the
+  package reaches them, so a dependency's functions that are never called
+  don't add anything. A function counts as reachable if it's called, or if
+  its name appears as a string constant (that's how `spawn` names its
+  target). A spawn target whose name is built at run time is missed.
 - It's per program, not per path: a capability behind an `if` that never
   runs still counts as used.
+
+### What each dependency uses (`caps`, `[[grants]]`)
+
+`crush-pkg check` also reports what each dependency's own code uses, next to
+a limit the root capsule can give it. This is reporting only: nothing is
+enforced, and every finding here is a warning.
+
+```toml
+[[dependencies]]
+name = "reader"
+path = "../reader"
+caps = ["fs.cat"]          # what `reader` may use
+
+[[grants]]                 # a dependency of a dependency
+via  = ["http", "tls"]     # the chain from a direct dependency
+caps = ["fs.read"]
+```
+
+- `caps` and `[[grants]]` take the same forms as `[capabilities]`. Only the
+  root capsule's count; a dependency's own `caps` and `[[grants]]` are
+  ignored when it is built as a dependency.
+- A capability counts for the package whose code makes the call. A closure
+  the root passes to a dependency is the root's; a dependency's methods are
+  the dependency's.
+- Warnings: a dependency uses a capability with no `caps` or grant at all, or
+  one its limit doesn't cover (each with the line to add); a `[[grants]]`
+  row names a direct dependency or a chain that doesn't exist; code from a
+  library directory (`-L`, `CRUSH_PATH`) uses capabilities; `caps` is set in
+  concatenation mode, where dependencies can't be told apart.
+- Text output ends with a "capabilities by package" table when any
+  dependency uses something; `--message-format=json` (and `strict`) prints
+  the same rows as `info` `E-CAPS` records.
 
 ## `category` (optional)
 

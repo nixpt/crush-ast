@@ -2,8 +2,6 @@ use caison::parser::CaisonParser;
 use caison::{CaisonNode, CaisonValue};
 use crush_vm::host::{HostCap, HostCapSpec};
 use crush_vm::vm::Value;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// Capability name for CAISON parsing.
 pub const CAP_NAME: &str = "caison.parse";
@@ -69,7 +67,7 @@ fn node_to_value(node: CaisonNode) -> Value {
         CaisonValue::Synthesize(s) => Value::Str(format!("<< SYNTHESIZE: {} >>", s)),
         CaisonValue::Array(arr) => {
             let vec: Vec<Value> = arr.into_iter().map(node_to_value).collect();
-            Value::Array(Rc::new(RefCell::new(vec)))
+            Value::new_array(vec)
         }
         CaisonValue::Object(obj) => {
             // Document key order (Value::Map is insertion-ordered).

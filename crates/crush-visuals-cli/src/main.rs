@@ -9,6 +9,7 @@ use std::{fs, path::PathBuf};
 
 #[derive(Parser)]
 #[command(name = "crush-visuals")]
+#[command(version)]
 #[command(about = "Hybrid visual debugger and explorer for Crush")]
 struct Cli {
     #[command(subcommand)]
