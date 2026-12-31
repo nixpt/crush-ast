@@ -215,9 +215,7 @@ fn cap_call_without_the_capability_fails_closed_like_fastvm() {
     let (r, ctx, compiled) = run_jit(&p);
     assert_eq!(compiled, 1);
     match r {
-        Ok(FastYield::Error(FastError::ExecutionError(m))) => {
-            assert!(m.contains("Invalid capability index: 0"), "{m}")
-        }
+        Ok(FastYield::Error(FastError::InvalidCapability(0))) => {}
         other => panic!("JIT should fail closed, got {other:?}"),
     }
     assert!(ctx.stack_top <= JIT_STACK_SIZE);
