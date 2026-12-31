@@ -18,6 +18,7 @@ Baseline: `try { throw new Error('boom'); } catch (e) { console.log('caught', e.
 ## Success criteria
 
 - [ ] Match node: `throw new Error(msg)` and `TypeError`/`RangeError` (`name`, `message`), throwing primitives, `catch (e)` and `catch {}` without a binding, rethrow, nested try, an error thrown inside a called function, and an uncaught error printing node's first line to stderr with a non-zero exit (corpus compares stdout plus the exit code).
+  - Done 2026-12-31: `catch {}` without a binding (corpus `ctrl_catch_no_binding`). The swc lowering bound a variable named `err`.
 - [ ] Runtime errors the VM raises (e.g. calling a non-function) surface as catchable JS errors where node would throw, or stay documented loud.
 
 ## Technical approach

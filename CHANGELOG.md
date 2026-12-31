@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
