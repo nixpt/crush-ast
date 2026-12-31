@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.15.73] - 2026-12-30
+
+- fix(compiler): unwind try and scope guards in LIFO order on break/continue/return (#725)
+
 ## [0.15.72] - 2026-12-30
 
 - fix(vm,jit,aot): compare int == float exactly
