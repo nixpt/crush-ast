@@ -442,11 +442,11 @@ impl PartialEq for Value {
             // comment: it uses a linear-scan `Vec` for uniqueness precisely
             // because `Value` isn't hash-keyed), so widening `PartialEq`
             // does not violate the Eq/Hash consistency contract anywhere in
-            // this crate. Precision note: for `|i| > 2^53`, `i as f64` is
-            // not exact, so this comparison can disagree with true integer
-            // equality at the extremes of i64's range -- same caveat as
-            // Python's `int == float`.
-            (Value::Int(i), Value::Float(f)) | (Value::Float(f), Value::Int(i)) => *i as f64 == *f,
+            // this crate. The comparison is exact (`int_eq_float`), as
+            // Python's `int == float` is: the int is never rounded to `f64`.
+            (Value::Int(i), Value::Float(f)) | (Value::Float(f), Value::Int(i)) => {
+                crate::value::int_eq_float(*i, *f)
+            }
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => *a.borrow() == *b.borrow(),
             (Value::Tuple(a), Value::Tuple(b)) => a == b,

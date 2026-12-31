@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crush_cast::{CastType, Expression, ImportStatement, Statement};
 use rustpython_ast as py_ast;
 
-use crate::lower_expr::{lower_binop, lower_constant, lower_expr, lower_expr_hoist};
+use crate::lower_expr::{
+    is_repeatable, lower_binop, lower_constant, lower_expr, lower_expr_hoist, with_caught,
+};
 
 /// Monotonic counter for `try`/`except` synthetic exception-variable names
 /// (`__exc_0`, `__exc_1`, ...). Independent of `lower_expr.rs`'s comprehension
@@ -405,8 +407,12 @@ pub fn lower_stmt(stmt: &py_ast::Stmt, ctx: &LowerCtx<'_>) -> anyhow::Result<Sta
                      supported — needs current-exception tracking through nested try blocks"
                 ),
                 Some(exc_expr) => {
-                    let value = lower_raise_value(exc_expr, ctx)?;
-                    Ok(Statement::Throw { value, meta })
+                    let (hoisted, value) = lower_raise_value(exc_expr, ctx)?;
+                    let throw = Statement::Throw {
+                        value,
+                        meta: meta.clone(),
+                    };
+                    Ok(wrap_hoisted(hoisted, throw, &meta))
                 }
             }
         }
@@ -570,46 +576,69 @@ fn validate_def_args(args: &py_ast::Arguments) -> anyhow::Result<()> {
 //   - `try ... except ... else:` (the rarely-used `orelse` clause) bails
 //     loud — no clean desugar attempted for this ticket.
 
-fn lower_raise_value(expr: &py_ast::Expr, ctx: &LowerCtx<'_>) -> anyhow::Result<Expression> {
+fn lower_raise_value(
+    expr: &py_ast::Expr,
+    ctx: &LowerCtx<'_>,
+) -> anyhow::Result<(Vec<Statement>, Expression)> {
     if let py_ast::Expr::Call(py_ast::ExprCall { func, args, .. }) = expr {
         let type_name = exception_type_name(func)?;
         let offset = u32::from(expr.start()) as usize;
         let meta = ctx.meta_at(offset);
-        let lowered_args: Vec<Expression> = args
+        let mut lowered_args: Vec<Expression> = args
             .iter()
             .map(|a| lower_expr(a, ctx))
             .collect::<Result<Vec<_>, _>>()?;
-        let message = lowered_args
-            .first()
-            .cloned()
-            .unwrap_or_else(|| Expression::NullLiteral { meta: meta.clone() });
-        return Ok(Expression::ObjectLiteral {
-            properties: vec![
-                (
-                    "__exc_type__".to_string(),
-                    Expression::StringLiteral {
-                        value: type_name,
+        let mut hoisted = Vec::new();
+        // `message` is what `print(e)` shows. With several arguments Python
+        // shows a tuple, which has no equal here, so the field is left out
+        // and reading it is an error.
+        let message = match lowered_args.as_mut_slice() {
+            [] => Some(Expression::StringLiteral {
+                value: String::new(),
+                meta: meta.clone(),
+            }),
+            [arg] => {
+                // The argument goes in twice, so a call must run first.
+                if !is_repeatable(&args[0]) {
+                    let name = fresh_exc_temp();
+                    let read = Expression::Var {
+                        name: name.clone(),
                         meta: meta.clone(),
-                    },
-                ),
-                ("message".to_string(), message),
-                (
-                    "args".to_string(),
-                    Expression::ArrayLiteral {
-                        elements: lowered_args,
+                    };
+                    hoisted.push(Statement::VarDecl {
+                        name,
+                        value: std::mem::replace(arg, read),
+                        type_hint: CastType::Any,
                         meta: meta.clone(),
-                    },
-                ),
-            ],
-            meta,
-        });
+                    });
+                }
+                Some(arg.clone())
+            }
+            _ => None,
+        };
+        let mut properties = vec![(
+            "__exc_type__".to_string(),
+            Expression::StringLiteral {
+                value: type_name,
+                meta: meta.clone(),
+            },
+        )];
+        properties.extend(message.map(|message| ("message".to_string(), message)));
+        properties.push((
+            "args".to_string(),
+            Expression::ArrayLiteral {
+                elements: lowered_args,
+                meta: meta.clone(),
+            },
+        ));
+        return Ok((hoisted, Expression::ObjectLiteral { properties, meta }));
     }
     // Not a constructor call — re-raising a value already in hand (`raise e`
     // inside an except block) or a bare class reference (`raise ValueError`,
     // no parens). Thrown as-is; a bare class reference loses its would-be
     // tag, which is an accepted narrowing (rare in real code — almost always
     // written with parens).
-    lower_expr(expr, ctx)
+    Ok((Vec::new(), lower_expr(expr, ctx)?))
 }
 
 fn exception_type_name(func: &py_ast::Expr) -> anyhow::Result<String> {
@@ -764,7 +793,15 @@ fn lower_except_chain(
             meta: bind_meta,
         });
     }
-    branch_body.extend(lower_block(body, ctx)?);
+    // `print(e)` shows a KeyError's argument the way `repr` does, which has no
+    // equal here.
+    let shows_repr = match type_ {
+        Some(ty) => exception_type_names(ty)?.contains(&"KeyError".to_string()),
+        None => false,
+    };
+    branch_body.extend(with_caught(name.as_deref(), shows_repr, || {
+        lower_block(body, ctx)
+    })?);
 
     match type_ {
         None => {

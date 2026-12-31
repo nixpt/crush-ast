@@ -20,9 +20,8 @@
 //! not aliased (CRUSH-153).
 
 use crush_vm::host::HostCapError;
-use crush_vm::vm::Value;
+use crush_vm::vm::{MapStore, Value};
 use crush_vm::{HostCap, HostCapSpec, HostCaps};
-use std::collections::HashMap;
 use std::time::Duration;
 
 /// Add network capabilities to an existing [`HostCaps`] registry.
@@ -216,12 +215,12 @@ fn request(
         ReadError::Other(m) => HostCapError::Message(format!("{cap} {url}: {m}")),
     })?;
     Ok(Some(match verb {
-        Verb::Request => Value::new_map(HashMap::from([
+        Verb::Request => Value::new_map([
             ("status".to_string(), Value::Int(i64::from(status))),
             ("reason".to_string(), Value::Str(reason)),
             ("headers".to_string(), response_headers),
             ("body".to_string(), Value::Str(body)),
-        ])),
+        ]),
         _ => Value::Str(body),
     }))
 }
@@ -257,9 +256,9 @@ fn request_timeout(cap: &str, opts: Option<&Value>) -> Result<Option<u64>, HostC
 }
 
 /// Response headers as a map: lower-cased names, repeated values joined
-/// with `, ` (RFC 9110 §5.3).
+/// with `, ` (RFC 9110 §5.3), in the order the server sent them.
 fn response_header_map(response: &ureq::Response) -> Value {
-    let mut out: HashMap<String, Value> = HashMap::new();
+    let mut out = MapStore::new();
     for name in response.headers_names() {
         let key = name.to_ascii_lowercase();
         if out.contains_key(&key) {
@@ -385,6 +384,7 @@ fn read_limited(response: ureq::Response, max_bytes: usize) -> Result<String, Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -572,6 +572,32 @@ mod tests {
         // Lower-cased names, whatever the server sent.
         assert_eq!(h.borrow()["content-length"], s("4"));
         assert_eq!(h.borrow()["connection"], s("close"));
+    }
+
+    /// Issue #770: the response map and its headers iterate in a fixed order
+    /// (headers as the server sent them), not a per-run `HashMap` order.
+    #[test]
+    fn request_result_key_order_is_fixed() {
+        let caps = caps();
+        for _ in 0..8 {
+            let (url, _seen) = serve_once(200, "ok", Duration::ZERO);
+            let out = caps
+                .get("net.http_request")
+                .unwrap()
+                .call(vec![s("GET"), s(&url), Value::Null, Value::Null])
+                .unwrap();
+            let Some(Value::Map(m)) = out else {
+                panic!("expected a map, got {out:?}");
+            };
+            let m = m.borrow();
+            let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+            assert_eq!(keys, ["status", "reason", "headers", "body"]);
+            let Value::Map(h) = &m["headers"] else {
+                panic!("headers must be a map, got {:?}", m["headers"]);
+            };
+            let names: Vec<String> = h.borrow().keys().cloned().collect();
+            assert_eq!(names, ["content-length", "connection"]);
+        }
     }
 
     #[test]
