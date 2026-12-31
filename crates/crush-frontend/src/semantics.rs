@@ -103,6 +103,15 @@ fn statement_kind_name(stmt: &Statement) -> String {
         .to_string()
 }
 
+/// The program's functions in name order. The checker stops at the first
+/// error, so a walk in `HashMap` order would report a different one from run
+/// to run when several functions have one.
+fn functions_by_name(program: &Program) -> Vec<(&String, &Function)> {
+    let mut functions: Vec<_> = program.functions.iter().collect();
+    functions.sort_unstable_by_key(|&(name, _)| name);
+    functions
+}
+
 pub struct SemanticAnalyzer {
     structs: HashMap<String, HashMap<String, Type>>,
     /// Every struct / trait / kind name the program declares, known before any
@@ -198,7 +207,7 @@ impl SemanticAnalyzer {
         self.collect_definitions(program)?;
 
         // Pass 2: Check function bodies
-        for func in program.functions.values() {
+        for (_, func) in functions_by_name(program) {
             self.check_function(func)
                 .map_err(|e| in_source_file(e, func))?;
         }
@@ -246,7 +255,8 @@ impl SemanticAnalyzer {
 
     fn collect_definitions(&mut self, program: &Program) -> Result<()> {
         self.collect_declared_kinds(program);
-        for func in program.functions.values() {
+        let functions = functions_by_name(program);
+        for (_, func) in &functions {
             for stmt in &func.body {
                 if let Statement::StructDef { name, fields, .. } = stmt {
                     let mut field_map = HashMap::new();
@@ -260,7 +270,7 @@ impl SemanticAnalyzer {
             }
         }
 
-        for (name, func) in &program.functions {
+        for &(name, func) in &functions {
             let mut arg_types = Vec::new();
             for (_name, cast_type) in &func.params {
                 arg_types.push(self.parse_cast_type(cast_type)?);
@@ -279,8 +289,7 @@ impl SemanticAnalyzer {
         // previous whole-program fixed point was capped at 10 iterations,
         // so a call chain deeper than ~12 functions could nondeterministically
         // fail to converge depending on HashMap order.)
-        let mut names: Vec<&String> = program.functions.keys().collect();
-        names.sort();
+        let names: Vec<&String> = functions.iter().map(|&(name, _)| name).collect();
         let index_of: HashMap<&str, usize> = names
             .iter()
             .enumerate()
@@ -423,8 +432,32 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Python scopes a name to its function (or module), not to the block that
+    /// assigns it. In a body the Python walker marked `scope: "python"`, every
+    /// name assigned at any depth is known in the whole body, at unknown type;
+    /// a read before the assignment has run fails at run time (#719). `meta` is
+    /// the function's or lambda's own; its `nonlocal` names are not its locals.
+    fn declare_python_locals(
+        &mut self,
+        meta: &HashMap<String, serde_json::Value>,
+        body: &[Statement],
+    ) {
+        if meta.get("scope").and_then(|s| s.as_str()) != Some("python") {
+            return;
+        }
+        let mut names = Vec::new();
+        assigned_names(body, &mut names);
+        let nonlocals = meta.get("nonlocal").and_then(|n| n.as_array());
+        for name in names {
+            if !nonlocals.is_some_and(|ns| ns.iter().any(|n| n.as_str() == Some(name))) {
+                self.define_var(name, Type::Any);
+            }
+        }
+    }
+
     fn check_function(&mut self, func: &Function) -> Result<()> {
         self.enter_scope();
+        self.declare_python_locals(&func.meta, &func.body);
         // Add params to scope
         for (param_name, cast_type) in &func.params {
             let ty = self.parse_cast_type(cast_type)?;
@@ -651,10 +684,15 @@ impl SemanticAnalyzer {
             Expression::StringLiteral { .. } => Ok(Type::String),
             Expression::BoolLiteral { .. } => Ok(Type::Bool),
             Expression::NullLiteral { .. } => Ok(Type::Null),
-            Expression::Var { name, .. } => match self.resolve_var(name) {
+            Expression::Var { name, meta } => match self.resolve_var(name) {
                 Some(ty) => Ok(ty),
-                // A function's name used as a value (CRUSH-251).
-                None if self.functions.contains_key(name) => Ok(Type::Any),
+                // A function's name used as a value (CRUSH-251), unless it is
+                // a module's builtin probe (CRUSH-802).
+                None if self.functions.contains_key(name)
+                    && !meta.contains_key(crate::import_system::BUILTIN_PROBE_META) =>
+                {
+                    Ok(Type::Any)
+                }
                 // A built-in has no function value (#257): say so, with the
                 // lambda that gives it one, instead of "Undefined variable".
                 None => match crate::walker_intrinsics::builtin(name) {
@@ -879,8 +917,18 @@ impl SemanticAnalyzer {
                         }
                     });
                 }
-                let func_type = if let Some((arg_types, ret_type)) =
-                    self.functions.get(function).cloned()
+                // A module's builtin probe call is never another file's
+                // function of the same name (CRUSH-802).
+                let builtin_probe = meta.contains_key(crate::import_system::BUILTIN_PROBE_META);
+                // A local or parameter of the name is what gets called, as the
+                // compiler does: never a function of the merged program, which
+                // may be another file's (#807).
+                let bound = !source_global && self.resolve_var(function).is_some();
+                let func_type = if let Some((arg_types, ret_type)) = self
+                    .functions
+                    .get(function)
+                    .filter(|_| !builtin_probe && !bound)
+                    .cloned()
                 {
                     Some((arg_types, ret_type))
                 } else if let Some(Type::Function(arg_types, ret_type)) = self.resolve_var(function)
@@ -980,8 +1028,9 @@ impl SemanticAnalyzer {
                 self.check_expr(end)?;
                 Ok(Type::Array(Box::new(Type::Int)))
             }
-            Expression::Lambda { params, body, .. } => {
+            Expression::Lambda { params, body, meta } => {
                 self.enter_scope();
+                self.declare_python_locals(meta, body);
                 let result = (|| {
                     let mut param_types = Vec::new();
                     for (name, ty) in params {
@@ -1259,6 +1308,7 @@ impl SemanticAnalyzer {
 
     fn infer_function_return_type(&mut self, func: &Function) -> Result<Type> {
         self.enter_scope();
+        self.declare_python_locals(&func.meta, &func.body);
         for (param_name, cast_type) in &func.params {
             let ty = self.parse_cast_type(cast_type)?;
             self.define_var(param_name, ty);
@@ -1389,6 +1439,41 @@ impl SemanticAnalyzer {
             }
         }
         Ok(())
+    }
+}
+
+/// The names `stmts` assigns, at any block depth but not inside a nested
+/// function. A `binding: "block"` declaration belongs to its block only.
+pub(crate) fn assigned_names<'a>(stmts: &'a [Statement], out: &mut Vec<&'a str>) {
+    for stmt in stmts {
+        match stmt {
+            Statement::VarDecl { name, meta, .. } => {
+                if meta.get("binding").and_then(|b| b.as_str()) != Some("block") {
+                    out.push(name);
+                }
+            }
+            Statement::Assign { target, .. } => out.push(target),
+            Statement::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                assigned_names(then_body, out);
+                if let Some(else_body) = else_body {
+                    assigned_names(else_body, out);
+                }
+            }
+            Statement::While { body, .. } => assigned_names(body, out),
+            Statement::For { variable, body, .. } => {
+                out.push(variable);
+                assigned_names(body, out);
+            }
+            Statement::TryCatch { body, handler, .. } => {
+                assigned_names(body, out);
+                assigned_names(handler, out);
+            }
+            _ => {}
+        }
     }
 }
 
