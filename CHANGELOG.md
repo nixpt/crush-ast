@@ -11,6 +11,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- perf follow-up to #740 (CRUSH-803): the record behind 0.15.97's speed work, which compiles in
+  time linear in the function count (it was quadratic: a 6,000-function file took several seconds
+  and now takes about one, with about 20% less peak memory) and cuts the scheduler's per-step cost
+  by 18 to 26% per program. A test pins that a non-finite float literal in a closure-capturing
+  function is refused at compile time; `add_values` gets its doc comment back from
+  `concat_values`. No behaviour change.
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
