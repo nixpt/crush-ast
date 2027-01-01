@@ -1464,6 +1464,18 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:00:31-06:00 — CRUSH-751: guards share one panic hook and one set of signal handlers; the hook stays, the handlers go
+
+Reason:
+`TermGuard::install` chained another panic hook and replaced the signal handlers on every call, and nothing was undone on drop (#731). The guards now share both. The last guard puts the previous signal dispositions back, because a host that embeds the SDK owns them again once its `--term` run is over. The panic hook is installed once and stays: `std::panic::take_hook` panics on a panicking thread, which is when a guard is often dropped, and taking it out could remove a hook chained later by someone else. With raw mode off it does nothing.
+
+The debugger shares its terminal with the program it stopped, so `crush-debug --term` suspends raw mode for each of its own reads and writes instead of asking programs to avoid raw mode under the debugger.
+
+Artifacts: crates/crush-lang-sdk/src/term.rs, crates/crush-lang-sdk/src/bin/crush-debug.rs
+
+Author type: agent
+
+
 ## 2026-12-23T20:03:42-06:00 — [ARCHITECTURAL] [ADOPTED] CRUSH-800: a host capability declares its cost in steps, charged against max_steps
 
 Reason:
@@ -1524,6 +1536,16 @@ Reason:
 Five of the six stale corpus annotations (#667) had copied the whole diagnostic: `[runtime] Parse errors: ... at line 2, column 19 ...`. The stage tag differs between the two runners (`[compile]` from crush-run, `compile error:` from xtask), and the position moved as soon as the annotation line itself was added above the program. An `expect-error` now quotes the part of the message that names the fault, and nothing else. When a program starts to work, its annotation becomes `expect` lines rather than an `xfail` or a known-failures entry, so the corpus keeps checking the output.
 
 Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known-failures.txt
+
+Author type: agent
+
+
+## 2026-12-31T14:01:46-06:00 — CRUSH-803: compile analyses share one JSON form per function; the scheduler step loop builds no values it doesn't use
+
+Reason:
+`casm_to_vm_named` rebuilt the set of every function name for every function, so compile time grew with the square of the function count. Each top-level function body is now serialized to JSON once and walked by both `rebound_names_json` and the function-scope analysis, and `boxed_names` walks its JSON as is instead of round-tripping it through `Vec<Statement>` (a body with a non-finite float no longer looks empty to it; such a literal is still refused, it has no CASM form). In the scheduler, the per-step path builds no `VmError` unless one is returned, reads instruction sizes from a table, passes the run's fixed context as one `StepCtx`, and resolves `CALL` targets once per run. String `+` extends an owned left operand in place (`arithmetic::concat_values`), with the same text as `as_text`.
+
+Artifacts: crates/crush-lang-sdk/src/compile.rs, crates/crush-frontend/src/compiler.rs, crates/crush-vm/src/scheduler.rs, crates/crush-vm/src/bytecode.rs, crates/crush-vm/src/arithmetic.rs
 
 Author type: agent
 
