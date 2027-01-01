@@ -70,6 +70,20 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(polyglot): a `@python` block that reads a Crush variable before it assigns it (`n = n * 2`,
   `n += 1`, `if n > 1: n = 0`) gets its value instead of a `NameError` (CRUSH-193). If the new value
   is not among the block's outputs, a warning says that the Crush variable keeps the old one.
+- fix(frontend): a `let` belongs to its block or closure (#634). An inner `let x` used to overwrite an
+  outer `x`, and a `let helper` in one block hid the function `helper` for the rest of the function
+  (`int is not callable`, or `Undefined function` for an imported one). **If a loop used `let` to update
+  an outer variable** (`while i < n { let i = i + 1 }`), drop the `let`: it now makes a new variable each
+  time round, and the loop never ends. A `@python`, `@javascript` or `@bash` block that reads a variable
+  whose block has ended is a compile error: declare the variable before that block and assign it inside.
+- feat(parser): call arguments, parameter lists, grouped expressions and indexes span lines, with
+  trailing commas and comments (#627). List and map literals already did.
+- fix(frontend): `collections.has_key` / `collections.get` and the like point at `has_key(map, key)` and
+  `map_get(map, key, default)`, and `"a" in m` says to call `has_key` (#626).
+- fix(frontend): closures can capture `catch` and `match` variables and `@lang` outputs; `let x = x + 1`
+  works when a closure captures the new `x` (CRUSH-772); `for f in 0..n` and `let f = f(1)` work when `f`
+  is also a function's name.
+- fix(crush-debug): `print x` also shows an inner block's `x`.
 - fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
   places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
   declare a struct again on a later line.

@@ -325,6 +325,43 @@ fn a_breakpoint_on_a_blank_line_says_where_the_code_is() {
     );
 }
 
+/// #634: an inner block's `let x` is stored beside the outer `x`. `print x`
+/// showed only the outer one, and a name bound in blocks alone wasn't found.
+#[test]
+fn print_shows_an_inner_blocks_variable_of_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inner.crush");
+    std::fs::write(
+        &path,
+        "fn main() {\n    let x = 1\n    if x == 1 {\n        let x = 2\n        let helper = 3\n        \
+         print(x + helper)\n    }\n    print(helper(x))\n}\nfn helper(n) { return n }\n",
+    )
+    .unwrap();
+    let r = debug(
+        &[
+            path.to_str().unwrap(),
+            "--step",
+            "--inspect",
+            "--break",
+            "6",
+        ],
+        "continue\nprint x\nprint helper\nwatch x\ncontinue\n",
+    );
+    assert!(r.ok, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    assert!(
+        r.stdout
+            .contains("x = 1\nx__2 = 2  (`x` in an inner block)\n"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("helper = 3\n"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("inner blocks have their own `x`: x__2"),
+        "{}",
+        r.stdout
+    );
+}
+
 /// A program in its own directory, for the `crush run` flags below (#731).
 fn program(source: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();

@@ -1562,6 +1562,12 @@ Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known
 Author type: agent
 
 
+## 2026-12-23T21:10:00-06:00 — [ARCHITECTURAL] [ADOPTED] Block scope is resolved by renaming in crush-frontend, before the optimizer; engines keep name-keyed locals (#634 / CRUSH-771)
+
+Reason:
+The semantic checker gave `let` block scope while every engine keyed a function's locals by name, so an inner `let x` and an outer `x` shared a slot and the program was silently wrong. `crush-frontend/src/scoping.rs` gives a nested binding a storage name of its own (`x__2`) when its name has a second meaning in the function (an outer binding, a function, a module, or a closure capture in another block). One pass covers the scheduler, PortableVm, FastVM, JIT, AOT Rust and AOT C with no change to any of them, and a program with no such clash compiles to the same CASM as before. It must run before the optimizer, which splices the body of `if true { … }` into the enclosing block and so erases the scope. Only functions the Crush parser produced are resolved: walkers lower their own languages' scoping, and Python and JS `var` names are meant to outlive a block. The Rust walker set the precedent (CRUSH-xps-6).
+
+Artifacts: crates/crush-frontend/src/scoping.rs, crates/crush-frontend/src/import_system.rs, crates/crush-frontend/src/optimizer.rs, crates/crush-frontend/src/compiler.rs
 ## 2026-12-31T14:01:46-06:00 — CRUSH-803: compile analyses share one JSON form per function; the scheduler step loop builds no values it doesn't use
 
 Reason:
@@ -1584,6 +1590,9 @@ Artifacts: crates/crush-vm-py/Cargo.toml
 Author type: agent
 
 Rejected alternatives:
+- **Scoped slots in the VM (enter/leave block opcodes)**: a CVM1 change to repeat in six engines for what is a naming problem.
+- **Rename in the parser**: rendered source, extracted symbols and type errors would show storage names instead of the author's.
+- **Rename every nested binding**: churns the CASM and debugger names of every program for no change in behaviour.
 - **set the version by hand in this change**: it would be behind again at the merge that lands it
 - **have the bump run scripts/check-python-versions.py**: runs a script from the pull request on the merger's machine
 
