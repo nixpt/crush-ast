@@ -66,7 +66,7 @@ $ crush-run run examples/crush/imports/main.crush
   init order. (`Parser::parse_module` keeps the top-level statements apart for this check.) Kind names
   (`struct` / `trait`) are **not** mangled: Kinds are one global namespace, so the same name declared
   in two different files (two modules, or a module and the importer) is a compile error naming both
-  (#515). A redeclaration inside one file keeps its old behaviour. Per-module Kinds are planned (#523,
+  (#515). So is a `struct` declared twice inside one file (CRUSH-191). Per-module Kinds are planned (#523,
   `docs/design/visibility-and-packages.md` §3).
 - **Graph.** Each file is loaded once per compile (keyed by canonical path, so a diamond shares one
   copy, and so do two routes to one file through a symlink); a cycle is a compile error showing it (`ca.crush → cb.crush → ca.crush`); nesting is capped at
