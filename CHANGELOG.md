@@ -14,6 +14,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
   lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
   the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
+- fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
 - fix(js): a syntax error in a JS/TS file is refused with its line and column. The parser recovers from many
   errors, and what it recovered ran: `const n: number = 7; console.log(n)` in a `.js` file printed `null`.
   A `.js` file that isn't a valid module may still be a CommonJS script (top-level `return`, `010`), as in
