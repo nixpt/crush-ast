@@ -16,6 +16,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
   identity, a result longer than node's limit is refused before it is built, and an optional
   argument that is `null` or `undefined` is refused where JS treats the two differently.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
 
 ## [0.16.8] - 2026-12-31
 
