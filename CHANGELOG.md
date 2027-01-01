@@ -17,6 +17,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
   by 18 to 26% per program. A test pins that a non-finite float literal in a closure-capturing
   function is refused at compile time; `add_values` gets its doc comment back from
   `concat_values`. No behaviour change.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
 
 ## [0.16.8] - 2026-12-31
 
