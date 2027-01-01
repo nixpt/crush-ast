@@ -1464,6 +1464,22 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:12:12-06:00 — CRUSH-zorro-20: JS callback array methods are synthesized functions, not capabilities
+
+Reason:
+`xs.map(f)` has to call `f`, and a capability runs outside the program: it would need to re-enter the VM, with its own answer for `throw` and for nested calls. So the boa lowering emits a module function per method used (`__js_map`, ...), built from the CAST the walker already emits, the way CRUSH-288 does for Map and Set. It works unchanged on every engine that has function values. Callbacks are called with exactly the parameters they declare; the count comes from a small capability, `js.arity(f)`, because a callback may be any expression. Rejected: working the count out at walk time (fails for a parameter or a field that holds a function) and padding or trimming inside CALL_VALUE (would change calls for every language). Whatever JS would give as `undefined` throws.
+
+Artifacts: crates/crush-lang-js/src/lower/hof.rs, crates/crush-vm/src/js_ops.rs
+
+Author type: agent
+
+
+## 2026-12-31T15:41:27-06:00 — CRUSH-763: writing a struct into an array or map follows assignment
+
+Reason:
+`a[i] = p`, `a.push(p)` and `m[k] = p` run as capability calls, so the VMs stored a plain map of the struct's fields: no methods, no later changes, no identity. They now store what an assignment would: the instance, or a copy for a `value(copy)` / `value(move)` Kind. The AOT backends already kept a plain struct shared. Rejected: passing the arguments through untouched, which would share `value(…)` structs too.
+
+Artifacts: crates/crush-vm/src/cosm_rt.rs, crates/crush-lang-sdk/tests/cosm_k1_records.rs
 ## 2026-12-23T20:00:31-06:00 — CRUSH-751: guards share one panic hook and one set of signal handlers; the hook stays, the handlers go
 
 Reason:

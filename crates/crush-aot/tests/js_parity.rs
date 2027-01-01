@@ -150,6 +150,16 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-20: function values (CRUSH-251)",
     ),
     ("fn_closure_let_loop", "closures are VM-only (CRUSH-251)"),
+    ("hof_basic", "callbacks are function values: VM-only (CRUSH-251)"),
+    (
+        "hof_callbacks",
+        "callbacks are function values: VM-only (CRUSH-251)",
+    ),
+    ("hof_sort", "callbacks are function values: VM-only (CRUSH-251)"),
+    (
+        "hof_instances",
+        "callbacks are function values: VM-only (CRUSH-251)",
+    ),
     ("fn_truthiness", "function values are VM-only (CRUSH-251)"),
     (
         "fn_default_param",

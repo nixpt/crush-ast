@@ -146,6 +146,22 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-18: rest parameters (fixed on boa)",
     ),
     (
+        "hof_basic",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
+        "hof_callbacks",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
+        "hof_sort",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
+        "hof_instances",
+        "CRUSH-zorro-20: callback array methods (fixed on boa)",
+    ),
+    (
         "misc_console_error",
         "CRUSH-zorro-23: `console.error` / `console.warn` (stderr output) is not supported by the JS walker yet",
     ),
@@ -244,6 +260,14 @@ const BOA_FIXED: &[(&str, &str)] = &[
     ),
     ("ctrl_for_in", "join as js.method (CRUSH-zorro-15)"),
     (
+        "arr_hof",
+        "map/filter/reduce helpers (CRUSH-zorro-20) + join as js.method",
+    ),
+    (
+        "arr_sort",
+        "sort() as js.method (CRUSH-zorro-15), sort(cmp) as a helper (CRUSH-zorro-20)",
+    ),
+    (
         "str_methods",
         "toUpperCase/indexOf/slice/includes as js.method (CRUSH-zorro-14)",
     ),
@@ -318,6 +342,22 @@ const BOA_FIXED: &[(&str, &str)] = &[
     (
         "fn_script_vars",
         "a top-level function using script variables is a closure over them",
+    ),
+    (
+        "hof_basic",
+        "callback array methods call the callback from a helper (CRUSH-zorro-20)",
+    ),
+    (
+        "hof_callbacks",
+        "callback array methods call the callback from a helper (CRUSH-zorro-20)",
+    ),
+    (
+        "hof_sort",
+        "`sort(cmp)` is a stable sort helper (CRUSH-zorro-20)",
+    ),
+    (
+        "hof_instances",
+        "class instances keep their identity (CRUSH-zorro-20/763)",
     ),
     (
         "ops_logical_assign",

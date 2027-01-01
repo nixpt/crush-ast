@@ -33,6 +33,17 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
   `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.
   Such a condition calls the built-in `js.truthy` unless it is always a boolean (`a < b`, `!x`).
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
+- feat(js): on the opt-in boa lowering, the array methods that take a callback (`map`, `flatMap`,
+  `filter`, `forEach`, `find`, `findIndex`, `some`, `every`, `reduce`, `reduceRight`, `sort(cmp)`)
+  run as node runs them (VM only). `sort(cmp)` is stable. A new capability, `js.arity`, gives how
+  many parameters a function value declares.
+- fix(vm): `a[i] = p` and `a.push(p)` store a struct or class instance itself. They stored a copy as
+  a plain map, which lost its methods and later changes.
 - fix(js): an assignment used as a value gives the assigned value, as in JS. `a = b = 4` left `a` null,
   and `x => (y = x)`, `return z = 1` and `while ((x = next()) != null)` saw null, or the whole object for
   `x = o.n = 7`. Compound assignments (`y += 5`) too, in both JS lowerings.

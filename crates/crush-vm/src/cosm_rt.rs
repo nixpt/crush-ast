@@ -1438,6 +1438,11 @@ pub fn cap_args(cap: &str, args: Vec<Value>) -> Result<Vec<Value>, VmError> {
     {
         return Ok(args);
     }
+    // The array and map writes store the value, so they get it as an assignment
+    // does: `a[0] = p` holds `p` itself, or a copy for a `value(…)` Kind.
+    if matches!(cap, "arr_set" | "append" | "push") {
+        return Ok(args.iter().map(copy_value).collect());
+    }
     args.into_iter()
         .map(|a| match a {
             Value::Record(r) => Ok(r.to_map()),

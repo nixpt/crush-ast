@@ -21,6 +21,7 @@
 mod builtins;
 mod class;
 mod expr;
+mod hof;
 mod host;
 mod scope;
 mod stmt;
@@ -124,6 +125,23 @@ pub(crate) struct Lower<'a> {
     /// The synthesized Map/Set helper functions' names, chosen on
     /// first use (CRUSH-288).
     host_fns: Option<host::HostFns>,
+    /// The synthesized callback-method helpers, chosen on first use
+    /// (CRUSH-zorro-20).
+    hof_fns: hof::HofFns,
+    /// `const` bindings initialised to an array the lowering can see
+    /// (`const xs = [1, 2]`, `const ys = xs.map(f)`). Cleared at function
+    /// boundaries, like `host_kinds`.
+    const_arrays: std::collections::HashSet<String>,
+    /// `.forEach()` calls on a receiver not known to be an array. Only a
+    /// Map or Set also has that method, so they are fine in a module that
+    /// builds neither ([`Lower::check_for_each`]).
+    for_each_uses: Vec<Option<Span>>,
+    /// Whether the module builds a Map or Set.
+    host_built: bool,
+    /// The call a `return` statement returns directly. `forEach` gives
+    /// `undefined`, so its value is refused, except there: the function
+    /// then returns nothing.
+    returned_call: Option<Span>,
     /// Depth of control statements (branches, loops, `try`) currently
     /// being lowered, and the bindings assigned inside them: both serve
     /// the forgetting rule of [`Lower::stmt`] (CRUSH-286 review #3).
@@ -243,6 +261,11 @@ impl<'a> Lower<'a> {
             field_host_poisons: Default::default(),
             field_host_uses: Default::default(),
             host_fns: None,
+            hof_fns: Default::default(),
+            const_arrays: Default::default(),
+            for_each_uses: Vec::new(),
+            host_built: false,
+            returned_call: None,
             branch_depth: 0,
             flow_assigned: Default::default(),
             finally_stack: Vec::new(),
@@ -335,6 +358,7 @@ pub fn lower_boa(ast: BoaAst, ctx: &LowerCtx) -> anyhow::Result<Program> {
     let main_body = lower.top_level(&items)?;
     lower.check_member_calls()?;
     lower.check_field_host()?;
+    lower.check_for_each()?;
     let mut functions = std::mem::take(&mut lower.functions);
     // The Map/Set helpers, only when the module uses them (CRUSH-288).
     if let Some(fns) = &lower.host_fns {
@@ -342,6 +366,8 @@ pub fn lower_boa(ast: BoaAst, ctx: &LowerCtx) -> anyhow::Result<Program> {
             functions.insert(name, f);
         }
     }
+    // The callback-method helpers the module uses (CRUSH-zorro-20).
+    functions.extend(hof::helpers(&lower.hof_fns));
     if !main_body.is_empty() {
         functions.insert(
             "main".to_string(),

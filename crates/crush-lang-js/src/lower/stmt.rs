@@ -291,6 +291,7 @@ impl Lower<'_> {
         let saved_super = self.super_ctor.take();
         let saved_instances = std::mem::take(&mut self.instance_kinds);
         let saved_hosts = std::mem::take(&mut self.host_kinds);
+        let saved_arrays = std::mem::take(&mut self.const_arrays);
         let saved_home = self.home_class.take();
         let saved_static = std::mem::replace(&mut self.in_static, false);
         let saved_finally = std::mem::take(&mut self.finally_stack);
@@ -310,6 +311,7 @@ impl Lower<'_> {
         self.super_ctor = saved_super;
         self.instance_kinds = saved_instances;
         self.host_kinds = saved_hosts;
+        self.const_arrays = saved_arrays;
         self.home_class = saved_home;
         self.in_static = saved_static;
         self.scopes.leave_fn();
@@ -334,6 +336,7 @@ impl Lower<'_> {
         let saved = std::mem::replace(&mut self.this_bound, true);
         let saved_instances = std::mem::take(&mut self.instance_kinds);
         let saved_hosts = std::mem::take(&mut self.host_kinds);
+        let saved_arrays = std::mem::take(&mut self.const_arrays);
         let saved_finally = std::mem::take(&mut self.finally_stack);
         let saved_jumps = std::mem::take(&mut self.jump_targets);
         let saved_signals = std::mem::take(&mut self.completion_signals);
@@ -350,6 +353,7 @@ impl Lower<'_> {
         self.this_bound = saved;
         self.instance_kinds = saved_instances;
         self.host_kinds = saved_hosts;
+        self.const_arrays = saved_arrays;
         self.scopes.leave_fn();
         let (mut lowered_params, body) = r?;
         lowered_params.insert(0, ("this".to_string(), CastType::Any));
@@ -373,6 +377,7 @@ impl Lower<'_> {
         let saved_super = self.super_ctor.take();
         let saved_instances = std::mem::take(&mut self.instance_kinds);
         let saved_hosts = std::mem::take(&mut self.host_kinds);
+        let saved_arrays = std::mem::take(&mut self.const_arrays);
         let saved_static = std::mem::replace(&mut self.in_static, true);
         let saved_finally = std::mem::take(&mut self.finally_stack);
         let saved_jumps = std::mem::take(&mut self.jump_targets);
@@ -391,6 +396,7 @@ impl Lower<'_> {
         self.super_ctor = saved_super;
         self.instance_kinds = saved_instances;
         self.host_kinds = saved_hosts;
+        self.const_arrays = saved_arrays;
         self.in_static = saved_static;
         self.scopes.leave_fn();
         let (lowered_params, mut lowered_body) = r?;
@@ -1262,6 +1268,7 @@ impl Lower<'_> {
     }
 
     fn lexical(&mut self, lex: &LexicalDeclaration) -> anyhow::Result<Vec<CastStmt>> {
+        let is_const = matches!(lex, LexicalDeclaration::Const(_));
         let list = match lex {
             LexicalDeclaration::Let(l) | LexicalDeclaration::Const(l) => l,
             LexicalDeclaration::Using(_) => {
@@ -1274,6 +1281,12 @@ impl Lower<'_> {
         let mut out = Vec::new();
         for d in list.as_ref() {
             out.extend(self.variable(d, true)?);
+            if is_const
+                && let Binding::Identifier(id) = d.binding()
+                && d.init().is_some_and(|init| self.is_array(init))
+            {
+                self.const_arrays.insert(self.resolve(id.sym()));
+            }
         }
         Ok(out)
     }
@@ -1638,7 +1651,14 @@ impl Lower<'_> {
                 let value = match r.target() {
                     Some(e) => {
                         let captured = self.hidden("__crush_return_");
-                        let evaluated = self.expr(e)?;
+                        let call = unparen(e);
+                        let outer = std::mem::replace(
+                            &mut self.returned_call,
+                            matches!(call, Expression::Call(_)).then(|| call.span()),
+                        );
+                        let evaluated = self.expr(e);
+                        self.returned_call = outer;
+                        let evaluated = evaluated?;
                         let mut out =
                             vec![self.var_decl_stmt(captured.clone(), evaluated, false, span)];
                         out.extend(self.cleanup(0));

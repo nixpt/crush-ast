@@ -50,6 +50,12 @@ pub(super) enum Lowering {
     /// - as a value, `xs.push(a)` is `len(xs.push(a))`, JS's new length, and
     ///   `xs.push()` is `len(xs)`. Several values as a value are refused.
     Push,
+    /// An array method that takes a callback: `recv.m(f)` → a call of a
+    /// synthesized helper that loops and calls `f` ([`super::hof`]). The
+    /// receiver may be any expression. `sort` is the one row that also takes
+    /// no argument: `recv.sort()` is the default order, lowered as
+    /// [`Lowering::JsMethod`].
+    Callback(Hof),
     /// A `String.prototype` / `Array.prototype` method that takes no
     /// callback: `recv.m(a, b)` → `js.method("m", recv, a, b)`, run with
     /// node's semantics (`crush_vm::js_ops::method`). The receiver may be any
@@ -60,6 +66,8 @@ pub(super) enum Lowering {
     Planned(&'static str),
 }
 
+use super::hof::Hof;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Row {
     pub name: &'static str,
@@ -69,6 +77,15 @@ pub(super) struct Row {
 
 const fn row(name: &'static str, arity: Arity, lower: Lowering) -> Row {
     Row { name, arity, lower }
+}
+
+/// A callback method; `max_args` counts `reduce`'s initial value.
+const fn callback(hof: Hof, name: &'static str, max_args: usize) -> Row {
+    Row {
+        name,
+        arity: Arity::Range(1, max_args),
+        lower: Lowering::Callback(hof),
+    }
 }
 
 const fn planned(name: &'static str, ticket: &'static str) -> Row {
@@ -170,15 +187,22 @@ pub(super) static METHODS: &[Row] = &[
     row("reverse", Exactly(0), JsMethod),
     row("fill", Range(1, 3), JsMethod),
     planned("flat", "CRUSH-zorro-15 (array methods)"),
-    row("sort", Exactly(0), JsMethod),
-    planned("map", "CRUSH-zorro-20 (callbacks)"),
-    planned("filter", "CRUSH-zorro-20 (callbacks)"),
-    planned("reduce", "CRUSH-zorro-20 (callbacks)"),
-    planned("forEach", "CRUSH-zorro-20 (callbacks)"),
-    planned("find", "CRUSH-zorro-20 (callbacks)"),
-    planned("findIndex", "CRUSH-zorro-20 (callbacks)"),
-    planned("some", "CRUSH-zorro-20 (callbacks)"),
-    planned("every", "CRUSH-zorro-20 (callbacks)"),
+    // `sort()` is the default order (`js.method`), `sort(cmp)` the helper.
+    Row {
+        name: "sort",
+        arity: Range(0, 1),
+        lower: Lowering::Callback(Hof::Sort),
+    },
+    callback(Hof::Map, "map", 1),
+    callback(Hof::FlatMap, "flatMap", 1),
+    callback(Hof::Filter, "filter", 1),
+    callback(Hof::Reduce, "reduce", 2),
+    callback(Hof::ReduceRight, "reduceRight", 2),
+    callback(Hof::ForEach, "forEach", 1),
+    callback(Hof::Find, "find", 1),
+    callback(Hof::FindIndex, "findIndex", 1),
+    callback(Hof::Some, "some", 1),
+    callback(Hof::Every, "every", 1),
     // ── numbers and values (CRUSH-zorro-17) ──
     planned("toFixed", "CRUSH-zorro-17 (number formatting)"),
     planned("toString", "CRUSH-zorro-17 (conversions)"),
