@@ -16,7 +16,7 @@ name = "crush-vm-py"
 # workspace member and cannot inherit. The version follows the root
 # [workspace.package] (see `package.metadata.bump-version` below);
 # `scripts/check-python-versions.py --write` copies it here by hand.
-version = "0.15.5"
+version = "0.16.27"
 edition = "2024"
 rust-version = "1.95.0"
 description = "Python extension module (PyO3) exposing the canonical CVM1 VM — builds the `crush_vm` wheel"
@@ -49,7 +49,7 @@ crate-type = ["cdylib"]
 # Plain-lib dependency: crush-vm is `crate-type = ["lib"]` and must stay so.
 # `no-default-features` mirrors what crush-vm/pyproject.toml used to pass —
 # the wheel never wanted ort/libloading/crush-ffi.
-crush-vm = { path = "../crush-vm", version = "0.16.8", default-features = false }
+crush-vm = { path = "../crush-vm", version = "0.16.27", default-features = false }
 # `abi3` + `abi3-py311` (the same pair crush-python uses) build the wheel
 # against the stable ABI, so one wheel serves every interpreter from 3.11 up
 # and pyo3 stops gating the build on its own maximum-supported version.

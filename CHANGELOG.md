@@ -85,6 +85,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
   neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
   too. Keys on one line may be separated by commas in every block, as in `@module`.
 
+## [0.16.27] - 2027-01-01
+
+- ci(release): bump and tag every merge to main in CI (CRUSH-806)
+- fix(release): the bump's lock check works on a fresh runner (CRUSH-806)
+- fix(release): don't let lock drift from ../buckets block the bump (CRUSH-806)
+
 ## [0.16.8] - 2026-12-31
 
 - fix(lang-c): C conditions lower to bools so crush-run accepts them (#712)
