@@ -338,7 +338,6 @@ mod stdlib {
     }
 
     #[test]
-    #[ignore = "#849: str.format takes exactly one value: two or more is a capability arity error although its body loops over all of them"]
     fn format_several_arguments() {
         check(&[
             (
@@ -351,21 +350,31 @@ mod stdlib {
                 r#"print(str.format("{}-{}-{}", id("क"), id("ख"), id("ग")));"#,
                 Out("क-ख-ग\n"),
             ),
+            (
+                "a value holding braces is not filled by the next",
+                r#"print(str.format("{} {}", id("{}"), id(2)));"#,
+                Out("{} 2\n"),
+            ),
+            (
+                "more values than placeholders",
+                r#"print(str.format("{}", id(1), id(2)));"#,
+                Out("1\n"),
+            ),
         ]);
     }
 
-    /// Pins today's behaviour: the argument count is checked at run time.
+    /// `str.format` takes any number of values after the template (#849).
     #[test]
     fn format_argument_count() {
         check(&[
             (
-                "no value",
+                "no value leaves the placeholder",
                 r#"print(str.format("{}"));"#,
-                Fails("str.format"),
+                Out("{}\n"),
             ),
             (
-                "two values",
-                r#"print(str.format("{} {}", id(1), id(2)));"#,
+                "no template",
+                r#"print(str.format());"#,
                 Fails("str.format"),
             ),
             (
@@ -649,17 +658,29 @@ mod stdlib {
         ]);
     }
 
-    /// JSON has no non-finite numbers; `0` is a different value.
+    /// JSON has no non-finite numbers; they are written as `null`, as
+    /// JavaScript's `JSON.stringify` does, not as `0` (#850).
     #[test]
-    #[ignore = "#850: json.stringify writes NaN and inf as 0"]
-    fn json_stringify_non_finite_is_not_zero() {
-        for body in [
-            "print(json.stringify(id(1e308) * 10.0));",
-            "let i = id(1e308) * 10.0; print(json.stringify(i - i));",
+    fn json_stringify_non_finite_is_null() {
+        for (body, want) in [
+            ("print(json.stringify(id(1e308) * 10.0));", "null\n"),
+            ("print(json.stringify(id(1e308) * -10.0));", "null\n"),
+            (
+                "let i = id(1e308) * 10.0; print(json.stringify(i - i));",
+                "null\n",
+            ),
+            (
+                "print(json.stringify([1.5, {\"x\": id(1e308) * 10.0}]));",
+                "[1.5,{\"x\":null}]\n",
+            ),
+            (
+                "print(json.stringify_pretty([id(1e308) * 10.0]));",
+                "[\n  null\n]\n",
+            ),
         ] {
             let source = format!("fn id(a: any) {{ return a; }}\nfn main() {{ {body} }}");
             for (engine, got) in run(&source) {
-                assert_ne!(got.as_deref(), Ok("0\n"), "{engine}: {body}");
+                assert_eq!(got.as_deref(), Ok(want), "{engine}: {body}");
             }
         }
     }

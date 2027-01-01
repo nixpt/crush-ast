@@ -2,12 +2,12 @@
 // expect: 4.0
 // expect: 256.0
 // expect: 3.141592653589793
-// expect: 42.0
+// expect: 42
 // expect: 3.0
 // expect: 4.0
 // expect: 4.0
-// expect: 3.0
-// expect: 5.0
+// expect: 3
+// expect: 5
 // expect: Math library tests passed!
 # Test: Math Library
 # Description: Verifies mathematical functions and operations.

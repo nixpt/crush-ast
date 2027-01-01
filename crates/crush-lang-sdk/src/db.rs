@@ -63,26 +63,16 @@ fn json_value_to_sql(v: &Value) -> rusqlite::types::Value {
 // Canonical `ValueRef<'_> -> crush_vm::vm::Value` mapper — single
 // source of truth for SQL column hydration. Replaces the lossy
 // per-cell `sql_value_to_json` detour through `serde_json::Value`
-// (which emitted `"bytes:<len>"` for Blob). Non-finite floats clamp
-// to `Value::Int(0)` mirroring the legacy
-// `serde_json::Number::from_f64(...).unwrap_or(0.into())` lossy
-// default AND `impl Serialize for Value::Float`'s non-finite clamp.
+// (which emitted `"bytes:<len>"` for Blob). A non-finite REAL stays a
+// float; it used to become `Value::Int(0)`, to match a `0` clamp in
+// `impl Serialize for Value` that #850 removed (JSON now gets `null`).
 // `Result<Value, rusqlite::Error>` is shaped for future fallible
 // `ValueRef` variants; the current body is infallible.
 fn value_ref_to_crush_value(v: ValueRef<'_>) -> Result<Value, rusqlite::Error> {
     Ok(match v {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) => Value::Int(i),
-        ValueRef::Real(f) => {
-            if f.is_finite() {
-                Value::Float(f)
-            } else {
-                // Mirrors legacy `Number::from_f64(...).unwrap_or(0.into())`
-                // AND `impl Serialize for Value::Float`'s non-finite clamp,
-                // so downstream `json.stringify` consumers stay consistent.
-                Value::Int(0)
-            }
-        }
+        ValueRef::Real(f) => Value::Float(f),
         ValueRef::Text(s) => {
             let s_str = std::str::from_utf8(s).unwrap_or("");
             if s_str.starts_with("<handle ") && s_str.ends_with('>') {
@@ -260,6 +250,33 @@ mod tests {
                 other => panic!("expected Value::Int id, got {other:?}"),
             }
         }
+    }
+
+    /// #850: an infinite REAL reads back as the float it is, not `0`, and a
+    /// NaN or infinity inside a composite cell is bound as JSON `null`.
+    #[test]
+    fn non_finite_floats_are_not_zero() {
+        let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+        let query = DbQueryCap::new(conn);
+        let out = query
+            .call(vec![
+                Value::Str("SELECT ? AS r, ? AS a".to_string()),
+                Value::Float(f64::INFINITY),
+                Value::new_array(vec![Value::Float(f64::NAN), Value::Float(1.5)]),
+            ])
+            .unwrap();
+        let Some(Value::Array(rows)) = out else {
+            panic!("expected rows, got {out:?}");
+        };
+        let Value::Map(row) = rows.borrow()[0].clone() else {
+            panic!("expected a map row");
+        };
+        let row = row.borrow();
+        assert_eq!(row.get("r").cloned(), Some(Value::Float(f64::INFINITY)));
+        assert_eq!(
+            row.get("a").cloned(),
+            Some(Value::Str("[null,1.5]".to_string()))
+        );
     }
 
     /// Issue #770: a row iterates in SELECT column order on every run.
