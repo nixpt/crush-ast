@@ -17,6 +17,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
   function still works as `m.len(x)` from another file, inside its own module, as a value and in
   `spawn`; a variable of the name is still called. An imported module's `len(xs)` is no longer
   checked against the entry file's `fn len`.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
 
 ## [0.16.8] - 2026-12-31
 
