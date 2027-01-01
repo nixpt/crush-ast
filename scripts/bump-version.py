@@ -29,10 +29,13 @@ What it does:
      tag. A minor or major bump (the release cut) moves the [Unreleased] entries
      into the new section as well.
   5. Checks its own work: no member pin may be left on another version, and when
-     cargo and the sibling ../buckets checkout are there, `cargo metadata
-     --locked` must accept every lock file. Not --offline: a fresh CI runner
-     has no registry cache, and offline resolution then fails on any crates.io
-     dependency (the first run after #879). Any failure stops it before the commit.
+     cargo and the sibling ../buckets checkout are there, cargo resolves each
+     workspace (its lock is put back afterwards) and must agree with the bump on
+     our own crates' versions. Any other difference from cargo's lock is drift
+     the bump did not cause, e.g. a newer ../buckets (the run after #880), and
+     only warns. Online: a fresh CI runner has no registry cache, and offline
+     resolution fails on any crates.io dependency (the run after #879). Any
+     failure stops it before the commit.
   6. Commits `chore(release): vX.Y.Z [skip ci]`, tags that commit vX.Y.Z, then
      pushes the commit and, only once the commit is on origin, the tag. A
      refused push (main moved meanwhile) leaves no tag on origin and exits 3, so
@@ -218,20 +221,48 @@ def labelled_bump(prs: list[tuple[str, str | None, str]]) -> str:
     return bump
 
 
+def path_versions(lock_text: str) -> dict[str, str]:
+    """name -> version of the path packages (no `source`) in a Cargo.lock."""
+    out = {}
+    for b in lock_text.split("\n[[package]]\n"):
+        name = re.search(r'^name = "([^"]+)"$', b, re.M)
+        ver = re.search(r'^version = "([^"]+)"$', b, re.M)
+        if name and ver and not re.search(r'^source = ', b, re.M):
+            out[name.group(1)] = ver.group(1)
+    return out
+
+
 def verify(names: set[str], new: str, manifests: list[Path]) -> None:
     stale = [f"{m.relative_to(ROOT)}:{i + 1}: {n} = {v}"
              for m in manifests for i, n, v in member_pins(m.read_text(), names) if v != new]
     if stale:
         sys.exit("member pins not on the new version:\n  " + "\n  ".join(stale))
     if not (ROOT.parent / "buckets").is_dir() or subprocess.run(["cargo", "--version"], capture_output=True).returncode:
-        log("no cargo or no ../buckets: skipping the `cargo metadata --locked` check")
+        log("no cargo or no ../buckets: skipping the Cargo.lock check")
         return
+    # Let cargo write the lock it wants for each workspace, then put ours back. The bump is wrong
+    # only if cargo disagrees with it on our own crates' versions. Any other difference is drift
+    # the bump did not cause (most often a newer ../buckets, whose path crates can change their
+    # dependencies under us): it must not block a release, so it only warns.
     for d in ["."] + tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"].get("exclude", []):
-        r = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1",
+        lock = ROOT / d / "Cargo.lock"
+        ours = lock.read_text()
+        r = subprocess.run(["cargo", "metadata", "--format-version", "1",
                             "--manifest-path", str(ROOT / d / "Cargo.toml")], capture_output=True, text=True)
+        cargos = lock.read_text()
+        lock.write_text(ours)
         if r.returncode != 0:
-            sys.exit(f"cargo refuses {d}/Cargo.lock after the bump:\n{r.stderr.strip()[-2000:]}")
-    log("cargo metadata --locked accepts every lock file")
+            sys.exit(f"cargo cannot resolve {d} after the bump:\n{r.stderr.strip()[-2000:]}")
+        want, have = path_versions(cargos), path_versions(ours)
+        wrong = [f"{n}: bump wrote {have.get(n)}, cargo wants {want.get(n)}"
+                 for n in sorted(names) if (n in want or n in have) and want.get(n) != have.get(n)]
+        if wrong:
+            sys.exit(f"{d}/Cargo.lock: the bump got our crates' versions wrong:\n  " + "\n  ".join(wrong))
+        if cargos != ours:
+            log(f"{d}/Cargo.lock differs from what cargo resolves, outside our crates' versions")
+            print(f"::warning::{d}/Cargo.lock is out of date for a reason other than the version bump "
+                  f"(a newer ../buckets is the usual cause); refresh it in a PR.", flush=True)
+    log("every Cargo.lock has our crates at the new version, as cargo resolves them")
 
 
 def main() -> int:
