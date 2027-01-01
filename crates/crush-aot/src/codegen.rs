@@ -118,6 +118,15 @@ fn js_fail(e: String) -> ! {
     std::process::exit(1);
 }
 
+// Every JS condition calls it: nothing is converted (js_node copies a string).
+fn js_truthy(v: &RuntimeValue) -> RuntimeValue {
+    RuntimeValue::Bool(match v {
+        RuntimeValue::String(s) => !s.is_empty(),
+        RuntimeValue::Array(_) | RuntimeValue::Object(_) => true,
+        v => js_core::truthy(&js_node(v, 0)),
+    })
+}
+
 fn js_add(a: &RuntimeValue, b: &RuntimeValue) -> RuntimeValue {
     if let (RuntimeValue::String(x), RuntimeValue::String(y)) = (a, b) {
         return RuntimeValue::String(format!("{x}{y}"));
@@ -1482,7 +1491,9 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "arr_set" => {
-                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop(); if let Some(RuntimeValue::Array(ref a)) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let Some(RuntimeValue::Object(ref m)) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ let __r = __arr.unwrap_or(RuntimeValue::Null); index_receiver_loud(\"array or map\", &__r); }} }}\n")); // cap_call arr_set
+                    // Leaves the container, as on the VM: every `cap_call` pushes one
+                    // value, and what follows pops it.
+                    out.push_str(&format!("{ind}{{ let __val = stack.pop().unwrap_or(RuntimeValue::Null); let __idx = stack.pop().unwrap_or(RuntimeValue::Null); let __arr = stack.pop().unwrap_or(RuntimeValue::Null); if let RuntimeValue::Array(ref a) = __arr {{ let __j = arr_index(&__idx, a.borrow().len()); a.borrow_mut()[__j] = __val; }} else if let RuntimeValue::Object(ref m) = __arr {{ map_index_set(&mut m.borrow_mut(), __idx, __val); }} else {{ index_receiver_loud(\"array or map\", &__arr); }} stack.push(__arr); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "make_range" => {
@@ -1569,7 +1580,7 @@ fn emit_body(
                     out.push_str(&next_pc_str);
                 }
                 "js.truthy" => {
-                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(RuntimeValue::Bool(js_core::truthy(&js_node(&__v, 0)))); }}\n"));
+                    out.push_str(&format!("{ind}{{ let __v = stack.pop().unwrap_or(RuntimeValue::Null); stack.push(js_truthy(&__v)); }}\n"));
                     out.push_str(&next_pc_str);
                 }
                 "js.loose_eq" => {
