@@ -52,6 +52,38 @@ impl<'a> TopItem<'a> {
             TopItem::Module(_) => None,
         }
     }
+
+    /// The name of the class this item declares, if it does.
+    fn class(&self) -> Option<Sym> {
+        if let Some(StatementListItem::Declaration(d)) = self.stmt()
+            && let Declaration::ClassDeclaration(c) = d.as_ref()
+        {
+            return Some(c.name().sym());
+        }
+        match self {
+            TopItem::Module(ModuleItem::ExportDeclaration(e)) => match &**e {
+                ExportDeclaration::Declaration(Declaration::ClassDeclaration(c)) => {
+                    Some(c.name().sym())
+                }
+                ExportDeclaration::DefaultClassDeclaration(c) => Some(c.name().sym()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// The names an `export` of a declaration binds.
+pub(super) fn export_syms(e: &ExportDeclaration, out: &mut Vec<Sym>) {
+    match e {
+        ExportDeclaration::VarStatement(v) => scope::var_decl_syms(v, out),
+        ExportDeclaration::Declaration(d) => {
+            lexical_syms(&[StatementListItem::Declaration(Box::new(d.clone()))], out)
+        }
+        ExportDeclaration::DefaultFunctionDeclaration(f) => out.push(f.name().sym()),
+        ExportDeclaration::DefaultClassDeclaration(c) => out.push(c.name().sym()),
+        _ => {}
+    }
 }
 
 /// A function's parameters and body, lowered.
@@ -101,16 +133,39 @@ impl Lower<'_> {
     /// `function` declarations become crush functions of their own, as in the
     /// swc lowering; they can't see `main`'s locals.
     pub(super) fn top_level(&mut self, items: &[TopItem<'_>]) -> anyhow::Result<Vec<CastStmt>> {
-        let list: Vec<&StatementListItem> = items.iter().filter_map(TopItem::stmt).collect();
-
         self.scopes.enter_fn();
+        let r = self.top_level_in_scope(items);
+        self.scopes.leave_fn();
+        r
+    }
+
+    /// [`Lower::top_level`] in the function scope the caller entered. A module
+    /// of a linked program ([`super::link`]) has its imports declared there
+    /// already.
+    pub(super) fn top_level_in_scope(
+        &mut self,
+        items: &[TopItem<'_>],
+    ) -> anyhow::Result<Vec<CastStmt>> {
+        let list: Vec<&StatementListItem> = items.iter().filter_map(TopItem::stmt).collect();
+        let linked = self.module.is_some();
+
         let mut syms = Vec::new();
         for item in &list {
             var_syms(std::slice::from_ref(*item), &mut syms);
             lexical_syms(std::slice::from_ref(*item), &mut syms);
         }
         for item in items {
-            if let TopItem::Module(ModuleItem::ImportDeclaration(import)) = item {
+            if let TopItem::Module(ModuleItem::ExportDeclaration(e)) = item {
+                match &**e {
+                    ExportDeclaration::VarStatement(_)
+                    | ExportDeclaration::Declaration(Declaration::Lexical(_)) => {
+                        export_syms(e, &mut syms)
+                    }
+                    _ if linked => export_syms(e, &mut syms),
+                    _ => {}
+                }
+            }
+            if !linked && let TopItem::Module(ModuleItem::ImportDeclaration(import)) = item {
                 if let Some(d) = import.default() {
                     syms.push(d.sym());
                 }
@@ -124,8 +179,11 @@ impl Lower<'_> {
             }
         }
         for sym in syms {
-            let name = self.name(sym);
+            let name = self.module_name(sym);
             self.scopes.declare_root(sym, name);
+        }
+        if let Some(env) = &mut self.module {
+            env.classes.extend(items.iter().filter_map(TopItem::class));
         }
         // Classes register (names + signatures) before any function
         // body lowers: the bodies only run after the whole module, so
@@ -139,26 +197,36 @@ impl Lower<'_> {
             }
         }
 
-        let mut body = Vec::new();
-        for item in &list {
-            body.extend(self.uninit_vars(std::slice::from_ref(*item)));
-        }
+        // An exported declaration hoists exactly like a bare one (CRUSH-340):
+        // a `function` is callable from the start, and a `let`/`const`/`var` a
+        // hoisted closure captures exists before it.
         let mut owned: Vec<StatementListItem> = list.iter().map(|i| (*i).clone()).collect();
-        // An exported `function` declaration hoists exactly like a bare one
-        // (CRUSH-340): without this it never reached the hoisting pass, and
-        // `export()` refused it, so no ES module's functions lowered at all.
         for item in items {
-            if let TopItem::Module(ModuleItem::ExportDeclaration(e)) = item
-                && let ExportDeclaration::Declaration(Declaration::FunctionDeclaration(f)) = &**e
-            {
-                owned.push(StatementListItem::Declaration(Box::new(
-                    Declaration::FunctionDeclaration(f.clone()),
-                )));
-            }
+            let TopItem::Module(ModuleItem::ExportDeclaration(e)) = item else {
+                continue;
+            };
+            owned.push(match &**e {
+                ExportDeclaration::Declaration(
+                    d @ (Declaration::FunctionDeclaration(_) | Declaration::Lexical(_)),
+                ) => StatementListItem::Declaration(Box::new(d.clone())),
+                // Another module may call it before this item is reached.
+                ExportDeclaration::DefaultFunctionDeclaration(f) if linked => {
+                    StatementListItem::Declaration(Box::new(Declaration::FunctionDeclaration(
+                        f.clone(),
+                    )))
+                }
+                ExportDeclaration::VarStatement(v) => {
+                    StatementListItem::Statement(Box::new(Statement::Var(v.clone())))
+                }
+                _ => continue,
+            });
         }
+        let mut body = self.uninit_vars(&owned);
         body.extend(self.hoisted_functions(&owned, Hoist::Script)?);
         for item in items {
             match item {
+                // Linked: the imported module's code is already in `main`.
+                TopItem::Module(ModuleItem::ImportDeclaration(_)) if linked => {}
                 TopItem::Module(ModuleItem::ImportDeclaration(import)) => {
                     body.push(self.import(import))
                 }
@@ -169,8 +237,68 @@ impl Lower<'_> {
                 }
             }
         }
-        self.scopes.leave_fn();
+        // Only the entry file's exports are the program's own.
+        if self.module.as_ref().is_some_and(|m| !m.entry) {
+            body.retain(|s| !matches!(s, CastStmt::Export { .. }));
+        }
         Ok(body)
+    }
+
+    /// The crush name of a top-level binding: its own, or a fresh one in a
+    /// linked module that isn't the entry file.
+    fn module_name(&mut self, sym: Sym) -> String {
+        let keep = match &self.module {
+            None => return self.name(sym),
+            Some(env) => {
+                if let Some(name) = env.names.get(&sym) {
+                    return name.clone();
+                }
+                env.entry && sym != Sym::DEFAULT
+            }
+        };
+        let name = if keep {
+            self.name(sym)
+        } else {
+            self.fresh_name(sym)
+        };
+        let env = self.module.as_mut().expect("checked above");
+        env.names.insert(sym, name.clone());
+        name
+    }
+
+    /// The crush local an assignment to `sym` writes. An import can only be
+    /// written by the module that exports it (a TypeError in JS). A top-level
+    /// function or a class is resolved by name where it is used, so a new
+    /// value for it would be ignored.
+    pub(super) fn assigned(&self, sym: Sym, span: Option<Span>) -> anyhow::Result<String> {
+        let name = self.resolve(sym);
+        if self
+            .module
+            .as_ref()
+            .is_some_and(|m| m.imported.contains(&name))
+        {
+            return Err(self.unsupported(
+                format!("assigning to `{}`, which is imported,", self.name(sym)),
+                span,
+            ));
+        }
+        let function = self.toplevel_fns.contains(&sym)
+            && (self.scopes.resolve(sym).is_none() || self.scopes.resolve_sig(sym).is_some());
+        let class = match self.scopes.binding_class(sym) {
+            Some(is_class) => is_class,
+            None => self.class_bindings.contains(&name),
+        };
+        if function || class {
+            return Err(self.unsupported(
+                format!(
+                    "assigning to `{}`, a {} declared by name,",
+                    self.name(sym),
+                    if class { "class" } else { "function" }
+                ),
+                span,
+            ));
+        }
+        Ok(name)
     }
 
     fn import(&self, import: &boa_ast::declaration::ImportDeclaration) -> CastStmt {
@@ -206,6 +334,9 @@ impl Lower<'_> {
             meta: this.meta(None),
         };
         match e {
+            ExportDeclaration::List(_) if self.module.as_ref().is_some_and(|m| !m.entry) => {
+                Ok(vec![])
+            }
             ExportDeclaration::List(specs) => Ok(specs
                 .iter()
                 .map(|s| {
@@ -229,6 +360,30 @@ impl Lower<'_> {
                 }
                 Ok(out)
             }
+            ExportDeclaration::DefaultAssignmentExpression(expr) if self.module.is_some() => {
+                if let Some(sym) = self.default_alias(expr) {
+                    let name = self.resolve(sym);
+                    return Ok(vec![export(self, "default".to_string(), var(self, name))]);
+                }
+                let value = self.expr(expr)?;
+                let name = self.default_name();
+                Ok(vec![
+                    self.var_decl_stmt(name.clone(), value, false, Some(expr.span())),
+                    export(self, "default".to_string(), var(self, name)),
+                ])
+            }
+            ExportDeclaration::DefaultFunctionDeclaration(f) if self.module.is_some() => {
+                let name = self.resolve(f.name().sym());
+                Ok(vec![export(self, "default".to_string(), var(self, name))])
+            }
+            ExportDeclaration::DefaultClassDeclaration(c) if self.module.is_some() => {
+                let mut out = self.class_decl(c)?;
+                let name = self.resolve(c.name().sym());
+                out.push(export(self, "default".to_string(), var(self, name)));
+                Ok(out)
+            }
+            // Resolved while linking; no code of its own.
+            ExportDeclaration::ReExport { .. } if self.module.is_some() => Ok(vec![]),
             ExportDeclaration::DefaultAssignmentExpression(expr) => {
                 let value = self.expr(expr)?;
                 Ok(vec![export(self, "default".to_string(), value)])
@@ -291,6 +446,7 @@ impl Lower<'_> {
         let saved_super = self.super_ctor.take();
         let saved_instances = std::mem::take(&mut self.instance_kinds);
         let saved_hosts = std::mem::take(&mut self.host_kinds);
+        let saved_arrays = std::mem::take(&mut self.const_arrays);
         let saved_home = self.home_class.take();
         let saved_static = std::mem::replace(&mut self.in_static, false);
         let saved_finally = std::mem::take(&mut self.finally_stack);
@@ -310,6 +466,7 @@ impl Lower<'_> {
         self.super_ctor = saved_super;
         self.instance_kinds = saved_instances;
         self.host_kinds = saved_hosts;
+        self.const_arrays = saved_arrays;
         self.home_class = saved_home;
         self.in_static = saved_static;
         self.scopes.leave_fn();
@@ -334,6 +491,7 @@ impl Lower<'_> {
         let saved = std::mem::replace(&mut self.this_bound, true);
         let saved_instances = std::mem::take(&mut self.instance_kinds);
         let saved_hosts = std::mem::take(&mut self.host_kinds);
+        let saved_arrays = std::mem::take(&mut self.const_arrays);
         let saved_finally = std::mem::take(&mut self.finally_stack);
         let saved_jumps = std::mem::take(&mut self.jump_targets);
         let saved_signals = std::mem::take(&mut self.completion_signals);
@@ -350,6 +508,7 @@ impl Lower<'_> {
         self.this_bound = saved;
         self.instance_kinds = saved_instances;
         self.host_kinds = saved_hosts;
+        self.const_arrays = saved_arrays;
         self.scopes.leave_fn();
         let (mut lowered_params, body) = r?;
         lowered_params.insert(0, ("this".to_string(), CastType::Any));
@@ -373,6 +532,7 @@ impl Lower<'_> {
         let saved_super = self.super_ctor.take();
         let saved_instances = std::mem::take(&mut self.instance_kinds);
         let saved_hosts = std::mem::take(&mut self.host_kinds);
+        let saved_arrays = std::mem::take(&mut self.const_arrays);
         let saved_static = std::mem::replace(&mut self.in_static, true);
         let saved_finally = std::mem::take(&mut self.finally_stack);
         let saved_jumps = std::mem::take(&mut self.jump_targets);
@@ -391,6 +551,7 @@ impl Lower<'_> {
         self.super_ctor = saved_super;
         self.instance_kinds = saved_instances;
         self.host_kinds = saved_hosts;
+        self.const_arrays = saved_arrays;
         self.in_static = saved_static;
         self.scopes.leave_fn();
         let (lowered_params, mut lowered_body) = r?;
@@ -914,7 +1075,7 @@ impl Lower<'_> {
                 let global = if at == Hoist::Script {
                     // A script-level function keeps its name: a global, not a capture.
                     self.toplevel_fns.insert(sym);
-                    self.name(sym)
+                    self.module_name(sym)
                 } else {
                     self.fresh_name(sym)
                 };
@@ -1006,7 +1167,9 @@ impl Lower<'_> {
     /// Is `sym` a binding of an enclosing function (a capture), as opposed to
     /// a global or a top-level function?
     fn is_enclosing_binding(&self, sym: Sym) -> bool {
-        self.scopes.resolve(sym).is_some() && !self.toplevel_fns.contains(&sym)
+        self.scopes.resolve(sym).is_some()
+            && !self.toplevel_fns.contains(&sym)
+            && !self.is_module_class(sym)
     }
 
     // ── Statement lists and blocks ──────────────────────────────────────────
@@ -1262,6 +1425,7 @@ impl Lower<'_> {
     }
 
     fn lexical(&mut self, lex: &LexicalDeclaration) -> anyhow::Result<Vec<CastStmt>> {
+        let is_const = matches!(lex, LexicalDeclaration::Const(_));
         let list = match lex {
             LexicalDeclaration::Let(l) | LexicalDeclaration::Const(l) => l,
             LexicalDeclaration::Using(_) => {
@@ -1274,6 +1438,12 @@ impl Lower<'_> {
         let mut out = Vec::new();
         for d in list.as_ref() {
             out.extend(self.variable(d, true)?);
+            if is_const
+                && let Binding::Identifier(id) = d.binding()
+                && d.init().is_some_and(|init| self.is_array(init))
+            {
+                self.const_arrays.insert(self.resolve(id.sym()));
+            }
         }
         Ok(out)
     }
@@ -1514,7 +1684,7 @@ impl Lower<'_> {
             Statement::Empty | Statement::Debugger => vec![],
             Statement::Expression(e) => self.expr_to_stmts(e)?,
             Statement::If(i) => {
-                let condition = self.expr(i.cond())?;
+                let condition = self.condition(i.cond())?;
                 let then_body = self.body(i.body())?;
                 let else_body = match i.else_node() {
                     Some(e) => Some(self.body(e)?),
@@ -1528,7 +1698,7 @@ impl Lower<'_> {
                 }]
             }
             Statement::WhileLoop(w) => {
-                let condition = self.expr(w.condition())?;
+                let condition = self.condition(w.condition())?;
                 let body = self.loop_body_with_prefix(w.body(), &[])?;
                 vec![CastStmt::While {
                     condition: Box::new(condition),
@@ -1542,7 +1712,7 @@ impl Lower<'_> {
                 let exit_check = CastStmt::If {
                     condition: CastExpr::UnaryOp {
                         operator: "!".to_string(),
-                        operand: Box::new(self.expr(dw.cond())?),
+                        operand: Box::new(self.condition(dw.cond())?),
                         meta: m.clone(),
                     },
                     then_body: vec![CastStmt::Break { meta: m.clone() }],
@@ -1638,7 +1808,14 @@ impl Lower<'_> {
                 let value = match r.target() {
                     Some(e) => {
                         let captured = self.hidden("__crush_return_");
-                        let evaluated = self.expr(e)?;
+                        let call = unparen(e);
+                        let outer = std::mem::replace(
+                            &mut self.returned_call,
+                            matches!(call, Expression::Call(_)).then(|| call.span()),
+                        );
+                        let evaluated = self.expr(e);
+                        self.returned_call = outer;
+                        let evaluated = evaluated?;
                         let mut out =
                             vec![self.var_decl_stmt(captured.clone(), evaluated, false, span)];
                         out.extend(self.cleanup(0));
@@ -1818,7 +1995,7 @@ impl Lower<'_> {
             None => {}
         }
         let condition = match fl.condition() {
-            Some(t) => self.expr(t)?,
+            Some(t) => self.condition(t)?,
             None => CastExpr::BoolLiteral {
                 value: true,
                 meta: m.clone(),
@@ -1863,7 +2040,7 @@ impl Lower<'_> {
     ) -> anyhow::Result<(String, Vec<CastStmt>, bool)> {
         match head {
             IterableLoopInitializer::Identifier(id) => {
-                let name = self.resolve(id.sym());
+                let name = self.assigned(id.sym(), Some(id.span()))?;
                 Ok((name, self.body(body)?, false))
             }
             IterableLoopInitializer::Var(v) => {
@@ -2041,6 +2218,7 @@ impl Lower<'_> {
                 Expression::Call(c) => {
                     self.call(c.function(), c.args(), true, Some(p.span()), meta.clone())?
                 }
+                Expression::Assign(a) => self.assign_stmt(a, Some(p.span()), meta.clone())?,
                 _ => self.expr(p)?,
             };
             out.push(CastStmt::ExprStmt { expr, meta });
@@ -2107,12 +2285,25 @@ impl Lower<'_> {
         })())
     }
 
-    /// The crush local `sym` names (a global keeps its spelling).
+    /// Does `sym` name a class of the linked program here? Kinds are global,
+    /// so a function that uses one captures nothing.
+    fn is_module_class(&self, sym: Sym) -> bool {
+        self.module
+            .as_ref()
+            .is_some_and(|m| m.classes.contains(&sym))
+            && self.scopes.binding_class(sym) == Some(true)
+    }
+
+    /// The crush local `sym` names (a global keeps its spelling; a linked
+    /// module's functions and classes have the name the linker gave them).
     pub(super) fn resolve(&self, sym: Sym) -> String {
-        match self.scopes.resolve(sym) {
-            Some(n) => n.to_string(),
-            None => self.name(sym),
+        if let Some(n) = self.scopes.resolve(sym) {
+            return n.to_string();
         }
+        self.module
+            .as_ref()
+            .and_then(|m| m.names.get(&sym).cloned())
+            .unwrap_or_else(|| self.name(sym))
     }
 }
 

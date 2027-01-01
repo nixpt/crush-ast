@@ -20,9 +20,9 @@ fn fibonacci(n) {
     let i = 2
     while i <= n {
         let temp = a + b
-        let a = b
-        let b = temp
-        let i = i + 1
+        a = b
+        b = temp
+        i = i + 1
     }
     return b
 }
@@ -36,7 +36,7 @@ fn is_prime(n) {
         if n % i == 0 {
             return false
         }
-        let i = i + 1
+        i = i + 1
     }
     return true
 }
@@ -72,9 +72,9 @@ fn main() {
     let n = 2
     while n <= 100 {
         if is_prime(n) {
-            let html = html + "<span style='display:inline-block;padding:4px 12px;background:#1e1b4b;color:#c4b5fd;border-radius:8px;font-family:monospace;font-size:13px;'>" + str(n) + "</span>"
+            html = html + "<span style='display:inline-block;padding:4px 12px;background:#1e1b4b;color:#c4b5fd;border-radius:8px;font-family:monospace;font-size:13px;'>" + str(n) + "</span>"
         }
-        let n = n + 1
+        n = n + 1
     }
     let html = html + "</div>"
 

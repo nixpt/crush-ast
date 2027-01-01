@@ -1,3 +1,4 @@
+mod builtin_calls;
 pub mod cast_enrich;
 pub mod compiler;
 mod cosm_kind;
@@ -11,6 +12,7 @@ pub mod mutation_check;
 pub mod optimizer;
 pub mod parser;
 pub mod render;
+mod scoping;
 pub mod semantics;
 mod stdlib_names;
 pub mod types;

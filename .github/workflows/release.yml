@@ -1,0 +1,88 @@
+name: release
+
+# Versions every merge to main (CRUSH-806). After each push to main this job
+# runs scripts/bump-version.py, which bumps the workspace version (member pins,
+# crush-vm-py, every Cargo.lock, a CHANGELOG.md section), commits
+# `chore(release): vX.Y.Z [skip ci]` onto main and tags that commit vX.Y.Z.
+# See the script's docstring for the details.
+#
+# Bump size: patch (+0.0.1) unless a PR merged since the last tag is labelled
+# `release:minor`: a minor bump on 0.x is the vX.Y.0 release cut. There is no
+# major label; workflow_dispatch picks any bump by hand (1.0.0 only that way).
+# Merges that land while a run is in progress share the next run's bump.
+#
+# Why this can push to main: the `fleet-default-main-protection` ruleset only
+# refuses deletion and non-fast-forward pushes. If main moves while the job
+# runs, origin refuses the push as non-fast-forward, the script exits 3 having
+# pushed nothing, and the job retries on the new main.
+#
+# Loop-safe: pushes made with GITHUB_TOKEN start no workflow runs, so the bump
+# commit neither re-triggers this job nor runs CI again. For the same reason a
+# vX.Y.0 tag pushed here does not start artifacts.yml by itself: the last step
+# dispatches it. Publishing to crates.io stays a manual step (publish.yml).
+#
+# Cost: crush-ast is public, so Actions minutes are free; the job installs no
+# toolchain either (the runner's own cargo is enough for `cargo metadata`).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Bump to make (minor on 0.x cuts the vX.Y.0 release)"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: write      # push the bump commit and the tag
+  actions: write       # dispatch artifacts.yml for a vX.Y.0 tag
+  issues: read         # read release:* labels of the merged PRs
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main        # the newest main, not the pushed sha: the push must fast-forward
+          fetch-depth: 0   # full history and tags
+      # The sibling checkout that every cargo command here needs (as in ci.yml);
+      # it lets the script check each Cargo.lock with `cargo metadata --locked`.
+      - uses: actions/checkout@v4
+        with:
+          repository: nixpt/buckets
+          path: buckets
+      - run: mv buckets ..
+
+      - name: bump, commit, tag, push
+        id: bump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            ./scripts/bump-version.py "$BUMP"
+            rc=$?
+            [ "$rc" = 3 ] || exit "$rc"   # 3: main moved under us, nothing was pushed
+            echo "main moved while bumping (attempt $attempt); retrying on the new main"
+            git fetch -q origin main --tags
+            git reset -q --hard origin/main
+            sleep $((attempt * 5))
+          done
+          echo "::error::could not land the version bump after 3 attempts"
+          exit 1
+
+      - name: start the release build for a vX.Y.0 tag
+        if: steps.bump.outputs.skipped == 'false' && endsWith(steps.bump.outputs.version, '.0')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          gh workflow run artifacts.yml --ref main -f tag="v$VERSION"
+          echo "dispatched artifacts.yml for v$VERSION"

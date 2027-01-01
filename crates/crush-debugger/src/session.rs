@@ -553,7 +553,19 @@ impl<'a, D: VmDriver> DebugSession<'a, D> {
                     _ => self.driver.call_depth(),
                 };
                 match self.slot_named("watch", &name, frame_depth) {
-                    Ok(slot) => self.run_command(super::repl::Command::Watch { slot, scope }),
+                    Ok(slot) => {
+                        let inner = self.inner_locals(&name, frame_depth);
+                        let shown =
+                            self.run_command(super::repl::Command::Watch { slot, scope })?;
+                        let inner: Vec<_> = inner.into_iter().map(|(name, _)| name).collect();
+                        Ok(shown.map(|text| match inner.is_empty() {
+                            true => text,
+                            false => format!(
+                                "{text}\ninner blocks have their own `{name}`: {}",
+                                inner.join(", ")
+                            ),
+                        }))
+                    }
                     Err(msg) => Ok(Some(msg)),
                 }
             }
@@ -638,7 +650,16 @@ impl<'a, D: VmDriver> DebugSession<'a, D> {
                     }
                     shown = format!("{shown}.{field}");
                 }
-                Ok(Some(format!("{shown} = {}", self.redactor.view(&value))))
+                let mut lines = vec![format!("{shown} = {}", self.redactor.view(&value))];
+                for (other, inner) in self.inner_locals(&name, depth) {
+                    if inner != slot
+                        && let Some(value) = self.driver.local(depth, inner)
+                    {
+                        let value = self.redactor.view(&value);
+                        lines.push(format!("{other} = {value}  (`{name}` in an inner block)"));
+                    }
+                }
+                Ok(Some(lines.join("\n")))
             }
             super::repl::Command::Status => {
                 let state = self.driver.state();
@@ -675,6 +696,14 @@ impl<'a, D: VmDriver> DebugSession<'a, D> {
         let known = self.local_names.get(&function);
         match known.and_then(|n| n.iter().find(|(n, _)| n == name)) {
             Some(&(_, slot)) => Ok(slot),
+            // Only blocks have a variable of that name.
+            None if let Some((_, slot)) = self
+                .inner_locals(name, depth)
+                .into_iter()
+                .find(|&(_, slot)| self.driver.local(depth, slot).is_some()) =>
+            {
+                Ok(slot)
+            }
             None => {
                 let mut names: Vec<&str> = known
                     .map(|n| n.iter().map(|(n, _)| n.as_str()).collect())
@@ -690,6 +719,31 @@ impl<'a, D: VmDriver> DebugSession<'a, D> {
                 ))
             }
         }
+    }
+
+    /// The other locals the source calls `name`: the compiler stores an inner
+    /// block's `let x` over an outer `x` as `x__2`, `x__3`, … (#634). Which
+    /// one is in scope isn't recorded, so they are shown beside `x`.
+    fn inner_locals(&self, name: &str, depth: usize) -> Vec<(String, u16)> {
+        let frames = self.driver.frames(&self.redactor);
+        let known = frames
+            .iter()
+            .find(|f| f.depth == depth)
+            .and_then(|f| self.local_names.get(f.function.as_ref()?));
+        let inner = |local: &str| {
+            local
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix("__"))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        };
+        let mut found: Vec<_> = known
+            .into_iter()
+            .flatten()
+            .filter(|(local, _)| inner(local))
+            .cloned()
+            .collect();
+        found.sort_by_key(|&(_, slot)| slot);
+        found
     }
 
     /// ` at file:line in function` for where the program is now, or empty

@@ -1,6 +1,6 @@
 //! Feature detection and safety analysis for Python code.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rustpython_ast as py_ast;
 use rustpython_parser::Parse;
@@ -8,20 +8,24 @@ use rustpython_parser::Parse;
 /// Result of free-variable analysis on a polyglot `@python { ... }` block.
 ///
 /// Used to marshal variables across the Crush/Python boundary without
-/// guessing: names the block *reads* but never binds must come from the
-/// enclosing Crush scope (inputs); names the block *assigns* at its own
+/// guessing: names the block *reads* before it has bound them must come from
+/// the enclosing Crush scope (inputs); names the block *assigns* at its own
 /// top level are candidate outputs to marshal back.
 pub struct FreeVars {
-    /// Names read (in expression position) but never bound anywhere in
-    /// this block, in first-occurrence order. Candidates for input
-    /// injection — callers should further filter to names that are
-    /// actually declared in the enclosing Crush scope.
+    /// Names read (in expression position) that this block never binds, or
+    /// may read before it has bound them (`n = n * 2`), in first-occurrence
+    /// order. Candidates for input injection — callers should further filter
+    /// to names that are actually declared in the enclosing Crush scope.
     pub reads: Vec<String>,
+    /// The ones of `reads` that the block does bind: it takes a value in and
+    /// changes it.
+    pub rebound: Vec<String>,
     /// Names assigned via a plain `name = expr` statement at the block's
     /// own top level (not inside `if`/`for`/`while`/`with`/`try`, and not
-    /// inside a nested `def`), in occurrence order. The block's single
-    /// output — when the current marshaling protocol needs to pick one —
-    /// is conventionally the last entry.
+    /// inside a nested `def`), in occurrence order; `n += 1` and the other
+    /// assignments count for a name that has no value of the block's own yet.
+    /// The block's single output — when the current marshaling protocol needs
+    /// to pick one — is conventionally the last entry.
     pub top_level_bound: Vec<String>,
     /// Every name bound anywhere in the block's module scope — including
     /// *conditional* bindings inside `if`/`for`/`while`/`with`/`try`/
@@ -45,41 +49,467 @@ pub fn free_variables(source: &str) -> Result<FreeVars, String> {
     // bodies — are walked for reads below with their own locals suppressed.
     let module = scope_frame(&suite, &[]);
 
+    // Every name that resolves to the module scope: with an empty frame, the
+    // module's own bindings don't suppress any.
     let mut reads_seen: Vec<String> = Vec::new();
     let mut reads_dedup: HashSet<String> = HashSet::new();
-    let suppress = HashSet::new();
     collect_reads(
         &suite,
-        &module,
-        &suppress,
+        &Frame::empty(),
+        &HashSet::new(),
         false,
         &mut reads_seen,
         &mut reads_dedup,
     );
 
-    // A `global`-declared read resolves straight to the module scope, so it
-    // is emitted above without any nested-scope suppression; this final pass
-    // drops the ones that turn out to be bound at module scope after all.
-    let reads = reads_seen
+    // Module code runs from top to bottom, so a name the block binds is an
+    // input all the same when it may be read before that.
+    let mut order = ReadOrder::default();
+    order.block(&suite, &mut HashSet::new(), None);
+    let early = order.early;
+    let reads: Vec<String> = reads_seen
         .into_iter()
-        .filter(|n| !module.bound.contains(n))
+        .filter(|n| !module.bound.contains(n) || early.contains(n))
+        .collect();
+    let rebound: Vec<String> = reads
+        .iter()
+        .filter(|n| module.bound.contains(*n))
+        .cloned()
         .collect();
 
     let mut top_level_bound = Vec::new();
-    for stmt in &suite {
-        if let py_ast::Stmt::Assign(py_ast::StmtAssign { targets, .. }) = stmt
-            && targets.len() == 1
-            && let py_ast::Expr::Name(py_ast::ExprName { id, .. }) = &targets[0]
-        {
-            top_level_bound.push(id.to_string());
+    for (i, stmt) in suite.iter().enumerate() {
+        match stmt {
+            py_ast::Stmt::Assign(py_ast::StmtAssign { targets, .. })
+                if targets.len() == 1 && matches!(targets[0], py_ast::Expr::Name(_)) =>
+            {
+                top_level_bound.extend(target_names(&targets[0]));
+            }
+            // Any other assignment (`n += 1`, `n, m = m, n`) of a name that
+            // only has Crush's value so far.
+            py_ast::Stmt::Assign(_) | py_ast::Stmt::AugAssign(_) | py_ast::Stmt::AnnAssign(_)
+                if !rebound.is_empty() =>
+            {
+                let before = scope_frame(&suite[..i], &[]).bound;
+                let mut names: Vec<String> = scope_frame(&suite[i..=i], &[])
+                    .bound
+                    .into_iter()
+                    .filter(|n| rebound.contains(n) && !before.contains(n))
+                    .collect();
+                names.sort_unstable();
+                top_level_bound.extend(names);
+            }
+            _ => {}
         }
     }
 
     Ok(FreeVars {
         reads,
+        rebound,
         top_level_bound,
         bound_anywhere: module.bound,
     })
+}
+
+/// The names an assignment target binds.
+fn target_names(target: &py_ast::Expr) -> HashSet<String> {
+    let mut frame = Frame::empty();
+    bind_target(target, &mut frame);
+    frame.bound
+}
+
+/// Finds the module-scope names that may be read before the block has bound
+/// them, by following the block's statements in the order they run.
+///
+/// `bound` holds the names bound for sure at a point: what only one branch, a
+/// loop body or the inside of a `try` binds is not, and a read of it after
+/// that counts as early. A branch that leaves (`raise`, `break`, `continue`)
+/// does not take part in what holds after it.
+#[derive(Default)]
+struct ReadOrder {
+    early: HashSet<String>,
+    /// What the body of a `def`, a named lambda or a class's methods reads
+    /// from the module scope. It is read when the function runs, which can't
+    /// be before its name is read.
+    deferred: HashMap<String, Vec<String>>,
+}
+
+/// What [`ReadOrder::block`] says about the point after the statements.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Falls,
+    Leaves,
+}
+
+impl ReadOrder {
+    /// `name` is read while `bound` are bound, and with it what the function
+    /// of that name reads, and the functions it calls.
+    fn read(&mut self, name: &str, bound: &HashSet<String>) {
+        let mut seen: HashSet<&str> = HashSet::from([name]);
+        let mut todo = vec![name];
+        while let Some(name) = todo.pop() {
+            if !bound.contains(name) {
+                self.early.insert(name.to_string());
+            }
+            for read in self.deferred.get(name).into_iter().flatten() {
+                if seen.insert(read) {
+                    todo.push(read);
+                }
+            }
+        }
+    }
+
+    /// The reads of `expr`, then the bindings of the `:=` in it. A read beside
+    /// a `:=` of the same name is taken to come after it, except in the value
+    /// the `:=` itself binds.
+    fn expr(&mut self, expr: &py_ast::Expr, bound: &mut HashSet<String>) {
+        let mut walrus = Frame::empty();
+        collect_walrus(expr, &mut walrus);
+        for name in
+            reads_of(|seen, dedup| read_expr(expr, &Frame::empty(), &HashSet::new(), seen, dedup))
+        {
+            if !walrus.bound.contains(&name) || walrus.fed_by_itself.contains(&name) {
+                self.read(&name, bound);
+            }
+        }
+        bound.extend(walrus.bound);
+    }
+
+    fn exprs<'a>(
+        &mut self,
+        exprs: impl IntoIterator<Item = &'a py_ast::Expr>,
+        bound: &mut HashSet<String>,
+    ) {
+        for expr in exprs {
+            self.expr(expr, bound);
+        }
+    }
+
+    /// Bind an assignment target, after the reads in it (`d[k] = …`).
+    fn target(&mut self, target: &py_ast::Expr, bound: &mut HashSet<String>) {
+        for name in reads_of(|seen, dedup| {
+            read_target(target, &Frame::empty(), &HashSet::new(), seen, dedup)
+        }) {
+            self.read(&name, bound);
+        }
+        bound.extend(target_names(target));
+    }
+
+    /// Follow one of several ways through the code: its reads count, and
+    /// `ends` gets what is bound after it, unless it leaves.
+    fn branch(
+        &mut self,
+        stmts: &[py_ast::Stmt],
+        mut bound: HashSet<String>,
+        class: Option<&str>,
+        ends: &mut Vec<HashSet<String>>,
+    ) {
+        if self.block(stmts, &mut bound, class) == Exit::Falls {
+            ends.push(bound);
+        }
+    }
+
+    /// `class` is the name of the class whose body `stmts` are.
+    fn block(
+        &mut self,
+        stmts: &[py_ast::Stmt],
+        bound: &mut HashSet<String>,
+        class: Option<&str>,
+    ) -> Exit {
+        for stmt in stmts {
+            if self.stmt(stmt, bound, class) == Exit::Leaves {
+                return Exit::Leaves;
+            }
+        }
+        Exit::Falls
+    }
+
+    fn stmt(
+        &mut self,
+        stmt: &py_ast::Stmt,
+        bound: &mut HashSet<String>,
+        class: Option<&str>,
+    ) -> Exit {
+        match stmt {
+            py_ast::Stmt::Assign(py_ast::StmtAssign { targets, value, .. }) => {
+                if let (py_ast::Expr::Lambda(lambda), [py_ast::Expr::Name(name)]) =
+                    (&**value, targets.as_slice())
+                {
+                    self.lambda(name.id.as_str(), lambda, bound);
+                } else {
+                    self.expr(value, bound);
+                }
+                for t in targets {
+                    self.target(t, bound);
+                }
+            }
+            py_ast::Stmt::AugAssign(py_ast::StmtAugAssign { target, value, .. }) => {
+                self.expr(target, bound);
+                self.expr(value, bound);
+                bound.extend(target_names(target));
+            }
+            py_ast::Stmt::AnnAssign(py_ast::StmtAnnAssign {
+                target,
+                value: Some(value),
+                ..
+            }) => {
+                self.expr(value, bound);
+                self.target(target, bound);
+            }
+            py_ast::Stmt::TypeAlias(py_ast::StmtTypeAlias { name, value, .. }) => {
+                self.expr(value, bound);
+                bound.extend(target_names(name));
+            }
+            py_ast::Stmt::Expr(py_ast::StmtExpr { value, .. }) => self.expr(value, bound),
+            py_ast::Stmt::Assert(py_ast::StmtAssert { test, msg, .. }) => {
+                self.expr(test, bound);
+                self.exprs(msg.as_deref(), bound);
+            }
+            py_ast::Stmt::Raise(py_ast::StmtRaise { exc, cause, .. }) => {
+                self.exprs(exc.as_deref().into_iter().chain(cause.as_deref()), bound);
+                return Exit::Leaves;
+            }
+            py_ast::Stmt::Return(py_ast::StmtReturn { value, .. }) => {
+                self.exprs(value.as_deref(), bound);
+                return Exit::Leaves;
+            }
+            py_ast::Stmt::Break(_) | py_ast::Stmt::Continue(_) => return Exit::Leaves,
+            py_ast::Stmt::Delete(py_ast::StmtDelete { targets, .. }) => {
+                for t in targets {
+                    for name in target_names(t) {
+                        self.read(&name, bound);
+                    }
+                    self.target(t, bound);
+                    for name in target_names(t) {
+                        bound.remove(&name);
+                    }
+                }
+            }
+            py_ast::Stmt::If(py_ast::StmtIf {
+                test, body, orelse, ..
+            }) => {
+                self.expr(test, bound);
+                let mut ends = Vec::new();
+                self.branch(body, bound.clone(), class, &mut ends);
+                self.branch(orelse, bound.clone(), class, &mut ends);
+                return join(ends, bound);
+            }
+            // A loop's body may not run at all, and its first round has only
+            // what was bound before it.
+            py_ast::Stmt::While(py_ast::StmtWhile {
+                test, body, orelse, ..
+            }) => {
+                self.expr(test, bound);
+                self.block(body, &mut bound.clone(), class);
+                self.block(orelse, &mut bound.clone(), class);
+            }
+            py_ast::Stmt::For(py_ast::StmtFor {
+                target,
+                iter,
+                body,
+                orelse,
+                ..
+            })
+            | py_ast::Stmt::AsyncFor(py_ast::StmtAsyncFor {
+                target,
+                iter,
+                body,
+                orelse,
+                ..
+            }) => {
+                self.expr(iter, bound);
+                let mut inside = bound.clone();
+                self.target(target, &mut inside);
+                self.block(body, &mut inside, class);
+                self.block(orelse, &mut bound.clone(), class);
+            }
+            py_ast::Stmt::With(py_ast::StmtWith { items, body, .. })
+            | py_ast::Stmt::AsyncWith(py_ast::StmtAsyncWith { items, body, .. }) => {
+                for item in items {
+                    self.expr(&item.context_expr, bound);
+                    if let Some(v) = &item.optional_vars {
+                        self.target(v, bound);
+                    }
+                }
+                return self.block(body, bound, class);
+            }
+            py_ast::Stmt::Try(py_ast::StmtTry {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                ..
+            })
+            | py_ast::Stmt::TryStar(py_ast::StmtTryStar {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                ..
+            }) => {
+                let mut ends = Vec::new();
+                let mut after_body = bound.clone();
+                if self.block(body, &mut after_body, class) == Exit::Falls {
+                    self.branch(orelse, after_body, class, &mut ends);
+                }
+                // The error may have come before the body bound anything.
+                for py_ast::ExceptHandler::ExceptHandler(h) in handlers {
+                    let mut inside = bound.clone();
+                    self.exprs(h.type_.as_deref(), &mut inside);
+                    inside.extend(h.name.as_ref().map(|n| n.to_string()));
+                    if self.block(&h.body, &mut inside, class) == Exit::Falls {
+                        // `except … as e` unbinds `e` at the end.
+                        if let Some(name) = &h.name {
+                            inside.remove(name.as_str());
+                        }
+                        ends.push(inside);
+                    }
+                }
+                let mut finally = bound.clone();
+                let exit = self.block(finalbody, &mut finally, class);
+                if join(ends, bound) == Exit::Leaves || exit == Exit::Leaves {
+                    return Exit::Leaves;
+                }
+                bound.extend(finally);
+            }
+            py_ast::Stmt::Match(py_ast::StmtMatch { subject, cases, .. }) => {
+                self.expr(subject, bound);
+                let mut ends = Vec::new();
+                let mut always_matches = false;
+                for case in cases {
+                    let mut inside = bound.clone();
+                    let reads = reads_of(|seen, dedup| {
+                        read_pattern(&case.pattern, &Frame::empty(), &HashSet::new(), seen, dedup)
+                    });
+                    for name in reads {
+                        self.read(&name, bound);
+                    }
+                    let mut captures = Frame::empty();
+                    bind_pattern(&case.pattern, &mut captures);
+                    inside.extend(captures.bound);
+                    self.exprs(case.guard.as_deref(), &mut inside);
+                    self.branch(&case.body, inside, class, &mut ends);
+                    always_matches |= case.guard.is_none()
+                        && matches!(
+                            &case.pattern,
+                            py_ast::Pattern::MatchAs(py_ast::PatternMatchAs { pattern: None, .. })
+                        );
+                }
+                if !always_matches {
+                    ends.push(bound.clone());
+                }
+                return join(ends, bound);
+            }
+            py_ast::Stmt::FunctionDef(py_ast::StmtFunctionDef {
+                name,
+                args,
+                body,
+                decorator_list,
+                returns,
+                ..
+            })
+            | py_ast::Stmt::AsyncFunctionDef(py_ast::StmtAsyncFunctionDef {
+                name,
+                args,
+                body,
+                decorator_list,
+                returns,
+                ..
+            }) => {
+                self.exprs(decorator_list, bound);
+                self.defaults(args, bound);
+                self.exprs(returns.as_deref(), bound);
+                let own = scope_frame(body, &args_param_names(args));
+                let reads = reads_of(|seen, dedup| {
+                    collect_reads(body, &own, &HashSet::new(), false, seen, dedup)
+                });
+                self.define(class.unwrap_or(name.as_str()), reads);
+                if !decorator_list.is_empty() {
+                    // The decorator may call it.
+                    self.read_deferred(class.unwrap_or(name.as_str()), bound);
+                }
+                bound.insert(name.to_string());
+            }
+            py_ast::Stmt::ClassDef(py_ast::StmtClassDef {
+                name,
+                bases,
+                keywords,
+                body,
+                decorator_list,
+                ..
+            }) => {
+                self.exprs(decorator_list, bound);
+                self.exprs(bases, bound);
+                self.exprs(keywords.iter().map(|kw| &kw.value), bound);
+                // The body runs here; a name it has not bound yet is looked
+                // up in the module. Its methods run when the class is used.
+                let owner = class.unwrap_or(name.as_str());
+                self.block(body, &mut bound.clone(), Some(owner));
+                if !decorator_list.is_empty() {
+                    self.read_deferred(owner, bound);
+                }
+                bound.insert(name.to_string());
+            }
+            py_ast::Stmt::Import(_) | py_ast::Stmt::ImportFrom(_) => {
+                bound.extend(scope_frame(std::slice::from_ref(stmt), &[]).bound);
+            }
+            _ => {}
+        }
+        Exit::Falls
+    }
+
+    /// `name = lambda …: …`: like a `def`.
+    fn lambda(&mut self, name: &str, lambda: &py_ast::ExprLambda, bound: &mut HashSet<String>) {
+        self.defaults(&lambda.args, bound);
+        let own = scope_frame(&[], &args_param_names(&lambda.args));
+        let reads =
+            reads_of(|seen, dedup| read_expr(&lambda.body, &own, &HashSet::new(), seen, dedup));
+        self.define(name, reads);
+    }
+
+    fn defaults(&mut self, args: &py_ast::Arguments, bound: &HashSet<String>) {
+        for name in reads_of(|seen, dedup| {
+            read_defaults(args, &Frame::empty(), &HashSet::new(), seen, dedup)
+        }) {
+            self.read(&name, bound);
+        }
+    }
+
+    /// The function `name` reads `reads` when it runs. It may stand beside an
+    /// earlier one of the name (one per branch, the methods of a class).
+    fn define(&mut self, name: &str, reads: Vec<String>) {
+        self.deferred
+            .entry(name.to_string())
+            .or_default()
+            .extend(reads);
+    }
+
+    fn read_deferred(&mut self, name: &str, bound: &HashSet<String>) {
+        for read in self.deferred.get(name).cloned().unwrap_or_default() {
+            self.read(&read, bound);
+        }
+    }
+}
+
+/// What is bound where the ways through a statement meet again: what every
+/// one of them binds. `Leaves` if none goes on.
+fn join(ends: Vec<HashSet<String>>, bound: &mut HashSet<String>) -> Exit {
+    let mut ends = ends.into_iter();
+    let Some(mut common) = ends.next() else {
+        return Exit::Leaves;
+    };
+    for end in ends {
+        common.retain(|name| end.contains(name));
+    }
+    *bound = common;
+    Exit::Falls
+}
+
+/// Run one of the read collectors on its own.
+fn reads_of(collect: impl FnOnce(&mut Vec<String>, &mut HashSet<String>)) -> Vec<String> {
+    let mut seen = Vec::new();
+    collect(&mut seen, &mut HashSet::new());
+    seen
 }
 
 /// The name-resolution state of one Python lexical scope.
@@ -92,6 +522,8 @@ struct Frame {
     bound: HashSet<String>,
     globals: HashSet<String>,
     nonlocals: HashSet<String>,
+    /// The `:=` targets whose own value reads them first (`(n := n + 1)`).
+    fed_by_itself: HashSet<String>,
 }
 
 impl Frame {
@@ -100,6 +532,7 @@ impl Frame {
             bound: HashSet::new(),
             globals: HashSet::new(),
             nonlocals: HashSet::new(),
+            fed_by_itself: HashSet::new(),
         }
     }
 }
@@ -110,8 +543,7 @@ impl Frame {
 fn scope_frame(stmts: &[py_ast::Stmt], params: &[String]) -> Frame {
     let mut frame = Frame {
         bound: params.iter().cloned().collect(),
-        globals: HashSet::new(),
-        nonlocals: HashSet::new(),
+        ..Frame::empty()
     };
     // `global`/`nonlocal` reach the whole scope even when written inside an
     // `if`/`for`/… body, so collect them first, then bindings.
@@ -467,6 +899,14 @@ fn bind_pattern(pattern: &py_ast::Pattern, frame: &mut Frame) {
 fn collect_walrus(expr: &py_ast::Expr, frame: &mut Frame) {
     match expr {
         py_ast::Expr::NamedExpr(py_ast::ExprNamedExpr { target, value, .. }) => {
+            let reads = reads_of(|seen, dedup| {
+                read_expr(value, &Frame::empty(), &HashSet::new(), seen, dedup)
+            });
+            for name in target_names(target) {
+                if reads.contains(&name) && !frame.bound.contains(&name) {
+                    frame.fed_by_itself.insert(name);
+                }
+            }
             bind_target(target, frame);
             collect_walrus(value, frame);
         }
@@ -640,8 +1080,11 @@ fn collect_reads(
 ) {
     for stmt in stmts {
         match stmt {
-            py_ast::Stmt::Assign(py_ast::StmtAssign { value, .. }) => {
+            py_ast::Stmt::Assign(py_ast::StmtAssign { targets, value, .. }) => {
                 read_expr(value, frame, suppress, seen, dedup);
+                for t in targets {
+                    read_index(t, frame, suppress, seen, dedup);
+                }
             }
             py_ast::Stmt::AugAssign(py_ast::StmtAugAssign { target, value, .. }) => {
                 read_expr(target, frame, suppress, seen, dedup);
@@ -792,7 +1235,7 @@ fn collect_reads(
             }
             py_ast::Stmt::Delete(py_ast::StmtDelete { targets, .. }) => {
                 for t in targets {
-                    read_del_target(t, frame, suppress, seen, dedup);
+                    read_target(t, frame, suppress, seen, dedup);
                 }
             }
             _ => {}
@@ -864,8 +1307,7 @@ fn read_expr(
             // The body is a new function scope; the parameters suppress.
             let lambda_frame = Frame {
                 bound: args_param_names(args).into_iter().collect(),
-                globals: HashSet::new(),
-                nonlocals: HashSet::new(),
+                ..Frame::empty()
             };
             let lambda_suppress = child_suppress(frame, suppress, false);
             read_expr(body, &lambda_frame, &lambda_suppress, seen, dedup);
@@ -1067,9 +1509,9 @@ fn read_pattern(
     }
 }
 
-/// Read the parts of a `del` target that are expressions (`del obj.attr` reads
-/// `obj`; `del name` is a binding removal, not a read).
-fn read_del_target(
+/// Read the parts of a `del` or assignment target that are expressions
+/// (`del obj.attr` reads `obj`; `del name` is a binding removal, not a read).
+fn read_target(
     expr: &py_ast::Expr,
     frame: &Frame,
     suppress: &HashSet<String>,
@@ -1088,13 +1530,44 @@ fn read_del_target(
         py_ast::Expr::Tuple(py_ast::ExprTuple { elts, .. })
         | py_ast::Expr::List(py_ast::ExprList { elts, .. }) => {
             for e in elts {
-                read_del_target(e, frame, suppress, seen, dedup);
+                read_target(e, frame, suppress, seen, dedup);
             }
         }
         py_ast::Expr::Starred(py_ast::ExprStarred { value, .. }) => {
-            read_del_target(value, frame, suppress, seen, dedup);
+            read_target(value, frame, suppress, seen, dedup);
         }
         _ => {}
+    }
+}
+
+/// Read the subscripts of an assignment target: `d[k] = …` reads `k`. The
+/// assigned-to `d` is left out: a block that only stores into a Crush variable
+/// would change a copy of it and lose the change without a word, where the
+/// `NameError` it gets says so.
+fn read_index(
+    target: &py_ast::Expr,
+    frame: &Frame,
+    suppress: &HashSet<String>,
+    seen: &mut Vec<String>,
+    dedup: &mut HashSet<String>,
+) {
+    match target {
+        py_ast::Expr::Name(_) => {}
+        py_ast::Expr::Attribute(py_ast::ExprAttribute { value, .. })
+        | py_ast::Expr::Starred(py_ast::ExprStarred { value, .. }) => {
+            read_index(value, frame, suppress, seen, dedup);
+        }
+        py_ast::Expr::Subscript(py_ast::ExprSubscript { value, slice, .. }) => {
+            read_index(value, frame, suppress, seen, dedup);
+            read_expr(slice, frame, suppress, seen, dedup);
+        }
+        py_ast::Expr::Tuple(py_ast::ExprTuple { elts, .. })
+        | py_ast::Expr::List(py_ast::ExprList { elts, .. }) => {
+            for e in elts {
+                read_index(e, frame, suppress, seen, dedup);
+            }
+        }
+        _ => read_expr(target, frame, suppress, seen, dedup),
     }
 }
 
@@ -1498,5 +1971,124 @@ mod free_var_tests {
         assert!(fv.bound_anywhere.contains("helper"));
         assert!(fv.bound_anywhere.contains("result"));
         assert!(!fv.bound_anywhere.contains("local"));
+    }
+
+    fn reads(source: &str) -> Vec<String> {
+        free_variables(source).unwrap().reads
+    }
+
+    /// CRUSH-193: a name the block binds is an input all the same when the
+    /// block may read it first.
+    #[test]
+    fn a_name_read_before_it_is_bound_is_an_input() {
+        for (source, want) in [
+            ("n = n * 2\n", "n"),
+            ("n += 1\n", "n"),
+            ("n: int = n + 1\n", "n"),
+            ("n, m = m, n\n", "m n"),
+            ("if n > 1:\n    n = 0\n", "n"),
+            ("print(n)\nn = 1\n", "print n"),
+            ("print(f'{n}')\nn = 1\n", "print n"),
+            ("n = [n for _ in range(2)]\n", "n range"),
+            ("n = (lambda: n)()\n", "n"),
+            ("print(n := n + 1)\n", "print n"),
+            ("for n in range(n):\n    pass\n", "range n"),
+            ("while n < 9:\n    n = n + 1\n", "n"),
+            ("with open(f) as f:\n    pass\n", "open f"),
+            ("n: int\nm = n\n", "n"),
+            ("del n\nn = 1\nm = n\n", "n"),
+            // Bound on one way only.
+            ("if c:\n    n = 1\nm = n\n", "c n"),
+            ("for x in xs:\n    n = x\nm = n\n", "xs n"),
+            ("while c:\n    n = 1\nm = n\n", "c n"),
+            // The first round has no `prev` yet.
+            ("for x in xs:\n    y = prev\n    prev = x\n", "xs prev"),
+            ("try:\n    n = f()\nexcept E:\n    pass\nm = n\n", "f E n"),
+            ("try:\n    n = f()\nexcept E:\n    m = n\n", "f E n"),
+            ("match c:\n    case 1:\n        n = 1\nm = n\n", "c n"),
+            // A function reads when it runs, a class body where it stands.
+            ("def f():\n    return n\nm = f()\nn = 1\n", "n"),
+            (
+                "def f():\n    return n\ndef g():\n    return f()\nm = g()\nn = 1\n",
+                "n",
+            ),
+            ("def f():\n    global n\n    n += 1\nf()\nn = 1\n", "n"),
+            ("f = lambda: n\nm = f()\nn = 1\n", "n"),
+            ("class C:\n    k = n\nn = 1\n", "n"),
+            (
+                "class C:\n    def f(self):\n        return n\nm = C().f()\nn = 1\n",
+                "n",
+            ),
+            ("@d\ndef f():\n    return n\nn = 1\n", "d n"),
+        ] {
+            assert_eq!(reads(source).join(" "), want, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_name_bound_for_sure_before_every_read_is_no_input() {
+        for source in [
+            "n = 1\nn = n + 1\nn += 1\n",
+            "n = 1\nif n:\n    n = 2\n",
+            "if 1:\n    n = 1\nelse:\n    n = 2\nm = n\n",
+            "if 1:\n    n = 1\nelif 2:\n    n = 3\nelse:\n    raise 1\nm = n\n",
+            "try:\n    import json\nexcept 1:\n    json = None\nm = json\n",
+            "try:\n    n = 1\nexcept 1:\n    raise\nm = n\n",
+            "try:\n    n = 1\nexcept 1:\n    n = 2\nelse:\n    n = n + 1\nfinally:\n    k = 1\nm = (n, k)\n",
+            "for x in [1]:\n    n = x\n    m = n + x\n",
+            "for x in [1]:\n    if x:\n        continue\n    else:\n        n = 1\n    m = n\n",
+            "match 1:\n    case 1:\n        n = 1\n    case _:\n        n = 2\nm = n\n",
+            "match 1:\n    case [n]:\n        m = n\n",
+            "with 1 as f:\n    n = f\nm = n\n",
+            "if (n := 1) > 0:\n    m = n\n",
+            "m = [y := 1, y + 1]\n",
+            "def f():\n    return n\nn = 1\nm = f()\n",
+            "def f():\n    return g()\ndef g():\n    return f()\nm = f()\n",
+            "f = lambda: n\nn = 1\nm = f()\n",
+            "class C:\n    k = 1\n    j = k\n    def f(self):\n        return n\nn = 1\nm = C()\n",
+            // Never run: as for any name the block binds.
+            "def f():\n    return n\nn = 1\n",
+            "def f(n):\n    n = n + 1\n    return n\nm = f(1)\n",
+        ] {
+            assert_eq!(reads(source), Vec::<String>::new(), "{source}");
+        }
+    }
+
+    /// Functions that call each other along very many paths.
+    #[test]
+    fn deferred_reads_are_followed_once() {
+        let mut source = String::from("def f0():\n    return n\ndef g0():\n    return n\n");
+        for i in 1..60 {
+            let j = i - 1;
+            for f in ["f", "g"] {
+                source += &format!("def {f}{i}():\n    return f{j}() + g{j}() + f{i}()\n");
+            }
+        }
+        source += "m = f59()\nn = 1\n";
+        assert_eq!(reads(&source), ["n"]);
+    }
+
+    #[test]
+    fn a_changed_input_is_an_output_candidate() {
+        let out = |source: &str| free_variables(source).unwrap().top_level_bound.join(" ");
+        assert_eq!(out("n += 1\n"), "n");
+        assert_eq!(out("n: int = n + 1\n"), "n");
+        assert_eq!(out("n, m = m, n\n"), "m n");
+        assert_eq!(out("r = 1\nn += 1\n"), "r n");
+        // Not of a name the block has a value for: which name is the last one
+        // stays as it was.
+        assert_eq!(out("n = 1\nr = 2\nn += 1\n"), "n r");
+        assert_eq!(out("a, b = 1, 2\n"), "");
+        // Only at the top level.
+        assert_eq!(out("if n:\n    n = 0\n"), "");
+        let vars = free_variables("if n:\n    n = 0\nk = m\n").unwrap();
+        assert_eq!(vars.rebound, ["n"]);
+    }
+
+    #[test]
+    fn a_subscript_of_an_assignment_target_is_read() {
+        assert_eq!(reads("d = {}\nd[k] = 1\n"), ["k"]);
+        assert_eq!(reads("d = {}\nd[a][b.c], e = f()\n"), ["f", "a", "b"]);
+        assert_eq!(reads("d[k] = 1\n"), ["k"]);
     }
 }

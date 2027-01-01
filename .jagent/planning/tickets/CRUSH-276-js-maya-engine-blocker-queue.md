@@ -237,3 +237,16 @@ All 7 files refuse on both lowerings. Over `src/math` and `src/core` as a whole 
 - CRUSH-688: boa destructuring loop heads. 1 of 37; CRUSH-287 left it out of scope with no follow-up ticket.
 
 Not filed, because a ticket already covers it: builtin methods (zorro-14/16/17/20), module consts (CRUSH-381), non-name receivers (zorro-44), `new Error` (zorro-19), `undefined` (zorro-12), bitwise (CRUSH-378).
+
+## Re-measure 2026-12-24 (rocinante, with CRUSH-686)
+
+Boa only. "Single file" is the harness above. "Linked" calls `crush_lang_js::lower::link_file` on each file, which loads and lowers everything it imports, so one refusal anywhere in the graph counts against every file above it. Not measured: running the programs.
+
+| Corpus | single file: walks / reaches CASM | linked: walks / reaches CASM |
+|---|---:|---:|
+| maya-engine `d16eb85`, 57 files in `src/` | 3 / 2 | 2 / 2 |
+| three.js r180, 710 files in `src/` | 206 / 141 | 148 / 146 |
+
+- **maya-engine.** Linking alone unblocks no file yet. 32 of 57 now stop at the import of `three`, a bare specifier, which is refused by name until host modules are decided (CRUSH-687). `Collision.js` and `Time.js` compile either way. `FixturePlayer.js` walked alone and is now stopped by `Number.isInteger()` in the file it imports.
+- **three.js.** Judging each file on its own code with its imports' declarations known (a scratch build, not a feature), "`new X` where `X` is a binding here, not the class of that name" falls from 142 files to 13. Most linked failures come from two files near the root of the graph: array spread in `nodes/core/constants.js` and bitwise operators in `math/MathUtils.js` (CRUSH-378).
+- **Next in the queue for three.js**, by the same per-file view: a method call on a computed value, 139 files (CRUSH-zorro-44); missing arguments, about 65, and `undefined` as a value, 38 (CRUSH-zorro-12).

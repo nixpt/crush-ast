@@ -1,0 +1,29 @@
+1 1 1 1
+object
+array
+false false true true true true true false true false
+[] truthy if false true
+{} truthy if false true
+'' falsy else true false
+'0' truthy if false true
+' ' truthy if false true
+'false' truthy if false true
+0 falsy else true false
+-0 falsy else true false
+0.0 falsy else true false
+0.5 truthy if false true
+-1 truthy if false true
+null falsy else true false
+true truthy if false true
+false falsy else true false
+3
+6
+2
+0 3
+both
+not both
+either
+true true y
+in in
+oo
+case false

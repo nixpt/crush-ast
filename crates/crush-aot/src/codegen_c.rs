@@ -2408,7 +2408,7 @@ fn emit_c_instr(
             out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array\", __arr_v); } }\n");
         }
         "arr_len" | "len" => {
-            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int(_utf8_char_len(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _push(mk_int(0LL)); } }\n");
+            out.push_str("                { Value __v = _pop(); if (__v.tag == TAG_ARRAY) { int __ai = __v.array_idx; _push(mk_int(__ai >= 0 && __ai < _array_count ? (int64_t)_arrays[__ai].len : 0LL)); } else if (__v.tag == TAG_STRING) { _push(mk_int(_utf8_char_len(__v.s))); } else if (__v.tag == TAG_OBJECT && __v.obj_idx >= 0 && __v.obj_idx < _object_count) { _push(mk_int((int64_t)_objects[__v.obj_idx].field_count)); } else { _crush_type_error(\"array, map, or string\", __v); } }\n");
         }
         "map_keys" => {
             {
@@ -2483,7 +2483,9 @@ fn emit_c_instr(
                     out.push_str("                { Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _push(_array_get(__a, __wi)); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _push(_obj_index(__arr_v, __idx_v)); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_get\n");
                 }
                 "arr_set" => {
-                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array or map\", __arr_v); } } // cap_call arr_set\n");
+                    // Leaves the container, as on the VM: every `cap_call` pushes one
+                    // value, and what follows pops it.
+                    out.push_str("                { Value __val_v = _pop(); Value __idx_v = _pop(); Value __arr_v = _pop(); if (__arr_v.tag == TAG_ARRAY) { if (__arr_v.array_idx < 0 || __arr_v.array_idx >= _array_count) _crush_arith_error(\"internal: array pool index out of range\"); CrushArray* __a = &_arrays[__arr_v.array_idx]; int __wi = _arr_index(__idx_v, __a->len); _array_set(__a, __wi, __val_v); } else if (__arr_v.tag == TAG_OBJECT && __arr_v.obj_idx >= 0 && __arr_v.obj_idx < _object_count) { _obj_index_set(__arr_v, __idx_v, __val_v); } else { _crush_type_error(\"array or map\", __arr_v); } _push(__arr_v); } // cap_call arr_set\n");
                 }
                 "has_key" => {
                     // CRUSH-347: the presence probe for computed keys — loud on a

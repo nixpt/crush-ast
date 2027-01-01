@@ -55,6 +55,68 @@ const MAX_CHAIN: usize = if cfg!(target_arch = "wasm32") {
     usize::MAX
 };
 
+/// Drop the newlines (and the comments that end a line) directly inside `(…)`
+/// and `[…]`: there a line break only separates tokens, so calls, parameter
+/// lists, grouped expressions and indexes can span lines (#627). A `{` inside
+/// them turns newlines back on, because a brace may open a block, where a
+/// newline ends a statement; a map literal skips its own.
+///
+/// A bracket that is never closed, or not before the block around it ends,
+/// keeps its newlines: the error then points at the line it was left open on,
+/// not at the end of the file.
+fn join_bracketed_lines(tokens: &mut Vec<Token>) {
+    // The brackets open so far, by token index, and the line breaks seen
+    // directly inside a `(` or `[`, with that bracket's index.
+    let mut open: Vec<usize> = Vec::new();
+    let mut closed: Vec<bool> = vec![false; tokens.len()];
+    let mut breaks: Vec<(usize, usize)> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LBrace(_) | Token::LParen(_) | Token::LBracket(_) => open.push(index),
+            Token::RParen(_) | Token::RBracket(_) => {
+                if let Some(&opener) = open.last()
+                    && matches!(
+                        (&tokens[opener], token),
+                        (Token::LParen(_), Token::RParen(_))
+                            | (Token::LBracket(_), Token::RBracket(_))
+                    )
+                {
+                    closed[opener] = true;
+                    open.pop();
+                }
+            }
+            Token::RBrace(_) => {
+                let brace = open
+                    .iter()
+                    .rposition(|&opener| matches!(tokens[opener], Token::LBrace(_)));
+                open.truncate(brace.unwrap_or(open.len()));
+            }
+            Token::Newline(_) | Token::Comment(_, _) => {
+                if let Some(&opener) = open.last()
+                    && !matches!(tokens[opener], Token::LBrace(_))
+                {
+                    breaks.push((index, opener));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut joined = breaks
+        .into_iter()
+        .filter(|(_, opener)| closed[*opener])
+        .map(|(index, _)| index)
+        .peekable();
+    if joined.peek().is_none() {
+        return;
+    }
+    let mut index = 0;
+    tokens.retain(|_| {
+        let keep = joined.next_if_eq(&index).is_none();
+        index += 1;
+        keep
+    });
+}
+
 /// Parser for Crush language with error recovery
 pub struct Parser {
     tokens: Vec<Token>,
@@ -74,6 +136,10 @@ pub struct Parser {
     /// Declared structs (name → field names), pre-scanned so `Name { ... }` is
     /// a struct literal only for a declared struct — never for `if x { ... }`.
     structs: HashMap<String, Vec<String>>,
+    /// The structs this source declares, each with the line and column of its
+    /// `struct`. Unlike `structs`, without those known from outside (a REPL
+    /// line may declare a struct of an earlier line anew).
+    declared_structs: HashMap<String, (usize, usize)>,
     /// Module mode ([`Parser::parse_module`]): keep the file's top-level
     /// statements apart instead of folding them into `main` (CRUSH-110).
     module_mode: bool,
@@ -81,15 +147,31 @@ pub struct Parser {
     toplevel: Vec<Statement>,
 }
 
+/// An open `@name { … }` annotation block: what an error about it points back to.
+struct AnnotationBlock {
+    /// The annotation's name, without the `@`.
+    name: &'static str,
+    /// Where its `{` is.
+    line: usize,
+    col: usize,
+    /// How many errors had been reported when it opened.
+    errors_before: usize,
+}
+
+/// What an annotation block's key takes, for the error when it is missing.
+const AT_STRING: Option<&str> = Some("a string or a name");
+const AT_LIST: Option<&str> = Some("a list `[…]`");
+
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
         Self::new_with_structs(tokens, HashMap::new())
     }
 
     pub fn new_with_structs(
-        tokens: Vec<Token>,
+        mut tokens: Vec<Token>,
         mut known_structs: HashMap<String, Vec<String>>,
     ) -> Self {
+        join_bracketed_lines(&mut tokens);
         known_structs.extend(Self::scan_struct_decls(&tokens));
         Self {
             tokens,
@@ -101,6 +183,7 @@ impl Parser {
             else_ifs: 0,
             max_chain: MAX_CHAIN,
             structs: known_structs,
+            declared_structs: HashMap::new(),
             module_mode: false,
             toplevel: Vec::new(),
         }
@@ -959,6 +1042,13 @@ impl Parser {
             }
         }
 
+        // An imported file's own functions win over the builtins: the import
+        // resolver gives them names of their own.
+        if !self.module_mode {
+            self.errors
+                .extend(crate::builtin_calls::shadowed_builtin_calls(&functions));
+        }
+
         // Build module manifest from accumulated @module / @invariant / @exhaustive-match-sites
         let manifest = if pending_manifest.is_some()
             || !pending_invariants.is_empty()
@@ -1570,6 +1660,7 @@ impl Parser {
         // Stamp the node at the `struct` keyword (not the closing brace), so
         // COSM diagnostics about the type point at its declaration.
         let struct_meta = self.make_meta();
+        let (line, col) = self.current_location();
         self.expect(Token::Struct(SourceLocation { line: 0, col: 0 }))?;
 
         let name = match self.peek() {
@@ -1589,6 +1680,20 @@ impl Parser {
                 return Err(());
             }
         };
+
+        // A second one used to replace the first with no message.
+        if let Some(first) = self.declared_structs.get(&name) {
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: format!(
+                    "struct `{name}` is already declared at line {}, column {}",
+                    first.0, first.1
+                ),
+            });
+        } else {
+            self.declared_structs.insert(name.clone(), (line, col));
+        }
 
         self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
 
@@ -2088,6 +2193,17 @@ impl Parser {
         self.enter_depth()?;
         let res = self.parse_expression_with_precedence(0);
         self.depth -= 1;
+        if res.is_ok() && matches!(self.peek(), Token::In(_)) {
+            let (line, col) = self.current_location();
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: "`in` is not an operator: use `has_key(map, key)` or \
+                      `collections.includes(array, value)`"
+                    .to_string(),
+            });
+            return Err(());
+        }
         res
     }
 
@@ -3492,6 +3608,142 @@ impl Parser {
 
     // ── Annotation helpers ───────────────────────────────────────────────────
 
+    /// Consume the `{` of an annotation block (the current token).
+    fn open_annotation_block(&mut self, name: &'static str) -> AnnotationBlock {
+        let (line, col) = self.current_location();
+        self.advance(); // consume {
+        AnnotationBlock {
+            name,
+            line,
+            col,
+            errors_before: self.errors.len(),
+        }
+    }
+
+    /// The next key of an open annotation block, and whether a `:` followed it.
+    /// `None` at the end of the block: its `}` (consumed), or, with an error,
+    /// anything else, the end of the file included.
+    fn annotation_key(&mut self, block: &AnnotationBlock) -> Option<(String, bool)> {
+        self.skip_newlines();
+        if matches!(self.peek(), Token::RBrace(_)) {
+            self.advance();
+            return None;
+        }
+        let key = self.read_annotation_key();
+        if key.is_empty() {
+            let at_end = matches!(self.peek(), Token::EOF(_));
+            // An unclosed `[` inside the block has been reported already.
+            if !at_end || self.errors.len() == block.errors_before {
+                let (line, col) = self.current_location();
+                self.errors.push(ParseError::Expected {
+                    line,
+                    col,
+                    expected: format!(
+                        "{}`}}` to close the `@{}` block opened at line {}, column {}",
+                        if at_end { "" } else { "a key or " },
+                        block.name,
+                        block.line,
+                        block.col
+                    ),
+                    found: self.peek().describe(),
+                });
+            }
+            self.leave_annotation_block();
+            return None;
+        }
+        let colon = matches!(self.peek(), Token::Colon(_));
+        if colon {
+            self.advance();
+        }
+        Some((key, colon))
+    }
+
+    /// Between two entries: newlines, and at most one comma
+    /// (`@module { purpose: "x", capabilities: [fs.cat] }`).
+    fn annotation_separator(&mut self) {
+        self.skip_newlines();
+        if matches!(self.peek(), Token::Comma(_)) {
+            self.advance();
+            self.skip_newlines();
+        }
+    }
+
+    /// After an error in an annotation block: go on behind its `}` if it has
+    /// one, else right here, so what follows is still parsed as code.
+    fn leave_annotation_block(&mut self) {
+        let mut depth = 1usize;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token {
+                Token::LBrace(_) => depth += 1,
+                Token::RBrace(_) => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                self.pos = i;
+                self.advance();
+                return;
+            }
+        }
+    }
+
+    /// Parse `{ key: value … }` (the current token is the `{`). `entry` parses
+    /// the value of a key it knows and says what that key takes; for any other
+    /// key it returns `None`, and the value is skipped.
+    ///
+    /// Whatever is not an entry is an error, never skipped: with the `}`
+    /// forgotten, it is the program's own code (CRUSH-191).
+    fn parse_annotation_block(
+        &mut self,
+        name: &'static str,
+        mut entry: impl FnMut(&mut Self, &str) -> Option<&'static str>,
+    ) {
+        let block = self.open_annotation_block(name);
+        loop {
+            self.skip_newlines();
+            let (key_line, key_col) = self.current_location();
+            let Some((key, colon)) = self.annotation_key(&block) else {
+                return;
+            };
+            self.skip_newlines();
+            let value_at = self.pos;
+            let takes = match entry(self, &key) {
+                Some(takes) => takes,
+                None if colon => {
+                    self.skip_at_value();
+                    "a value"
+                }
+                None => {
+                    self.errors.push(ParseError::UnexpectedToken {
+                        line: key_line,
+                        col: key_col,
+                        msg: format!(
+                            "`{key}` is not a key of the `@{name}` block opened at line {}, \
+                             column {}, and no `:` follows it; is the closing `}}` missing?",
+                            block.line, block.col
+                        ),
+                    });
+                    self.leave_annotation_block();
+                    return;
+                }
+            };
+            if self.pos == value_at {
+                let (line, col) = self.current_location();
+                self.errors.push(ParseError::Expected {
+                    line,
+                    col,
+                    expected: format!(
+                        "{takes} for `{key}` in the `@{name}` block opened at line {}, column {}",
+                        block.line, block.col
+                    ),
+                    found: self.peek().describe(),
+                });
+                self.leave_annotation_block();
+                return;
+            }
+            self.annotation_separator();
+        }
+    }
+
     /// Parse `@module { purpose: "...", exports: [...], ... }` → `ModuleManifest`.
     fn parse_module_block(&mut self) -> Result<ModuleManifest, ()> {
         self.skip_newlines();
@@ -3505,72 +3757,44 @@ impl Parser {
             });
             return Err(());
         }
-        self.advance(); // consume {
 
         let mut manifest = ModuleManifest::default();
-        self.skip_newlines();
-
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
-            let key = match self.peek() {
-                Token::Ident(k, _) => {
-                    let k = k.clone();
-                    self.advance();
-                    k
-                }
-                _ => break,
-            };
-
-            // Optional colon
-            if matches!(self.peek(), Token::Colon(_)) {
-                self.advance();
-            }
-
-            match key.as_str() {
+        self.parse_annotation_block("module", |p, key| {
+            match key {
                 "purpose" => {
-                    manifest.purpose = self.parse_at_string_value();
+                    manifest.purpose = p.parse_at_string_value();
+                    return AT_STRING;
                 }
-                "exports" | "related" | "invariants" | "exhaustive_types" | "changelog"
-                | "capabilities" => {
-                    let items = self.parse_at_list();
-                    match key.as_str() {
-                        "capabilities" => manifest
-                            .capabilities
-                            .get_or_insert_with(Vec::new)
-                            .extend(items),
-                        "exports" => manifest.exports = items,
-                        "related" => manifest.related = items,
-                        "invariants" => {
-                            manifest
-                                .invariants
-                                .extend(items.into_iter().map(|n| Invariant {
-                                    name: n,
-                                    description: String::new(),
-                                    applies_to: Vec::new(),
-                                    consequence: None,
-                                    check_source: None,
-                                }))
-                        }
-                        "exhaustive_types" => manifest.exhaustive_types = items,
-                        _ => {} // changelog as string list is a no-op (needs richer type)
-                    }
+                "exports" => manifest.exports = p.parse_at_list(),
+                "related" => manifest.related = p.parse_at_list(),
+                "exhaustive_types" => manifest.exhaustive_types = p.parse_at_list(),
+                "capabilities" => {
+                    let items = p.parse_at_list();
+                    manifest
+                        .capabilities
+                        .get_or_insert_with(Vec::new)
+                        .extend(items)
                 }
-                _ => {
-                    // Unknown key — skip value token(s)
-                    self.skip_at_value();
+                "invariants" => {
+                    let items = p.parse_at_list();
+                    manifest
+                        .invariants
+                        .extend(items.into_iter().map(|n| Invariant {
+                            name: n,
+                            description: String::new(),
+                            applies_to: Vec::new(),
+                            consequence: None,
+                            check_source: None,
+                        }))
                 }
+                // A list of strings here is a no-op (needs a richer type).
+                "changelog" => {
+                    p.parse_at_list();
+                }
+                _ => return None,
             }
-            self.skip_newlines();
-            // Keys may also be comma-separated on one line:
-            // `@module { purpose: "x", capabilities: [fs.cat] }`.
-            if matches!(self.peek(), Token::Comma(_)) {
-                self.advance();
-                self.skip_newlines();
-            }
-        }
-
-        if matches!(self.peek(), Token::RBrace(_)) {
-            self.advance(); // consume }
-        }
+            AT_LIST
+        });
         Ok(manifest)
     }
 
@@ -3591,7 +3815,6 @@ impl Parser {
                 check_source: None,
             });
         }
-        self.advance(); // consume {
 
         let mut inv = Invariant {
             name,
@@ -3600,47 +3823,19 @@ impl Parser {
             consequence: None,
             check_source: None,
         };
-        self.skip_newlines();
-
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
-            let key = match self.peek() {
-                Token::Ident(k, _) => {
-                    let k = k.clone();
-                    self.advance();
-                    k
-                }
-                _ => break,
-            };
-
-            if matches!(self.peek(), Token::Colon(_)) {
-                self.advance();
-            }
-
-            match key.as_str() {
-                "description" | "reason" => {
-                    inv.description = self.parse_at_string_value();
-                }
+        self.parse_annotation_block("invariant", |p, key| {
+            match key {
+                "description" | "reason" => inv.description = p.parse_at_string_value(),
                 "applies_to" | "applies-to" => {
-                    inv.applies_to = self.parse_at_list();
+                    inv.applies_to = p.parse_at_list();
+                    return AT_LIST;
                 }
-                "consequence" => {
-                    let s = self.parse_at_string_value();
-                    inv.consequence = if s.is_empty() { None } else { Some(s) };
-                }
-                "check" => {
-                    let s = self.parse_at_string_value();
-                    inv.check_source = if s.is_empty() { None } else { Some(s) };
-                }
-                _ => {
-                    self.skip_at_value();
-                }
+                "consequence" => inv.consequence = p.parse_at_optional_string(),
+                "check" => inv.check_source = p.parse_at_optional_string(),
+                _ => return None,
             }
-            self.skip_newlines();
-        }
-
-        if matches!(self.peek(), Token::RBrace(_)) {
-            self.advance();
-        }
+            AT_STRING
+        });
         Ok(inv)
     }
 
@@ -3689,7 +3884,6 @@ impl Parser {
                 revisit_if: Vec::new(),
             };
         }
-        self.advance(); // consume {
         let mut node = DecisionNode {
             name,
             chose: String::new(),
@@ -3697,29 +3891,22 @@ impl Parser {
             because: String::new(),
             revisit_if: Vec::new(),
         };
-        self.skip_newlines();
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
-            let key = self.read_annotation_key();
-            if key.is_empty() {
-                break;
-            }
-            if matches!(self.peek(), Token::Colon(_)) {
-                self.advance();
-            }
-            match key.as_str() {
-                "chose" => node.chose = self.parse_at_string_value(),
-                "over" => node.over = self.parse_at_list(),
-                "because" | "reason" => node.because = self.parse_at_string_value(),
-                "revisit_if" | "revisit-if" => node.revisit_if = self.parse_at_list(),
-                _ => {
-                    self.skip_at_value();
+        self.parse_annotation_block("decision", |p, key| {
+            match key {
+                "chose" => node.chose = p.parse_at_string_value(),
+                "because" | "reason" => node.because = p.parse_at_string_value(),
+                "over" => {
+                    node.over = p.parse_at_list();
+                    return AT_LIST;
                 }
+                "revisit_if" | "revisit-if" => {
+                    node.revisit_if = p.parse_at_list();
+                    return AT_LIST;
+                }
+                _ => return None,
             }
-            self.skip_newlines();
-        }
-        if matches!(self.peek(), Token::RBrace(_)) {
-            self.advance();
-        }
+            AT_STRING
+        });
         node
     }
 
@@ -3742,6 +3929,7 @@ impl Parser {
         if !matches!(self.peek(), Token::LBracket(_)) {
             return Vec::new();
         }
+        let (open_line, open_col) = self.current_location();
         self.advance(); // consume [
 
         let mut items = Vec::new();
@@ -3772,6 +3960,16 @@ impl Parser {
 
         if matches!(self.peek(), Token::RBracket(_)) {
             self.advance(); // consume ]
+        } else {
+            let (line, col) = self.current_location();
+            self.errors.push(ParseError::Expected {
+                line,
+                col,
+                expected: format!(
+                    "`]` to close the list opened at line {open_line}, column {open_col}"
+                ),
+                found: self.peek().describe(),
+            });
         }
         items
     }
@@ -3788,6 +3986,11 @@ impl Parser {
             Token::Ident(_, _) => self.parse_at_qualified_ident(),
             _ => String::new(),
         }
+    }
+
+    /// [`Self::parse_at_string_value`], with an empty string as `None`.
+    fn parse_at_optional_string(&mut self) -> Option<String> {
+        Some(self.parse_at_string_value()).filter(|s| !s.is_empty())
     }
 
     /// Read a qualified identifier for annotation values.
@@ -3873,46 +4076,25 @@ impl Parser {
         if !matches!(self.peek(), Token::LBrace(_)) {
             return WipNode::default();
         }
-        self.advance(); // consume {
 
         let mut wip = WipNode::default();
-        self.skip_newlines();
-
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
-            let key = self.read_annotation_key();
-            if key.is_empty() {
-                break;
-            }
-            if matches!(self.peek(), Token::Colon(_)) {
-                self.advance();
-            }
-            match key.as_str() {
+        self.parse_annotation_block("wip", |p, key| {
+            match key {
                 "intent" => {
-                    wip.intent = self.parse_at_string_value();
+                    wip.intent = p.parse_at_string_value();
+                    return AT_STRING;
                 }
                 "started_by" | "started-by" => {
-                    let s = self.parse_at_string_value();
-                    wip.started_by = if s.is_empty() { None } else { Some(s) };
+                    wip.started_by = p.parse_at_optional_string();
+                    return AT_STRING;
                 }
-                "done" => {
-                    wip.done = self.parse_at_list();
-                }
-                "todo" => {
-                    wip.todo = self.parse_at_list();
-                }
-                "unresolved" => {
-                    wip.unresolved = self.parse_at_list();
-                }
-                _ => {
-                    self.skip_at_value();
-                }
+                "done" => wip.done = p.parse_at_list(),
+                "todo" => wip.todo = p.parse_at_list(),
+                "unresolved" => wip.unresolved = p.parse_at_list(),
+                _ => return None,
             }
-            self.skip_newlines();
-        }
-
-        if matches!(self.peek(), Token::RBrace(_)) {
-            self.advance();
-        }
+            AT_LIST
+        });
         wip
     }
 
@@ -3922,68 +4104,61 @@ impl Parser {
         if !matches!(self.peek(), Token::LBrace(_)) {
             return TemporaryNode::default();
         }
-        self.advance(); // consume {
 
         let mut tmp = TemporaryNode::default();
-        self.skip_newlines();
-
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
-            let key = self.read_annotation_key();
-            if key.is_empty() {
-                break;
+        self.parse_annotation_block("temporary", |p, key| {
+            match key {
+                "reason" => tmp.reason = p.parse_at_string_value(),
+                "expires_when" | "expires-when" => tmp.expires_when = p.parse_at_optional_string(),
+                "owner" => tmp.owner = p.parse_at_optional_string(),
+                "added" => tmp.added = p.parse_at_optional_string(),
+                _ => return None,
             }
-            if matches!(self.peek(), Token::Colon(_)) {
-                self.advance();
-            }
-            match key.as_str() {
-                "reason" => {
-                    tmp.reason = self.parse_at_string_value();
-                }
-                "expires_when" | "expires-when" => {
-                    let s = self.parse_at_string_value();
-                    tmp.expires_when = if s.is_empty() { None } else { Some(s) };
-                }
-                "owner" => {
-                    let s = self.parse_at_string_value();
-                    tmp.owner = if s.is_empty() { None } else { Some(s) };
-                }
-                "added" => {
-                    let s = self.parse_at_string_value();
-                    tmp.added = if s.is_empty() { None } else { Some(s) };
-                }
-                _ => {
-                    self.skip_at_value();
-                }
-            }
-            self.skip_newlines();
-        }
-
-        if matches!(self.peek(), Token::RBrace(_)) {
-            self.advance();
-        }
+            AT_STRING
+        });
         tmp
     }
 
-    /// Parse `{ Variant: likely, ... }` — a weighted-errors block.
+    /// Parse `{ Variant: likely, ... }` — a weighted-errors block. A variant
+    /// alone (`{ Timeout, BadJump }`) is `possible`.
     fn parse_weighted_errors(&mut self) -> Vec<WeightedError> {
         if !matches!(self.peek(), Token::LBrace(_)) {
             return Vec::new();
         }
-        self.advance(); // consume {
+        let block = self.open_annotation_block("errors");
 
         let mut items = Vec::new();
-        self.skip_newlines();
-
-        while !matches!(self.peek(), Token::RBrace(_)) && !matches!(self.peek(), Token::EOF(_)) {
-            let variant = self.read_annotation_key();
-            if variant.is_empty() {
-                break;
-            }
-            if matches!(self.peek(), Token::Colon(_)) {
-                self.advance();
-            }
-            self.skip_newlines();
-            let likelihood_str = self.read_annotation_key();
+        while let Some((variant, colon)) = self.annotation_key(&block) {
+            let likelihood_str = if colon {
+                self.skip_newlines();
+                self.read_annotation_key()
+            } else {
+                match self.peek() {
+                    Token::Ident(s, _) if matches!(s.as_str(), "likely" | "possible" | "rare") => {
+                        self.read_annotation_key()
+                    }
+                    Token::Comma(_)
+                    | Token::Newline(_)
+                    | Token::Comment(..)
+                    | Token::RBrace(_)
+                    | Token::EOF(_) => String::new(),
+                    _ => {
+                        let (line, col) = self.current_location();
+                        self.errors.push(ParseError::Expected {
+                            line,
+                            col,
+                            expected: format!(
+                                "`:` and a likelihood after `{variant}` in the `@errors` block \
+                                 opened at line {}, column {}",
+                                block.line, block.col
+                            ),
+                            found: self.peek().describe(),
+                        });
+                        self.leave_annotation_block();
+                        break;
+                    }
+                }
+            };
             let likelihood = match likelihood_str.as_str() {
                 "likely" => ErrorLikelihood::Likely,
                 "possible" => ErrorLikelihood::Possible,
@@ -3994,15 +4169,7 @@ impl Parser {
                 variant,
                 likelihood,
             });
-            self.skip_newlines();
-            if matches!(self.peek(), Token::Comma(_)) {
-                self.advance();
-                self.skip_newlines();
-            }
-        }
-
-        if matches!(self.peek(), Token::RBrace(_)) {
-            self.advance();
+            self.annotation_separator();
         }
         items
     }
@@ -4145,8 +4312,17 @@ impl Parser {
                     }
                 }
             }
-            Token::Ident(_, _) => {
+            Token::Bool(_, _) | Token::Null(_) => {
                 self.advance();
+            }
+            Token::Minus(_)
+                if matches!(self.peek_ahead(1), Token::Int(_, _) | Token::Float(_, _)) =>
+            {
+                self.advance();
+                self.advance();
+            }
+            Token::Ident(_, _) => {
+                self.parse_at_qualified_ident();
             }
             _ => {}
         }

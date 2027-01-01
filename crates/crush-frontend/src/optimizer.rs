@@ -5,6 +5,9 @@ pub struct Optimizer;
 
 impl Optimizer {
     pub fn optimize(program: &mut Program) {
+        // Folding `if true { … }` moves a block's statements into the block
+        // around it, so names must already say which binding they mean (#634).
+        crate::scoping::resolve(program);
         for func in program.functions.values_mut() {
             Self::optimize_function(func);
         }
@@ -627,9 +630,7 @@ impl Optimizer {
                     out.insert(name.clone());
                 }
                 Statement::LangBlock { meta, .. } => {
-                    for var in crate::semantics::polyglot_outputs(meta) {
-                        out.insert(var);
-                    }
+                    out.extend(crate::scoping::stored_outputs(meta));
                 }
                 Statement::If {
                     then_body,

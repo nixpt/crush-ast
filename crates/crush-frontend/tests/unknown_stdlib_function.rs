@@ -28,7 +28,7 @@ fn unknown_stdlib_function_is_a_compile_error_with_a_suggestion() {
     let text = error_of("fn main() {\n    print(collections.has_key({\"a\": 1}, \"a\"))\n}\n");
     assert_eq!(
         text,
-        "unknown function `collections.has_key`; did you mean `collections.keys`?"
+        "unknown function `collections.has_key`; did you mean `has_key(map, key)`?"
     );
 }
 
