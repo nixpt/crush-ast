@@ -16,6 +16,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
   identity, a result longer than node's limit is refused before it is built, and an optional
   argument that is `null` or `undefined` is refused where JS treats the two differently.
+- fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
+  lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
+  the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
 - fix(go): `for i := range xs` is refused. It gave the elements, where Go gives the indices; write
   `for i := 0; i < len(xs); i++`.
 - fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
