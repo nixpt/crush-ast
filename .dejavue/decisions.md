@@ -1562,6 +1562,13 @@ Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known
 Author type: agent
 
 
+
+## 2026-12-31T23:29:11+00:00 — CRUSH-805: vendor zshrs-parse 0.10.9 into crush-lang-zsh (#831)
+
+Reason:
+Every zshrs-parse release on crates.io is yanked (max_version 0.0.0), so a fresh resolve of zshrs-parse = "0.10" fails and crush-lang-zsh can never be published. Upstream now ships the parser only inside the full zshrs shell crate. The 0.10.9 source (MIT, ~7.7k lines, serde only) is vendored as the private module crush-lang-zsh/src/zshrs_parse/, byte-for-byte except crate:: paths, so a diff against upstream stays readable. A module, not a new crate, so there is no extra crate to name and first-publish.
+
+Artifacts: crates/crush-lang-zsh/src/zshrs_parse/mod.rs
 ## 2026-12-23T21:10:00-06:00 — [ARCHITECTURAL] [ADOPTED] Block scope is resolved by renaming in crush-frontend, before the optimizer; engines keep name-keyed locals (#634 / CRUSH-771)
 
 Reason:
@@ -1590,6 +1597,13 @@ Artifacts: crates/crush-vm-py/Cargo.toml
 Author type: agent
 
 Rejected alternatives:
+- **depend on zshrs 0.13 instead**: a whole shell (Cranelift JIT via fusevm, tokio, rusqlite, ~50 deps) for a parser, and the parser API is internal there
+- **a separate vendored workspace crate**: another never-published crate needing a manual first publish, and it can't keep the zshrs-parse name
+- **drop or feature-gate crush-lang-zsh**: loses a working walker (270-case shell oracle)
+
+Outcome:
+Fresh cargo generate-lockfile resolves; crush-lang-zsh tests, clippy -D warnings and a live zsh_walker → crush-run run pass
+
 - **Scoped slots in the VM (enter/leave block opcodes)**: a CVM1 change to repeat in six engines for what is a naming problem.
 - **Rename in the parser**: rendered source, extracted symbols and type errors would show storage names instead of the author's.
 - **Rename every nested binding**: churns the CASM and debugger names of every program for no change in behaviour.

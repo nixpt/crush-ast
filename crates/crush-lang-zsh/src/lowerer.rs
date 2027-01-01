@@ -13,13 +13,13 @@
 //! `untokenize`, which drops the quote markers — which is why zsh expanded
 //! `$x` inside single quotes.)
 
+use crate::zshrs_parse::lexer::untokenize;
+use crate::zshrs_parse::parser::*;
 use crush_cast::Program;
 use crush_walker_core::LowerCtx;
 use crush_walker_core::shell::{
     self, AndOr, Assign, Cmd, Dialect, List, Pipeline, Redir, RedirKind, Word,
 };
-use zshrs_parse::lexer::untokenize;
-use zshrs_parse::parser::*;
 
 pub fn lower_program(program: &ZshProgram, _ctx: &LowerCtx) -> anyhow::Result<Program> {
     shell::lower_script(Dialect::Zsh, &list(program, 0))

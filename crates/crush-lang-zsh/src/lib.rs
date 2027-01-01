@@ -1,6 +1,7 @@
 pub mod analyzer;
 pub mod lowerer;
 pub mod parser;
+pub(crate) mod zshrs_parse;
 
 use crush_cast::Program;
 use crush_walker_core::{FeatureReport, Frontend, LowerCtx};
@@ -23,14 +24,14 @@ impl Frontend for ZshFrontend {
 
     fn analyze(&self, ast: &Box<dyn Any>) -> anyhow::Result<FeatureReport> {
         let (_, program) = ast
-            .downcast_ref::<(String, zshrs_parse::parser::ZshProgram)>()
+            .downcast_ref::<(String, crate::zshrs_parse::parser::ZshProgram)>()
             .ok_or_else(|| anyhow::anyhow!("expected (String, ZshProgram)"))?;
         Ok(analyzer::analyze_program(program))
     }
 
     fn lower(&self, ast: Box<dyn Any>) -> anyhow::Result<Program> {
         let (source, program) = *ast
-            .downcast::<(String, zshrs_parse::parser::ZshProgram)>()
+            .downcast::<(String, crate::zshrs_parse::parser::ZshProgram)>()
             .map_err(|_| anyhow::anyhow!("expected (String, ZshProgram)"))?;
         let ctx = LowerCtx::new(&source, "<crush>", "zsh");
         lowerer::lower_program(&program, &ctx)
