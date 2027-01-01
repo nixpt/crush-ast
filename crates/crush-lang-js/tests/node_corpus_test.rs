@@ -101,6 +101,10 @@ const KNOWN_LOUD: &[(&str, &str)] = &[
         "out of scope: classes (CRUSH-251 object model)",
     ),
     (
+        "class_truthiness",
+        "out of scope: classes (CRUSH-251 object model)",
+    ),
+    (
         "ctrl_finally",
         "CRUSH-zorro-7: `try … finally` is not supported by the JS walker yet",
     ),
@@ -275,6 +279,10 @@ const BOA_FIXED: &[(&str, &str)] = &[
         "class fields (D7 injection) on COSM (CRUSH-277)",
     ),
     ("class_static", "static members on COSM (CRUSH-277)"),
+    (
+        "class_truthiness",
+        "classes, `new` and `this` on COSM (CRUSH-277)",
+    ),
     (
         "arr_push_loop_multi",
         "`push(a, b, …)` evaluates the arguments, then pushes each",
