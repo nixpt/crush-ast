@@ -16,6 +16,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
   identity, a result longer than node's limit is refused before it is built, and an optional
   argument that is `null` or `undefined` is refused where JS treats the two differently.
+- fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
+  `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
+  the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
+  function still works as `m.len(x)` from another file, inside its own module, as a value and in
+  `spawn`; a variable of the name is still called. An imported module's `len(xs)` is no longer
+  checked against the entry file's `fn len`.
 - fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
   `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
   used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
