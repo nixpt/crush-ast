@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- ci(artifacts): `buckets_ref` needs a branch, a tag or a full commit SHA, and a short SHA is refused in
+  `Validate tag` with the reason; `actions/checkout` read the short `bb3694b` as a branch name (CRUSH-806).
 - ci(artifacts): `artifacts.yml` takes a `buckets_ref` input to build a tag against the buckets commit its
   `Cargo.lock` was made with, and the root `Cargo.lock` is refreshed for buckets f15c778 (`ring`). v0.17.0's
   binaries failed to build with `--locked` after buckets moved (CRUSH-806).
