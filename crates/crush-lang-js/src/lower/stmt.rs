@@ -2061,6 +2061,7 @@ impl Lower<'_> {
                 Expression::Call(c) => {
                     self.call(c.function(), c.args(), true, Some(p.span()), meta.clone())?
                 }
+                Expression::Assign(a) => self.assign_stmt(a, Some(p.span()), meta.clone())?,
                 _ => self.expr(p)?,
             };
             out.push(CastStmt::ExprStmt { expr, meta });
