@@ -16,6 +16,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
   identity, a result longer than node's limit is refused before it is built, and an optional
   argument that is `null` or `undefined` is refused where JS treats the two differently.
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
 - fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
   `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
   the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
