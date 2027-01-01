@@ -1411,11 +1411,9 @@ mod tests {
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 
         let p = prog(&[(FastOp::NewStruct, 3, 0)]);
+        // A struct is not a map (#855).
         assert!(matches!(run_fastvm(&p), FastYield::Error(_)));
-        assert_eq!(
-            run_jit_compiled(&p),
-            FastYield::Finished(Some(RuntimeValue::Null))
-        );
+        assert!(matches!(run_jit_compiled(&p), FastYield::Error(_)));
     }
 
     #[test]
