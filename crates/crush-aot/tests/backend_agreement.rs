@@ -862,3 +862,37 @@ fn io_eprint_goes_to_stderr_on_both_backends() {
         );
     }
 }
+
+/// `len` of a value that has no length is an error on every engine. AOT gave
+/// 0 and the JIT null (#855). The operand goes through an untyped parameter,
+/// because the checker refuses `len(5)`.
+#[test]
+fn len_of_a_value_without_a_length_fails_everywhere() {
+    for (name, value) in [
+        ("len_int", "5"),
+        ("len_float", "1.5"),
+        ("len_bool", "true"),
+        ("len_null", "null"),
+    ] {
+        expect_error_everywhere(
+            &format!("fn f(x) {{ return len(x) }}\nfn main() {{ return f({value}) }}\n"),
+            // The JIT reports every type error as a bare error flag.
+            None,
+            name,
+        );
+    }
+}
+
+/// A struct is not a map: `len` of one is an error on both VMs, FastVM and the
+/// JIT (#855). AOT compiles a struct to its map type, so it can't tell yet.
+#[test]
+fn len_of_a_struct_fails_on_the_jit_too() {
+    let program = compile(
+        "struct P { x: int, y: int }\nfn main() { let p = P { x: 1, y: 2 }\n return len(p) }\n",
+    );
+    for (engine, o) in run_on_every_engine(&program, "len_struct") {
+        if !engine.starts_with("aot") {
+            assert!(o.is_err(), "{engine}: {o:?}");
+        }
+    }
+}
