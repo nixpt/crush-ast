@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-01
+
 - ci(release): every merge to main is versioned again, in CI (CRUSH-806). `release.yml` runs the new
   `scripts/bump-version.py`: patch by default, minor (the `vX.Y.0` release cut) for a PR labelled
   `release:minor`. It also moves crush-vm-py, the renamed `crush-walker-core-no-tree-sitter` pin and
@@ -98,6 +100,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
   used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
   neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
   too. Keys on one line may be separated by commas in every block, as in `@module`.
+
+- fix(frontend): block-scoped let, calls across lines, map-probe hint (#634, #627, #626; CRUSH-771)
 
 ## [0.16.27] - 2027-01-01
 
