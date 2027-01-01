@@ -1586,3 +1586,17 @@ Author type: agent
 Rejected alternatives:
 - **set the version by hand in this change**: it would be behind again at the merge that lands it
 - **have the bump run scripts/check-python-versions.py**: runs a script from the pull request on the merger's machine
+
+## 2027-01-01T00:00:00+00:00 — CRUSH-806: the version bump runs in CI, from a script written for crush-ast only
+
+Reason:
+The bump only happened when a maintainer merged with the local merge tool; GitHub's merge button skipped it, and v0.16.9 through v0.16.26 were never tagged. crush-ast is public, so Actions minutes are free and running the bump on every push to main costs nothing. The script is crush-ast's own rather than a copy of the shared multi-repo one: the shared one missed the renamed `crush-walker-core` dependency and crush-vm-py's `follow-workspace`, and a vendored copy with local patches drifts. The ruleset on main only refuses deletion and non-fast-forward pushes, so the workflow can push the bump commit; a refused push means main moved, and the job retries on the new main.
+
+Artifacts: scripts/bump-version.py, .github/workflows/release.yml
+
+Author type: agent
+
+Rejected alternatives:
+- **vendor the shared bump-version script with local patches**: two bugs to carry, and the copy drifts from the shared one
+- **bump inside each PR**: every open PR would conflict on Cargo.toml after each merge
+- **a release:major label**: 1.0.0 should be cut on purpose, by a manual workflow run

@@ -1,19 +1,20 @@
 # Releasing crush-ast
 
 A checklist for cutting a minor (or major) release, `vX.Y.0`. Patch versions are not releases: every merged
-PR bumps the workspace by +0.0.1 and tags it, and those tags build and publish nothing.
+PR bumps the workspace by +0.0.1 and tags it (`.github/workflows/release.yml`, CRUSH-806), and those tags
+build and publish nothing.
 
 Roles: the **release lead** prepares the release PR and runs the checks; the **reviewer** reviews it on its
 exact head; the **maintainer** merges it and owns everything that goes outside the repository.
 
 ## What a release tag does
 
-Merging the release PR with a minor/major bump pushes tag `vX.Y.0`. The tag starts one workflow; publishing
-is a separate step that a maintainer starts by hand:
+Merging the release PR, labelled `release:minor`, makes `release.yml` bump the minor version and push tag
+`vX.Y.0`, then start one workflow for it; publishing is a separate step that a maintainer starts by hand:
 
 | workflow | started by | does | re-run |
 |---|---|---|---|
-| `artifacts.yml` | the `vX.Y.0` tag push | builds the Linux CLI archive and the `crush-web` browser package, attaches them and `SHA256SUMS` to the GitHub Release | `gh workflow run artifacts.yml --ref main -f tag=vX.Y.0` |
+| `artifacts.yml` | `release.yml`, right after it pushes the `vX.Y.0` tag (a tag pushed by a workflow starts nothing by itself) | builds the Linux CLI archive and the `crush-web` browser package, attaches them and `SHA256SUMS` to the GitHub Release | `gh workflow run artifacts.yml --ref main -f tag=vX.Y.0` |
 | `publish.yml` | a maintainer, by dispatch, after step 4; runs only once the maintainer approves it in the `crates-io` environment | publishes every already-published workspace crate to crates.io, dependencies first | safe: versions already on crates.io are skipped |
 
 **crates.io versions are permanent.** A tag never publishes by itself; nothing reaches crates.io until a
@@ -66,7 +67,12 @@ Run every check on the exact head that will be merged. If the head moves, run th
 
 ## 3. Tag
 
-- [ ] The maintainer merges the release PR with the minor/major bump; the tag `vX.Y.0` is pushed by that merge.
+- [ ] The release PR carries the `release:minor` label before it is merged (or, with no PR to merge, the
+      maintainer runs `gh workflow run release.yml --ref main -f bump=minor`).
+- [ ] The maintainer merges the release PR; `release.yml` bumps, tags `vX.Y.0` and starts `artifacts.yml`:
+      ```sh
+      gh run list --workflow release.yml -L 1
+      ```
 - [ ] Watch `release-artifacts` to the end:
       ```sh
       gh run list --workflow artifacts.yml -L 1

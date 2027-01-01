@@ -6,9 +6,10 @@ name: release-artifacts
 # releases were marked pre-release and never latest).
 #
 # Trigger design (captain, 2026-12-21): release tags only, never patch tags.
-#   * push of a tag vX.Y.0 (merge-bump --bump minor/major pushes it with a
-#     real user's credentials, so the push event does start this workflow).
-#     merge-bump's +0.0.1 patch tags build nothing.
+#   * push of a tag vX.Y.0 pushed with a real user's credentials. release.yml
+#     (CRUSH-806) pushes its tags with GITHUB_TOKEN, which starts no workflow,
+#     so after a vX.Y.0 bump it dispatches this workflow itself (below).
+#     Its +0.0.1 patch tags build nothing.
 #   * workflow_dispatch with a `tag` input: rebuild a release tag whose upload
 #     failed, or backfill one: `gh workflow run artifacts.yml --ref main -f tag=v0.14.0`.
 #   * workflow_dispatch with dry_run=true: build, package and smoke-test the

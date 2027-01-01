@@ -108,11 +108,16 @@ being merged, not accepted on the agent's own "it works" report. PRs are
 expected to show the same discipline — paste the actual compile+run output
 in the PR description, not just "tests pass."
 
-Versioning happens at merge time: the maintainers' merge tooling bumps
-`[workspace.package] version` by +0.0.1 for every merged PR, tags `vX.Y.Z` on
-the merge commit and appends a CHANGELOG entry. A release is a merge cut as a
-minor (or major) bump, tagged `vX.Y.0`. **Never hand-edit the version in
-`Cargo.toml`.**
+Versioning happens after the merge, in CI (CRUSH-806): on every push to main,
+`.github/workflows/release.yml` runs `scripts/bump-version.py`, which bumps
+`[workspace.package] version` by +0.0.1 (with every member pin, crush-vm-py and
+the three `Cargo.lock` files), adds a CHANGELOG section listing the merged PR
+titles, commits `chore(release): vX.Y.Z [skip ci]` onto main and tags that
+commit `vX.Y.Z`. A release is a merge whose PR carries the `release:minor`
+label: the bump is minor and the tag `vX.Y.0`, and that section also takes the
+hand-written `[Unreleased]` entries. 1.0.0 is cut only on purpose, by running
+the workflow by hand with `major`. Merge with GitHub's button as usual; no
+local merge tool is needed. **Never hand-edit the version in `Cargo.toml`.**
 
 ### Releases and prebuilt artifacts (CRUSH-342)
 
