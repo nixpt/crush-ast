@@ -16,6 +16,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
   identity, a result longer than node's limit is refused before it is built, and an optional
   argument that is `null` or `undefined` is refused where JS treats the two differently.
+- fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
 - fix(js): a syntax error in a JS/TS file is refused with its line and column. The parser recovers from many
   errors, and what it recovered ran: `const n: number = 7; console.log(n)` in a `.js` file printed `null`.
   A `.js` file that isn't a valid module may still be a CommonJS script (top-level `return`, `010`), as in

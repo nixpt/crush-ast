@@ -882,6 +882,9 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
                 return Err(unsupported("`try … finally`"));
             }
             let body = stmts_to_vec(&block.stmts, ctx)?;
+            // `catch {}` binds nothing, but `TryCatch` stores the error
+            // somewhere: a name the source can't have meant (it was `err`).
+            let unbound = format!("__catch_{}", span.lo.0);
             let (error_var, handler_body) = match handler {
                 Some(catch) => {
                     let var = catch
@@ -889,10 +892,10 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
                         .as_ref()
                         .map(pat_to_name)
                         .transpose()?
-                        .unwrap_or_else(|| "err".to_string());
+                        .unwrap_or(unbound);
                     (var, stmts_to_vec(&catch.body.stmts, ctx)?)
                 }
-                None => ("err".to_string(), vec![]),
+                None => (unbound, vec![]),
             };
             Statement::TryCatch {
                 body,
