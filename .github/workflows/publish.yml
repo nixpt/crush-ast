@@ -44,6 +44,10 @@ on:
         description: "Only prove the crates.io Trusted Publishing exchange works (no publish)"
         type: boolean
         default: false
+      buckets_ref:
+        description: "nixpt/buckets branch, tag or FULL 40-character commit SHA to load the workspace with (default: its main). Use the one the tag was made with when buckets has moved since (v0.17.0: bb3694ba93ce617c5e8205073e41f266a9d369e2). A short SHA is refused"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -63,6 +67,16 @@ jobs:
       # the tag to publish: the dispatch input (empty is refused below)
       RELEASE_TAG: ${{ inputs.tag }}
     steps:
+      # Same check as artifacts.yml: actions/checkout reads a short SHA as a branch name.
+      - name: buckets_ref is a branch, a tag or a full commit SHA
+        if: inputs.buckets_ref != ''
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
+        run: |
+          if [[ "$BUCKETS_REF" =~ ^[0-9a-f]{7,39}$ ]]; then
+            echo "::error::buckets_ref '$BUCKETS_REF' looks like a short commit SHA; give the full 40 characters (git rev-parse $BUCKETS_REF)"
+            exit 1
+          fi
       - name: refuse anything but a release tag
         if: inputs.verify_auth != true
         run: |
@@ -82,6 +96,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: nixpt/buckets
+          # A tag needs the buckets it was made with: v0.17.0 requires crush-buckets ^0.1.0,
+          # and buckets' main is 0.2.0, so cargo cannot load that tag's workspace (CRUSH-806).
+          ref: ${{ inputs.buckets_ref || '' }}
           path: buckets
       - run: mv buckets ..
 
