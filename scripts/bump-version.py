@@ -30,8 +30,9 @@ What it does:
      into the new section as well.
   5. Checks its own work: no member pin may be left on another version, and when
      cargo and the sibling ../buckets checkout are there, `cargo metadata
-     --locked --offline` must accept every lock file. Any failure stops it
-     before the commit.
+     --locked` must accept every lock file. Not --offline: a fresh CI runner
+     has no registry cache, and offline resolution then fails on any crates.io
+     dependency (the first run after #879). Any failure stops it before the commit.
   6. Commits `chore(release): vX.Y.Z [skip ci]`, tags that commit vX.Y.Z, then
      pushes the commit and, only once the commit is on origin, the tag. A
      refused push (main moved meanwhile) leaves no tag on origin and exits 3, so
@@ -226,7 +227,7 @@ def verify(names: set[str], new: str, manifests: list[Path]) -> None:
         log("no cargo or no ../buckets: skipping the `cargo metadata --locked` check")
         return
     for d in ["."] + tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"].get("exclude", []):
-        r = subprocess.run(["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
+        r = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1",
                             "--manifest-path", str(ROOT / d / "Cargo.toml")], capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"cargo refuses {d}/Cargo.lock after the bump:\n{r.stderr.strip()[-2000:]}")
