@@ -26,6 +26,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
   many parameters a function value declares.
 - fix(vm): `a[i] = p` and `a.push(p)` store a struct or class instance itself. They stored a copy as
   a plain map, which lost its methods and later changes.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
 
 ## [0.16.8] - 2026-12-31
 
