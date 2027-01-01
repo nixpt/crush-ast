@@ -14,6 +14,12 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
   lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
   the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
+- fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
+  `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
+  the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
+  function still works as `m.len(x)` from another file, inside its own module, as a value and in
+  `spawn`; a variable of the name is still called. An imported module's `len(xs)` is no longer
+  checked against the entry file's `fn len`.
 - fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
   `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
   used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
