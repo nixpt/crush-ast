@@ -1546,6 +1546,16 @@ Reason:
 The semantic checker gave `let` block scope while every engine keyed a function's locals by name, so an inner `let x` and an outer `x` shared a slot and the program was silently wrong. `crush-frontend/src/scoping.rs` gives a nested binding a storage name of its own (`x__2`) when its name has a second meaning in the function (an outer binding, a function, a module, or a closure capture in another block). One pass covers the scheduler, PortableVm, FastVM, JIT, AOT Rust and AOT C with no change to any of them, and a program with no such clash compiles to the same CASM as before. It must run before the optimizer, which splices the body of `if true { … }` into the enclosing block and so erases the scope. Only functions the Crush parser produced are resolved: walkers lower their own languages' scoping, and Python and JS `var` names are meant to outlive a block. The Rust walker set the precedent (CRUSH-xps-6).
 
 Artifacts: crates/crush-frontend/src/scoping.rs, crates/crush-frontend/src/import_system.rs, crates/crush-frontend/src/optimizer.rs, crates/crush-frontend/src/compiler.rs
+## 2026-12-31T14:01:46-06:00 — CRUSH-803: compile analyses share one JSON form per function; the scheduler step loop builds no values it doesn't use
+
+Reason:
+`casm_to_vm_named` rebuilt the set of every function name for every function, so compile time grew with the square of the function count. Each top-level function body is now serialized to JSON once and walked by both `rebound_names_json` and the function-scope analysis, and `boxed_names` walks its JSON as is instead of round-tripping it through `Vec<Statement>` (a body with a non-finite float no longer looks empty to it; such a literal is still refused, it has no CASM form). In the scheduler, the per-step path builds no `VmError` unless one is returned, reads instruction sizes from a table, passes the run's fixed context as one `StepCtx`, and resolves `CALL` targets once per run. String `+` extends an owned left operand in place (`arithmetic::concat_values`), with the same text as `as_text`.
+
+Artifacts: crates/crush-lang-sdk/src/compile.rs, crates/crush-frontend/src/compiler.rs, crates/crush-vm/src/scheduler.rs, crates/crush-vm/src/bytecode.rs, crates/crush-vm/src/arithmetic.rs
+
+Author type: agent
+
+
 
 
 ## 2026-12-31T14:05:14-06:00 — CRUSH-482: crush-vm-py opts in to the merge-time version bump through package.metadata

@@ -82,6 +82,10 @@ pub enum VmError {
     BadIndex(&'static str),
     #[error("division by zero")]
     DivByZero,
+    /// `VEC_ADD` / `VEC_DOT` / `MAT_MUL` on operands with no exact result: an
+    /// element that isn't a number, or lengths that don't match.
+    #[error("{op}: {detail}")]
+    VectorOp { op: &'static str, detail: String },
     #[error("arithmetic overflow")]
     ArithmeticOverflow,
     #[error("capability not declared in manifest: {0}")]
@@ -285,6 +289,7 @@ impl VmError {
                 | VmError::ArrayBounds { .. }
                 | VmError::BadIndex(_)
                 | VmError::DivByZero
+                | VmError::VectorOp { .. }
                 | VmError::ArithmeticOverflow
                 | VmError::CapArity { .. }
                 | VmError::CapTimedOut { .. }

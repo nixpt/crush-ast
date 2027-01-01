@@ -273,6 +273,18 @@ fn arr_set_method_call_sets_index_in_order() {
 }
 
 #[test]
+fn arr_set_call_leaves_the_container() {
+    // `arr_set(xs, i, v)` gives the container back. AOT left nothing, so the
+    // next pop took a value of the expression around the call.
+    expect_print_everywhere("let xs = [1, 2]; print(len(arr_set(xs, 0, 5)));", 2);
+    expect_print_everywhere("let xs = [1]; print(10 + len(arr_set(xs, 0, 5)));", 11);
+    expect_print_everywhere(
+        "let xs = [1]; let ys = arr_set(xs, 0, 5); ys[0] = 6; print(xs[0]);",
+        6,
+    );
+}
+
+#[test]
 fn push_method_call_appends_in_order() {
     // `push` takes one value; `xs.push(5)` reaches array_push as (xs, 5).
     expect_print_everywhere("let xs = [1]; xs.push(5); print(len(xs));", 2);
@@ -848,5 +860,39 @@ fn io_eprint_goes_to_stderr_on_both_backends() {
             stderr.contains("diag 1\n"),
             "{backend}: io.eprint missing from stderr: {stderr:?}"
         );
+    }
+}
+
+/// `len` of a value that has no length is an error on every engine. AOT gave
+/// 0 and the JIT null (#855). The operand goes through an untyped parameter,
+/// because the checker refuses `len(5)`.
+#[test]
+fn len_of_a_value_without_a_length_fails_everywhere() {
+    for (name, value) in [
+        ("len_int", "5"),
+        ("len_float", "1.5"),
+        ("len_bool", "true"),
+        ("len_null", "null"),
+    ] {
+        expect_error_everywhere(
+            &format!("fn f(x) {{ return len(x) }}\nfn main() {{ return f({value}) }}\n"),
+            // The JIT reports every type error as a bare error flag.
+            None,
+            name,
+        );
+    }
+}
+
+/// A struct is not a map: `len` of one is an error on both VMs, FastVM and the
+/// JIT (#855). AOT compiles a struct to its map type, so it can't tell yet.
+#[test]
+fn len_of_a_struct_fails_on_the_jit_too() {
+    let program = compile(
+        "struct P { x: int, y: int }\nfn main() { let p = P { x: 1, y: 2 }\n return len(p) }\n",
+    );
+    for (engine, o) in run_on_every_engine(&program, "len_struct") {
+        if !engine.starts_with("aot") {
+            assert!(o.is_err(), "{engine}: {o:?}");
+        }
     }
 }
