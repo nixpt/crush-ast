@@ -979,6 +979,13 @@ impl Parser {
             }
         }
 
+        // An imported file's own functions win over the builtins: the import
+        // resolver gives them names of their own.
+        if !self.module_mode {
+            self.errors
+                .extend(crate::builtin_calls::shadowed_builtin_calls(&functions));
+        }
+
         // Build module manifest from accumulated @module / @invariant / @exhaustive-match-sites
         let manifest = if pending_manifest.is_some()
             || !pending_invariants.is_empty()
