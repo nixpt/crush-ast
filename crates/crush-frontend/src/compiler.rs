@@ -2165,7 +2165,8 @@ impl Compiler {
                     self.compile_expr(&args[0], instrs)?;
                     instrs.push(self.create_instr("len", serde_json::json!({}), meta));
                 } else if function == "parallel_map"
-                    && !self.local_functions.contains("parallel_map")
+                    && (meta.contains_key(crate::import_system::BUILTIN_PROBE_META)
+                        || !self.local_functions.contains("parallel_map"))
                 {
                     // #175: a VM capability (it starts workers); capabilities
                     // take their arguments in order.
