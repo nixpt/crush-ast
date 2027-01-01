@@ -14,6 +14,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
   lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
   the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
 
 ## [0.16.8] - 2026-12-31
 
