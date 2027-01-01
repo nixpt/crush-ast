@@ -25,7 +25,8 @@ Found while feeding malformed input to `crushc`:
 - **Accepted but malformed:** `fn f() -> { }`, `let x: = 1`, `try { } catch { }`,
   `"a" "b"`, `print(1) print(2)` on one line, `capability x`.
 - **Duplicates:** a second `fn f`/`struct P` silently replaces the first
-  (`functions.insert`, `parser/mod.rs:~389`); `fn f(a, a)` accepted; user-defined
+  (`functions.insert`, `parser/mod.rs:~389`); `fn f(a, a)` accepted (all three
+  **fixed**: `crush-frontend/tests/duplicate_definitions.rs`); user-defined
   `fn len`/`fn print` silently ignored in favour of the builtin.
 - **Unknown string escapes** drop the backslash: `"\q|\0|C:\dir"` → `q|0|C:dir`
   (`lexer.rs:~316`).
