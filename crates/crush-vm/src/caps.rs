@@ -98,6 +98,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             summary: "parallel_map(items, f): f(item) for each item in its own VM (share-nothing), results in order (#175)",
         });
         reg(CapabilitySpec {
+            name: "js.arity",
+            argc: Some(1),
+            returns: true,
+            privileged: false,
+            summary: "js.arity(f): how many parameters the function value f declares; a type error when f isn't one",
+        });
+        reg(CapabilitySpec {
             name: "js.div",
             argc: Some(2),
             returns: true,
@@ -145,6 +152,13 @@ pub fn capabilities() -> &'static HashMap<&'static str, CapabilitySpec> {
             returns: true,
             privileged: false,
             summary: "the line console.log(args...) prints: strings as-is, other values like node's util.inspect",
+        });
+        reg(CapabilitySpec {
+            name: "js.method",
+            argc: None,
+            returns: true,
+            privileged: false,
+            summary: "js.method(name, receiver, args...): a String/Array prototype method without a callback, as node runs it",
         });
         reg(CapabilitySpec {
             name: "conv.text",

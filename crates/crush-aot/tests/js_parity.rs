@@ -33,6 +33,18 @@ mod common;
 /// Rust backend: programs that must stay loud — `(program, why / fixing ticket)`.
 const RUST_LOUD: &[(&str, &str)] = &[
     (
+        "arr_method_instances",
+        "CRUSH-zorro-15: no js.method on AOT (VM only for now)",
+    ),
+    (
+        "arr_methods",
+        "CRUSH-zorro-15: no js.method on AOT (VM only for now)",
+    ),
+    (
+        "str_methods3",
+        "CRUSH-zorro-14: no js.method on AOT (VM only for now)",
+    ),
+    (
         "arr_basic",
         "CRUSH-zorro-15: no indexOf/includes cap in AOT",
     ),
@@ -138,6 +150,16 @@ const RUST_LOUD: &[(&str, &str)] = &[
         "CRUSH-zorro-20: function values (CRUSH-251)",
     ),
     ("fn_closure_let_loop", "closures are VM-only (CRUSH-251)"),
+    ("hof_basic", "callbacks are function values: VM-only (CRUSH-251)"),
+    (
+        "hof_callbacks",
+        "callbacks are function values: VM-only (CRUSH-251)",
+    ),
+    ("hof_sort", "callbacks are function values: VM-only (CRUSH-251)"),
+    (
+        "hof_instances",
+        "callbacks are function values: VM-only (CRUSH-251)",
+    ),
     ("fn_truthiness", "function values are VM-only (CRUSH-251)"),
     (
         "fn_default_param",

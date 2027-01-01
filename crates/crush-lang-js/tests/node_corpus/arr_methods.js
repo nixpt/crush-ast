@@ -1,0 +1,13 @@
+const a = [3, 1, 2];
+console.log(a.indexOf(2), a.indexOf(9), a.lastIndexOf(3), a.includes(1), a.includes('1'), a.indexOf(3, -1));
+console.log([1, [2, [3, null]], null, 'x', true].join(), [1, 2, 3].join(' + '), [].join('-') === '');
+const b = [5, 6, 7, 8, 9];
+console.log(b.slice(1, 3), b.slice(-2), b.slice(3, 1), b.at(0), b.at(-1));
+const removed = b.splice(1, 2, 'p', 'q', 'r');
+console.log(removed, b, b.splice(-1), b, b.splice(2), b);
+const c = [1, 2];
+console.log(c.concat([3, [4]], 5), c.unshift(0, 0.5), c, c.pop(), c.shift(), c);
+const d = [10, 9, 1, 2, 'b', 'a', 100];
+d.sort();
+console.log(d, d.reverse() === d, d);
+console.log([1, 2, 3, 4].fill(0, 1, -1), [1, 2, 3].fill(7));

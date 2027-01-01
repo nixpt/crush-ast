@@ -81,36 +81,36 @@ pub(super) struct HostFns {
 
 // ── CAST building blocks for the helper bodies ─────────────────────
 
-fn meta() -> Meta {
+pub(super) fn meta() -> Meta {
     HashMap::new()
 }
 
-fn var(name: &str) -> CastExpr {
+pub(super) fn var(name: &str) -> CastExpr {
     CastExpr::Var {
         name: name.to_string(),
         meta: meta(),
     }
 }
 
-fn int(value: i64) -> CastExpr {
+pub(super) fn int(value: i64) -> CastExpr {
     CastExpr::IntLiteral {
         value,
         meta: meta(),
     }
 }
 
-fn boolean(value: bool) -> CastExpr {
+pub(super) fn boolean(value: bool) -> CastExpr {
     CastExpr::BoolLiteral {
         value,
         meta: meta(),
     }
 }
 
-fn null() -> CastExpr {
+pub(super) fn null() -> CastExpr {
     CastExpr::NullLiteral { meta: meta() }
 }
 
-fn call(function: &str, args: Vec<CastExpr>) -> CastExpr {
+pub(super) fn call(function: &str, args: Vec<CastExpr>) -> CastExpr {
     CastExpr::Call {
         function: function.to_string(),
         args,
@@ -118,7 +118,7 @@ fn call(function: &str, args: Vec<CastExpr>) -> CastExpr {
     }
 }
 
-fn idx(target: CastExpr, index: CastExpr) -> CastExpr {
+pub(super) fn idx(target: CastExpr, index: CastExpr) -> CastExpr {
     CastExpr::Index {
         target: Box::new(target),
         index: Box::new(index),
@@ -130,7 +130,7 @@ fn at(target: &str, index: i64) -> CastExpr {
     idx(var(target), int(index))
 }
 
-fn binop(operator: &str, left: CastExpr, right: CastExpr) -> CastExpr {
+pub(super) fn binop(operator: &str, left: CastExpr, right: CastExpr) -> CastExpr {
     CastExpr::BinaryOp {
         operator: operator.to_string(),
         left: Box::new(left),
@@ -143,7 +143,7 @@ fn eq(left: CastExpr, right: CastExpr) -> CastExpr {
     js_cap("js.loose_eq", vec![left, right], meta())
 }
 
-fn decl(name: &str, value: CastExpr) -> CastStmt {
+pub(super) fn decl(name: &str, value: CastExpr) -> CastStmt {
     CastStmt::VarDecl {
         name: name.to_string(),
         value,
@@ -152,22 +152,22 @@ fn decl(name: &str, value: CastExpr) -> CastStmt {
     }
 }
 
-fn stmt(expr: CastExpr) -> CastStmt {
+pub(super) fn stmt(expr: CastExpr) -> CastStmt {
     CastStmt::ExprStmt { expr, meta: meta() }
 }
 
-fn assign(name: &str, value: CastExpr) -> CastStmt {
+pub(super) fn assign(name: &str, value: CastExpr) -> CastStmt {
     stmt(call("__crush_assign__", vec![var(name), value]))
 }
 
-fn ret(value: CastExpr) -> CastStmt {
+pub(super) fn ret(value: CastExpr) -> CastStmt {
     CastStmt::Return {
         value: Some(value),
         meta: meta(),
     }
 }
 
-fn if_(condition: CastExpr, then_body: Vec<CastStmt>) -> CastStmt {
+pub(super) fn if_(condition: CastExpr, then_body: Vec<CastStmt>) -> CastStmt {
     CastStmt::If {
         condition,
         then_body,
@@ -176,7 +176,7 @@ fn if_(condition: CastExpr, then_body: Vec<CastStmt>) -> CastStmt {
     }
 }
 
-fn while_(condition: CastExpr, body: Vec<CastStmt>) -> CastStmt {
+pub(super) fn while_(condition: CastExpr, body: Vec<CastStmt>) -> CastStmt {
     CastStmt::While {
         condition: Box::new(condition),
         body,
@@ -184,11 +184,11 @@ fn while_(condition: CastExpr, body: Vec<CastStmt>) -> CastStmt {
     }
 }
 
-fn set_index(target: &str, index: CastExpr, value: CastExpr) -> CastStmt {
+pub(super) fn set_index(target: &str, index: CastExpr, value: CastExpr) -> CastStmt {
     stmt(call("__crush_setindex__", vec![var(target), index, value]))
 }
 
-fn push(target: &str, value: CastExpr) -> CastStmt {
+pub(super) fn push(target: &str, value: CastExpr) -> CastStmt {
     stmt(call("array.push", vec![var(target), value]))
 }
 
@@ -196,7 +196,7 @@ fn pop(target: &str) -> CastStmt {
     stmt(call("array.pop", vec![var(target)]))
 }
 
-fn inc(name: &str) -> CastStmt {
+pub(super) fn inc(name: &str) -> CastStmt {
     assign(name, binop("+", var(name), int(1)))
 }
 
@@ -206,7 +206,7 @@ fn scan(coll: &str, body: Vec<CastStmt>) -> Vec<CastStmt> {
     vec![decl("__i", int(0)), while_(cond, body)]
 }
 
-fn func(params: &[&str], body: Vec<CastStmt>) -> Function {
+pub(super) fn func(params: &[&str], body: Vec<CastStmt>) -> Function {
     Function {
         params: params
             .iter()
@@ -524,6 +524,7 @@ impl<'a> Lower<'a> {
         span: Option<Span>,
         m: Meta,
     ) -> anyhow::Result<CastExpr> {
+        self.host_built = true;
         match args {
             [] => Ok(CastExpr::ArrayLiteral {
                 elements: vec![],

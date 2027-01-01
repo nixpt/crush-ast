@@ -16,6 +16,7 @@ use boa_ast::{Span, Spanned};
 use crush_cast::Expression as CastExpr;
 
 use super::builtins::{self, Lowering};
+use super::hof::Hof;
 use super::scope::{Param, Sig};
 use super::stmt::{comma_parts, unparen};
 use super::{Lower, MemberCall, Meta};
@@ -1497,8 +1498,26 @@ impl Lower<'_> {
                 self.unsupported(format!("`{shown}` with {} argument(s)", args.len()), span)
             );
         }
+        // `sort()` without a comparator is the default order, a callback-free
+        // method; `sort(cmp)` is the helper.
+        let lower = match row.lower {
+            Lowering::Callback(Hof::Sort) if args.is_empty() => Lowering::JsMethod,
+            lower => lower,
+        };
+        if let Lowering::Callback(hof) = lower {
+            return self.hof_method(hof, receiver, args, statement, span, m);
+        }
+        // A Map or Set is an array at run time (CRUSH-288): `concat` would
+        // splice in its entries, where JS appends the collection itself.
+        if row.name == "concat"
+            && let Some(a) = args
+                .iter()
+                .find(|a| self.host_proof(a, Some(a.span())).is_some())
+        {
+            return Err(self.unsupported(format!("`{shown}` of a Map or Set"), Some(a.span())));
+        }
         let args = self.args(args)?;
-        Ok(match row.lower {
+        Ok(match lower {
             Lowering::Cap(name) => CastExpr::CapabilityCall {
                 name: name.to_string(),
                 args,
@@ -1561,8 +1580,90 @@ impl Lower<'_> {
                     }
                 }
             }
+            Lowering::Callback(_) => unreachable!("lowered above"),
+            Lowering::JsMethod => {
+                let Some(recv) = receiver else {
+                    return Err(self.unsupported(format!("`{shown}` without a receiver"), span));
+                };
+                let mut call_args = Vec::with_capacity(args.len() + 2);
+                call_args.push(CastExpr::StringLiteral {
+                    value: row.name.to_string(),
+                    meta: m.clone(),
+                });
+                call_args.push(self.expr(recv)?);
+                call_args.extend(args);
+                js_cap("js.method", call_args, m)
+            }
             Lowering::Planned(_) => unreachable!("refused above"),
         })
+    }
+
+    /// `recv.map(f)` and the other callback methods (CRUSH-zorro-20).
+    fn hof_method(
+        &mut self,
+        hof: Hof,
+        receiver: Option<&Expression>,
+        args: &[Expression],
+        statement: bool,
+        span: Option<Span>,
+        m: Meta,
+    ) -> anyhow::Result<CastExpr> {
+        let name = hof.js_name();
+        let Some(target) = receiver else {
+            return Err(self.unsupported(format!("`{name}()` without a receiver"), span));
+        };
+        if hof == Hof::ForEach {
+            if !statement && (span.is_none() || self.returned_call != span) {
+                return Err(self.unsupported(
+                    "using the result of `.forEach()`, which is `undefined` (CRUSH-zorro-12)",
+                    span,
+                ));
+            }
+            if !self.is_array(target) {
+                self.for_each_uses.push(span);
+            }
+        }
+        let recv = self.expr(target)?;
+        let args = self.args(args)?;
+        Ok(self.hof_call(hof, recv, args, m))
+    }
+
+    /// Is `e` an array whatever happens at run time?
+    pub(super) fn is_array(&self, e: &Expression) -> bool {
+        match unparen(e) {
+            Expression::ArrayLiteral(_) => true,
+            Expression::Identifier(id) => self.const_arrays.contains(&self.resolve(id.sym())),
+            // `x.map(f)` is one of the helpers unless `x` is an instance of a
+            // class, which may have its own `map`.
+            Expression::Call(c) => {
+                let Expression::PropertyAccess(PropertyAccess::Simple(s)) = unparen(c.function())
+                else {
+                    return false;
+                };
+                let PropertyAccessField::Const(method) = s.field() else {
+                    return false;
+                };
+                matches!(
+                    builtins::method(&self.name(method.sym())).map(|r| r.lower),
+                    Some(Lowering::Callback(h)) if h.gives_array()
+                ) && self.is_array(s.target())
+            }
+            _ => false,
+        }
+    }
+
+    /// End of module: `x.forEach(f)` on an `x` that isn't known to be an array
+    /// is refused when the module builds a Map or Set. Those are arrays at run
+    /// time (CRUSH-288), so the helper would hand the callback the wrong
+    /// values instead of failing.
+    pub(super) fn check_for_each(&self) -> anyhow::Result<()> {
+        match self.for_each_uses.first() {
+            Some(span) if self.host_built => Err(self.unsupported(
+                "`.forEach()` on a value that may be a Map or Set (this file builds one; use `for … of`, or call it on a `const` array)",
+                *span,
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

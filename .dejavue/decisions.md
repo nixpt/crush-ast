@@ -1470,6 +1470,22 @@ Reason:
 Lowering `new A()` or `class B extends A` needs the kind and the signatures of `A`, so a file that imports a class cannot be lowered alone and merged later. `link_file` parses the whole graph first and lowers it with one lowering, in JS evaluation order, into one `main`. Names of every file but the entry are made unique, and an import resolves to the exporting binding itself, which keeps JS live bindings live and lets two files declare the same class name. Rejected: loading `.js` files through the Crush import resolver (CRUSH-110), which allows definitions only and works after lowering, too late for the walker; and guessing at bare specifiers such as `three`, which are refused by name until host modules are decided (CRUSH-687). Cycles are refused. It is opt-in: the default JS frontend does not change.
 
 Artifacts: crates/crush-lang-js/src/lower/link.rs, crates/crush-lang-js/src/lower/stmt.rs, crates/crush-aot/src/bin/walk_run.rs, docs/design/import-system.md
+## 2026-12-23T20:12:12-06:00 — CRUSH-zorro-20: JS callback array methods are synthesized functions, not capabilities
+
+Reason:
+`xs.map(f)` has to call `f`, and a capability runs outside the program: it would need to re-enter the VM, with its own answer for `throw` and for nested calls. So the boa lowering emits a module function per method used (`__js_map`, ...), built from the CAST the walker already emits, the way CRUSH-288 does for Map and Set. It works unchanged on every engine that has function values. Callbacks are called with exactly the parameters they declare; the count comes from a small capability, `js.arity(f)`, because a callback may be any expression. Rejected: working the count out at walk time (fails for a parameter or a field that holds a function) and padding or trimming inside CALL_VALUE (would change calls for every language). Whatever JS would give as `undefined` throws.
+
+Artifacts: crates/crush-lang-js/src/lower/hof.rs, crates/crush-vm/src/js_ops.rs
+
+Author type: agent
+
+
+## 2026-12-31T15:41:27-06:00 — CRUSH-763: writing a struct into an array or map follows assignment
+
+Reason:
+`a[i] = p`, `a.push(p)` and `m[k] = p` run as capability calls, so the VMs stored a plain map of the struct's fields: no methods, no later changes, no identity. They now store what an assignment would: the instance, or a copy for a `value(copy)` / `value(move)` Kind. The AOT backends already kept a plain struct shared. Rejected: passing the arguments through untouched, which would share `value(…)` structs too.
+
+Artifacts: crates/crush-vm/src/cosm_rt.rs, crates/crush-lang-sdk/tests/cosm_k1_records.rs
 ## 2026-12-23T20:00:31-06:00 — CRUSH-751: guards share one panic hook and one set of signal handlers; the hook stays, the handlers go
 
 Reason:
@@ -1542,6 +1558,16 @@ Reason:
 Five of the six stale corpus annotations (#667) had copied the whole diagnostic: `[runtime] Parse errors: ... at line 2, column 19 ...`. The stage tag differs between the two runners (`[compile]` from crush-run, `compile error:` from xtask), and the position moved as soon as the annotation line itself was added above the program. An `expect-error` now quotes the part of the message that names the fault, and nothing else. When a program starts to work, its annotation becomes `expect` lines rather than an `xfail` or a known-failures entry, so the corpus keeps checking the output.
 
 Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known-failures.txt
+
+Author type: agent
+
+
+## 2026-12-31T14:01:46-06:00 — CRUSH-803: compile analyses share one JSON form per function; the scheduler step loop builds no values it doesn't use
+
+Reason:
+`casm_to_vm_named` rebuilt the set of every function name for every function, so compile time grew with the square of the function count. Each top-level function body is now serialized to JSON once and walked by both `rebound_names_json` and the function-scope analysis, and `boxed_names` walks its JSON as is instead of round-tripping it through `Vec<Statement>` (a body with a non-finite float no longer looks empty to it; such a literal is still refused, it has no CASM form). In the scheduler, the per-step path builds no `VmError` unless one is returned, reads instruction sizes from a table, passes the run's fixed context as one `StepCtx`, and resolves `CALL` targets once per run. String `+` extends an owned left operand in place (`arithmetic::concat_values`), with the same text as `as_text`.
+
+Artifacts: crates/crush-lang-sdk/src/compile.rs, crates/crush-frontend/src/compiler.rs, crates/crush-vm/src/scheduler.rs, crates/crush-vm/src/bytecode.rs, crates/crush-vm/src/arithmetic.rs
 
 Author type: agent
 

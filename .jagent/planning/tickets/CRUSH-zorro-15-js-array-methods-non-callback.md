@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-zorro-15 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | JS/TS parity spike |
 | **Assignee** | unassigned |
 | **Dependencies** | CRUSH-250 (lowering + builtin table); the runtime capabilities can start earlier |
@@ -46,3 +46,10 @@ Baseline, loud: `indexOf`/`includes` ("unknown capability: indexOf"), `sort` ("u
 - Reference implementation: `node` on PATH (v26; TypeScript runs with built-in type stripping). Never hand-write a `.out`.
 - `crates/crush-lang-js/src/lower_swc.rs` is shared by most tickets. Until CRUSH-zorro-11 lands, keep edits local to the area you own and merge `origin/main` often; after it lands, add entries to the builtin/method table instead of new match arms.
 - Gates before the PR: `cargo test -p crush-lang-js -p crush-lang-sdk -p crush-aot`, the walker set, and clippy. A new loud error must say what isn't supported, never "load from uninitialised slot".
+
+## Progress (2026-12-31, PR #739)
+
+The boa lowering calls every method above, `sort()` included, through `js.method` (see CRUSH-zorro-14). Corpus: `arr_basic`, `arr_methods`, `arr_method_instances`, `arr_slice_splice`. A class instance passed to a method is the object itself, not a copy.
+
+- **Loud, not wrong:** `pop`/`shift`/`at` that would give `undefined`, `join` and `sort()` of values that need ToPrimitive, `concat` of a Map or Set the lowering can see (they are arrays at run time, CRUSH-288).
+- **Left:** `Array.isArray`, `length` assignment, `flat`; AOT (loud today, `js.method` is VM only).

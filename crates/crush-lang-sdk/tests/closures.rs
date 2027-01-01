@@ -187,3 +187,19 @@ fn a_method_call_on_a_captured_variable() {
         "[1, 2]\n"
     );
 }
+
+#[test]
+fn a_non_finite_float_in_a_capturing_function_is_refused_not_miscompiled() {
+    // CRUSH-803 review: the boxing analysis used to round-trip the body's JSON
+    // through `Vec<Statement>`; a non-finite float serializes to `null`, the
+    // round-trip failed, and the analysis saw an empty body (so `x`, reassigned
+    // below, looked bound once and would have been copied, not boxed). Such a
+    // literal has no CASM form either way: compiling must fail, never produce
+    // a program in which the closure misses the write.
+    let source = "fn f(x) {\n  let big = 1e400\n  let g = || x\n  x = 5\n  return g()\n}\nfn main() {\n  print(f(1))\n}\n";
+    let lowered = crush_frontend::compile_crush_source(source)
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|casm| crush_lang_sdk::compile::casm_to_vm(&casm).map_err(|e| format!("{e:#}")));
+    let err = lowered.expect_err("a non-finite float literal has no CASM form");
+    assert!(err.contains("push_float"), "unexpected error: {err}");
+}

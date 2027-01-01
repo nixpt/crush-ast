@@ -11,6 +11,17 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
+- perf follow-up to #740 (CRUSH-803): the record behind 0.15.97's speed work, which compiles in
+  time linear in the function count (it was quadratic: a 6,000-function file took several seconds
+  and now takes about one, with about 20% less peak memory) and cuts the scheduler's per-step cost
+  by 18 to 26% per program. A test pins that a non-finite float literal in a closure-capturing
+  function is refused at compile time; `add_values` gets its doc comment back from
+  `concat_values`. No behaviour change.
 - fix(aot,jit): `len` of a number, bool or null is an error, as on the VMs. AOT programs got `0` and the JIT got
   `null`. The JIT also refuses `len` of a struct (#855).
 - fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
@@ -22,6 +33,17 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
   `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.
   Such a condition calls the built-in `js.truthy` unless it is always a boolean (`a < b`, `!x`).
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
+- feat(js): on the opt-in boa lowering, the array methods that take a callback (`map`, `flatMap`,
+  `filter`, `forEach`, `find`, `findIndex`, `some`, `every`, `reduce`, `reduceRight`, `sort(cmp)`)
+  run as node runs them (VM only). `sort(cmp)` is stable. A new capability, `js.arity`, gives how
+  many parameters a function value declares.
+- fix(vm): `a[i] = p` and `a.push(p)` store a struct or class instance itself. They stored a copy as
+  a plain map, which lost its methods and later changes.
 - fix(js): an assignment used as a value gives the assigned value, as in JS. `a = b = 4` left `a` null,
   and `x => (y = x)`, `return z = 1` and `while ((x = next()) != null)` saw null, or the whole object for
   `x = o.n = 7`. Compound assignments (`y += 5`) too, in both JS lowerings.
