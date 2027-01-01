@@ -27,7 +27,7 @@
   member pin (renamed deps included), crush-vm-py's version, and our crates in all three `Cargo.lock`
   files. Members with a version of their own (xtask) and crush-web are left alone. It adds a CHANGELOG
   section with the merged PR titles, checks that no pin is left behind and that `cargo metadata
-  --locked --offline` accepts every lock, then commits, tags and pushes.
+  --locked` accepts every lock, then commits, tags and pushes.
 - The next version is computed from the higher of Cargo.toml and the newest tag, so it can't mint an
   existing tag after the backfill.
 - `.github/workflows/release.yml` runs it on every push to main: patch by default, minor when a merged
@@ -41,5 +41,6 @@
       section takes the `[Unreleased]` entries.
 - [x] A merge landing mid-run: the push is refused, nothing is tagged on origin, attempt 2 lands.
 - [x] A run on a main that already ends in the bump does nothing.
-- [ ] First real run after merge, checked on GitHub.
-- [ ] The `release:minor` label exists on the repository.
+- [ ] First real run after merge, checked on GitHub. The first one (after #879) stopped before
+      committing: `--offline` can't resolve on a runner with an empty cargo cache. Fixed by dropping it.
+- [x] The `release:minor` label exists on the repository.
