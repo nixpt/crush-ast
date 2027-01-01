@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-zorro-8 |
 | **Priority** | P0 |
-| **Status** | Partially done (extension handling; TS-strip remains) |
+| **Status** | Partially done (extension handling, loud syntax errors; TS-strip into the boa lowering remains) |
 | **Phase** | JS/TS parity spike |
 | **Assignee** | nixp |
 | **Dependencies** | CRUSH-250 |
@@ -17,7 +17,7 @@
 
 ## Success criteria
 
-- [ ] TypeScript syntax under an ES extension is a loud parse error with the location, never a `null` program.
+- [x] TypeScript syntax under an ES extension is a loud parse error with the location, never a `null` program.
 - [x] An unknown extension is a loud error naming the accepted set (`js mjs cjs jsx ts tsx mts cts`).
 - [x] `cts` parses as TypeScript.
 - [x] The walker registry passes the real extension through (e.g. `walker_N.ts`), so a `.ts` file walked via `language_walkers` is parsed as TS.
@@ -46,15 +46,33 @@ carries the filename to `walk`, which names its temp file `walker_N.<ext>` — a
   (verified RED: reverting the unknown-extension arm fails it).
 - `cargo test --workspace --lib --tests`: 2580 passed, 0 failed.
 
-## Remaining (not this PR)
+## Resolution, part 2 (2026-12-31): TypeScript in a `.js` file is a syntax error
 
-- **TS syntax under an ES extension.** swc's ES parser *accepts* `const n: number
-  = 7;` (it strips the annotation), so this is not the `null` program the ticket
-  describes, but it is also not the loud error the criterion asks for. Making it
-  loud (or making TS work under any extension) needs the ticket's technical
-  approach: parse with swc in TS mode and strip the type spans into the boa
-  lowering (the optional `ts` feature). Left for a follow-up.
+`const n: number = 7; console.log(n);` in a `.js` file printed `null`. The note that swc's ES parser
+strips the annotation was wrong: it reports an error, recovers with `const n` (no initialiser) and drops
+the rest of the statement. `backend/swc.rs` never looked at `take_errors()`, so the recovered tree ran.
 
+`backend/swc.rs` now refuses the first error, recovered or not, with swc's message, the line and the
+column, and says to name the file `.ts` when the source parses as TypeScript. This covers every
+recoverable error (`const a;`, `let a = 1 let b = 2`, `1__0`, `await` outside an async function), in
+`.ts` files too.
+
+A module is parsed first, and module code is strict, so some errors are only errors there. A file that
+isn't `.mjs`/`.mts` and fails as a module is parsed as a CommonJS script, as node does: a top-level
+`return`, `010` and `var public = 1` are accepted.
+
+### Evidence
+
+- `crates/crush-lang-js/tests/syntax_errors_test.rs` (all three tests fail without the fix).
+- 83 one-line `.js` programs compared with `node --check`. Node accepts and we now refuse:
+  `if (c) function f() {}` (swc has no Annex B support for it). Node refuses and we still accept, because
+  swc's parser doesn't check it: redeclarations (`const a = 1; const a = 2`, `let a; var a`), and two
+  `__proto__` keys in one object literal.
+
+## Remaining
+
+- **TS-strip.** TypeScript still goes through the swc lowering; the technical approach below (blank out
+  the type spans, feed the boa lowering) is not done.
 
 ## Technical approach
 
