@@ -26,6 +26,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   many parameters a function value declares.
 - fix(vm): `a[i] = p` and `a.push(p)` store a struct or class instance itself. They stored a copy as
   a plain map, which lost its methods and later changes.
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
 - fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
   `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
   the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
