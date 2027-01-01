@@ -17,6 +17,7 @@ hint): add them under [Unreleased] and the next bump keeps them.
   by 18 to 26% per program. A test pins that a non-finite float literal in a closure-capturing
   function is refused at compile time; `add_values` gets its doc comment back from
   `concat_values`. No behaviour change.
+- fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
 - fix(js): a syntax error in a JS/TS file is refused with its line and column. The parser recovers from many
   errors, and what it recovered ran: `const n: number = 7; console.log(n)` in a `.js` file printed `null`.
   A `.js` file that isn't a valid module may still be a CommonJS script (top-level `return`, `010`), as in
