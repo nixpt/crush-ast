@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(go): `for i := range xs` is refused. It gave the elements, where Go gives the indices; write
+  `for i := 0; i < len(xs); i++`.
 - fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
 - fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
   `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.

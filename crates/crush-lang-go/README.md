@@ -15,7 +15,7 @@ Transforms Go source code into CRUSH's universal Abstract Syntax Tree format, en
 | Literals | ✅ | integers, floats, strings, booleans, `nil` |
 | Binary Operators | ✅ | arithmetic and comparison operators |
 | If/Else | ✅ | including `if init; cond { … }` |
-| For Loops | ⚠️ | `for {}`, `for cond {}`, C-style `for i := 0; i < n; i++`, and `for x := range xs`; a two-variable range is rejected |
+| For Loops | ⚠️ | `for {}`, `for cond {}`, C-style `for i := 0; i < n; i++`, and `for _ = range xs`; `for i := range xs` (Go's index, which Crush's loop doesn't give) and a two-variable range are rejected |
 | Function Calls | ✅ | capability-mapped where known (`fmt.Println` → `io.print`) |
 | Return Statements | ⚠️ | a single value; `return a, b` is rejected |
 | Assignment / `++` / `--` | ✅ | `x = e`, `x++`, `x--` |
