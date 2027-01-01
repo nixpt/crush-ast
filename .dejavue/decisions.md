@@ -1556,6 +1556,16 @@ Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known
 Author type: agent
 
 
+## 2026-12-31T14:01:46-06:00 — CRUSH-803: compile analyses share one JSON form per function; the scheduler step loop builds no values it doesn't use
+
+Reason:
+`casm_to_vm_named` rebuilt the set of every function name for every function, so compile time grew with the square of the function count. Each top-level function body is now serialized to JSON once and walked by both `rebound_names_json` and the function-scope analysis, and `boxed_names` walks its JSON as is instead of round-tripping it through `Vec<Statement>` (a body with a non-finite float no longer looks empty to it; such a literal is still refused, it has no CASM form). In the scheduler, the per-step path builds no `VmError` unless one is returned, reads instruction sizes from a table, passes the run's fixed context as one `StepCtx`, and resolves `CALL` targets once per run. String `+` extends an owned left operand in place (`arithmetic::concat_values`), with the same text as `as_text`.
+
+Artifacts: crates/crush-lang-sdk/src/compile.rs, crates/crush-frontend/src/compiler.rs, crates/crush-vm/src/scheduler.rs, crates/crush-vm/src/bytecode.rs, crates/crush-vm/src/arithmetic.rs
+
+Author type: agent
+
+
 
 
 ## 2026-12-31T14:05:14-06:00 — CRUSH-482: crush-vm-py opts in to the merge-time version bump through package.metadata
