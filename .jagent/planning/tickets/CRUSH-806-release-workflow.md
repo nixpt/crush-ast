@@ -43,4 +43,8 @@
 - [x] A run on a main that already ends in the bump does nothing.
 - [ ] First real run after merge, checked on GitHub. The first one (after #879) stopped before
       committing: `--offline` can't resolve on a runner with an empty cargo cache. Fixed by dropping it.
+      The second (after #880) stopped too: the runner's newer `nixpt/buckets` had added `ring` to a
+      path crate's dependencies, so main's own Cargo.lock was already out of date and `--locked`
+      refused it before any version change. The check now lets cargo resolve each workspace and fails
+      only if cargo disagrees with the bump on our own crates' versions; other drift warns.
 - [x] The `release:minor` label exists on the repository.
