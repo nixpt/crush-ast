@@ -273,6 +273,18 @@ fn arr_set_method_call_sets_index_in_order() {
 }
 
 #[test]
+fn arr_set_call_leaves_the_container() {
+    // `arr_set(xs, i, v)` gives the container back. AOT left nothing, so the
+    // next pop took a value of the expression around the call.
+    expect_print_everywhere("let xs = [1, 2]; print(len(arr_set(xs, 0, 5)));", 2);
+    expect_print_everywhere("let xs = [1]; print(10 + len(arr_set(xs, 0, 5)));", 11);
+    expect_print_everywhere(
+        "let xs = [1]; let ys = arr_set(xs, 0, 5); ys[0] = 6; print(xs[0]);",
+        6,
+    );
+}
+
+#[test]
 fn push_method_call_appends_in_order() {
     // `push` takes one value; `xs.push(5)` reaches array_push as (xs, 5).
     expect_print_everywhere("let xs = [1]; xs.push(5); print(len(xs));", 2);
