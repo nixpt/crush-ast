@@ -502,3 +502,39 @@ fn crush_repl_opt_in_time_and_fs_grants_are_not_ambient() {
         "expected fs.read to return file contents.\nstdout:\n{stdout_fs}\nstderr:\n{stderr_fs}"
     );
 }
+
+/// Two structs of one name in one file are an error (CRUSH-191), but a REPL
+/// session declares a struct anew on a later line.
+#[test]
+fn a_struct_may_be_declared_again_on_a_later_line() {
+    use crush_lang_sdk::repl::{ReplConfig, ReplState, evaluate_silent};
+    let mut state = ReplState::new();
+    let config = ReplConfig::default();
+    let mut eval = |line: &str| evaluate_silent(line, &mut state, &config);
+    for line in [
+        "struct P { x }",
+        "struct P { y }",
+        "impl P { fn double(self) { return self.y * 2 } }",
+        "let p = P { y: 7 }",
+        "struct Q { x }",
+    ] {
+        assert_eq!(eval(line).error, None, "{line}");
+    }
+    let r = eval("print(p.double())");
+    assert_eq!(r.error, None);
+    assert!(
+        r.output.as_deref().unwrap_or("").contains("14"),
+        "{:?}",
+        r.output
+    );
+
+    let r = eval("struct R { x }\nstruct R { y }");
+    assert!(
+        r.error
+            .as_deref()
+            .unwrap_or("")
+            .contains("already declared at line 1"),
+        "{:?}",
+        r.error
+    );
+}
