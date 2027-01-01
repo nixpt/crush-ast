@@ -14,6 +14,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
   lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
   the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
 - fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
   `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
   the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
