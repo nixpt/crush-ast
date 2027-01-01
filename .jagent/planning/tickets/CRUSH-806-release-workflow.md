@@ -48,3 +48,7 @@
       refused it before any version change. The check now lets cargo resolve each workspace and fails
       only if cargo disagrees with the bump on our own crates' versions; other drift warns.
 - [x] The `release:minor` label exists on the repository.
+- [ ] v0.17.0 has its GitHub Release. Its first `artifacts.yml` run failed on the same `ring` drift: the
+      tag's Cargo.lock was stale against the newest `nixpt/buckets`, and `--locked` refused the CLI
+      build. `artifacts.yml` and `publish.yml` now refresh Cargo.lock for our path crates first, and stop
+      if a registry package would change. Run `artifacts.yml` again for v0.17.0 after this merges.

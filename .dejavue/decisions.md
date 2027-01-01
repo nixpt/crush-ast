@@ -1609,3 +1609,17 @@ Rejected alternatives:
 - **vendor the shared bump-version script with local patches**: two bugs to carry, and the copy drifts from the shared one
 - **bump inside each PR**: every open PR would conflict on Cargo.toml after each merge
 - **a release:major label**: 1.0.0 should be cut on purpose, by a manual workflow run
+
+
+## 2027-01-01T14:12:58-06:00 — CRUSH-806: release builds refresh Cargo.lock for path crates before building with --locked
+
+Reason:
+artifacts.yml and publish.yml build a tag's source against the newest nixpt/buckets. A dependency added in buckets after the tag makes the tag's Cargo.lock stale, and --locked refuses it: v0.17.0's CLI binaries failed on one missing `ring` line, and a fix on main can't reach the tag. Both workflows now let cargo update the lock first and stop if a registry package's source or checksum would change, so the build still uses the locked registry versions.
+
+Artifacts: .github/workflows/artifacts.yml, .github/workflows/publish.yml, Cargo.lock
+
+Author type: agent
+
+Rejected alternatives:
+- **drop --locked**: a registry package could then move without anyone noticing
+- **fix only main's Cargo.lock**: v0.17.0 still can't be built, and the next buckets change breaks a tag again
