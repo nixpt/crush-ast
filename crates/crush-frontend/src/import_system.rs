@@ -334,6 +334,12 @@ pub fn resolve_imports_reporting(
             ));
         }
     }
+    let root_builtins: BTreeSet<String> = program
+        .functions
+        .keys()
+        .filter(|name| crate::walker_intrinsics::builtin(name).is_some())
+        .cloned()
+        .collect();
     let Some(main) = program.functions.get_mut("main") else {
         return Ok(Vec::new());
     };
@@ -365,6 +371,7 @@ pub fn resolve_imports_reporting(
         roots,
         packages,
         uses: Vec::new(),
+        root_builtins,
     };
     for stmt in &main.body {
         resolver.note_kind(stmt, &origin_display)?;
@@ -469,9 +476,19 @@ struct Scope {
     qualifiers: HashMap<String, usize>,
     /// The package this file belongs to.
     package: usize,
+    /// The builtins the entry file has a function named after.
+    root_builtins: BTreeSet<String>,
 }
 
 impl Scope {
+    /// Whether `name`, in a module's file and naming none of its functions, is
+    /// a builtin that must be marked as one ([`BUILTIN_PROBE_META`]): the
+    /// entry file's functions keep their names in the merged program.
+    fn is_foreign_builtin(&self, name: &str) -> bool {
+        self.own.is_some()
+            && (matches!(name, "has_key" | "map_get") || self.root_builtins.contains(name))
+    }
+
     /// What a bare call `name(…)` refers to, if it is a module function.
     fn bare(&self, name: &str, modules: &[Module]) -> Option<String> {
         if let Some(own) = self.own
@@ -507,6 +524,8 @@ struct Resolver<'a> {
     /// Every use of a module function from a *different* package, in the
     /// order met, for [`Resolver::visibility_findings`].
     uses: Vec<CrossUse>,
+    /// See [`Scope::root_builtins`].
+    root_builtins: BTreeSet<String>,
 }
 
 impl Resolver<'_> {
@@ -814,6 +833,7 @@ impl Resolver<'_> {
         let mut scope = Scope {
             own,
             package,
+            root_builtins: self.root_builtins.clone(),
             ..Scope::default()
         };
         // Where each binding came from, for collision messages.
@@ -1116,8 +1136,9 @@ impl Resolver<'_> {
 }
 
 /// Meta key on a `has_key` / `map_get` call, spawn or value use in an imported
-/// module whose file defines and binds neither: it is the builtin, whatever the
-/// merged program holds. A file's own function of that name shadows the builtin in that file only
+/// module whose file defines and binds neither, and on one of any other builtin
+/// the entry file has a function named after (`fn len`, CRUSH-191): it is the
+/// builtin, whatever the merged program holds. A file's own function of that name shadows the builtin in that file only
 /// (CRUSH-802), and the compiler sees one program, so it is decided here.
 pub(crate) const BUILTIN_PROBE_META: &str = "builtin_probe";
 
@@ -1229,9 +1250,7 @@ fn rewrite_value(
                             }
                             // The root file's calls need no mark: every other
                             // file's functions are merged under mangled names.
-                            None if scope.own.is_some()
-                                && matches!(name, "has_key" | "map_get") =>
-                            {
+                            None if scope.is_foreign_builtin(name) => {
                                 mark_builtin_probe(obj);
                             }
                             _ => {}
@@ -1244,7 +1263,7 @@ fn rewrite_value(
                     {
                         if let Some(m) = scope.bare(name, modules) {
                             obj.insert("name".to_string(), Value::String(m));
-                        } else if scope.own.is_some() && matches!(name, "has_key" | "map_get") {
+                        } else if scope.is_foreign_builtin(name) {
                             mark_builtin_probe(obj);
                         }
                     }
