@@ -98,6 +98,18 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Same as artifacts.yml: a dependency added in ../buckets after the tag makes
+      # the tag's Cargo.lock stale, and `cargo package --locked` refuses it.
+      - name: Refresh Cargo.lock for the sibling buckets checkout
+        if: inputs.verify_auth != true
+        run: |
+          cargo metadata --format-version 1 >/dev/null
+          git diff --stat -- Cargo.lock
+          if git diff -- Cargo.lock | grep -E '^[-+](source|checksum) '; then
+            echo "::error::refreshing Cargo.lock changed registry packages; update it on main instead"
+            exit 1
+          fi
+
       # Before fetching the token: Trusted Publishing tokens expire after 30
       # minutes, and verifying the whole set builds every crate.
       - name: plan and verify (no upload)

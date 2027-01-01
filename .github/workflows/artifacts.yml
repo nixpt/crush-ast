@@ -138,6 +138,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+      # `../buckets` is checked out at its newest commit, so a dependency added
+      # there after the tag makes the tag's Cargo.lock stale and --locked refuses
+      # to build (v0.17.0). Same rule as crush-web's step below: let cargo update
+      # our path crates' entries, and stop if a registry package would change.
+      - name: Refresh Cargo.lock for the sibling buckets checkout
+        run: |
+          cargo metadata --format-version 1 >/dev/null
+          git diff --stat -- Cargo.lock
+          if git diff -- Cargo.lock | grep -E '^[-+](source|checksum) '; then
+            echo "::error::refreshing Cargo.lock changed registry packages; update it on main instead"
+            exit 1
+          fi
       - name: Build
         run: cargo build --release --locked -p crush-lang-sdk -p crush-pkg -p crush-gui
       - name: Package

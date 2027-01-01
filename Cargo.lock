@@ -1483,6 +1483,7 @@ dependencies = [
  "fd-lock 4.0.4",
  "libc",
  "regex",
+ "ring",
  "semver",
  "serde",
  "serde_json",
