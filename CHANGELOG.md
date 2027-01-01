@@ -12,6 +12,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 ## [Unreleased]
 
 - fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
+- fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
+  `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.
+  Such a condition calls the built-in `js.truthy` unless it is always a boolean (`a < b`, `!x`).
 - fix(js): a syntax error in a JS/TS file is refused with its line and column. The parser recovers from many
   errors, and what it recovered ran: `const n: number = 7; console.log(n)` in a `.js` file printed `null`.
   A `.js` file that isn't a valid module may still be a CommonJS script (top-level `return`, `010`), as in
