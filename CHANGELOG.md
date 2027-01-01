@@ -20,6 +20,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   `x = o.n = 7`. Compound assignments (`y += 5`) too, in both JS lowerings.
 - fix(aot): `arr_set(xs, i, v)` used as a value gives back `xs` on the AOT backends, as on the VM. They
   left nothing, and the expression around the call lost one of its values.
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
 - fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
   `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
   the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
