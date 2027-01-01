@@ -14,7 +14,8 @@
 name = "crush-vm-py"
 # Literal values, not `.workspace = true`: an excluded package is not a
 # workspace member and cannot inherit. The version follows the root
-# [workspace.package]: `scripts/check-python-versions.py --write` copies it here.
+# [workspace.package] (see `package.metadata.bump-version` below);
+# `scripts/check-python-versions.py --write` copies it here by hand.
 version = "0.15.5"
 edition = "2024"
 rust-version = "1.95.0"
@@ -25,6 +26,11 @@ homepage = "https://github.com/nixpt/crush-ast"
 readme = "README.md"
 keywords = ["crush", "vm", "python", "pyo3", "bindings"]
 categories = ["compilers"]
+
+# Tells the merge-time version bump to move this crate's `version` with the
+# workspace. Without it an excluded crate keeps its own (CRUSH-482, #394).
+[package.metadata.bump-version]
+follow-workspace = true
 
 # cdylib ONLY — never `["lib", "cdylib"]`.
 #
