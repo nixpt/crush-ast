@@ -1572,6 +1572,8 @@ impl Compiler {
                 // the VM pushes exactly `out_count` values (reverse order) and
                 // every one is stored to its name.
                 for name in &output_names {
+                    // A variable like any other: `xs.push(1)` is a member call.
+                    self.declared_vars.insert(name.clone());
                     instrs.push(self.create_instr(
                         "store",
                         serde_json::json!({"name": name}),
@@ -4029,6 +4031,9 @@ fn rebound_names_json<'p>(
                 match field("type") {
                     Some("VarDecl") => bind(field("name"), counts),
                     Some("Assign") => bind(field("target"), counts),
+                    Some("LangBlock") => {
+                        lang_block_outputs(o).for_each(|n| bind(Some(n), counts));
+                    }
                     Some("FunctionDef") | Some("Lambda") => {
                         if o.get("type").and_then(J::as_str) == Some("FunctionDef") {
                             bind(field("name"), counts);
@@ -4316,6 +4321,20 @@ fn provably_primitive_vars(
     prim
 }
 
+/// The Crush variables a serialized `Statement::LangBlock` stores into: the
+/// `polyglot_outputs` the SDK's polyglot pass recorded.
+fn lang_block_outputs(
+    block: &serde_json::Map<String, serde_json::Value>,
+) -> impl Iterator<Item = &str> {
+    block
+        .get("meta")
+        .and_then(|m| m.get("polyglot_outputs"))
+        .and_then(|names| names.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str())
+}
+
 /// What one scope binds and references at its own level — not inside nested
 /// lambdas (collected in `lambdas`) or nested `def`s (their own scopes).
 #[derive(Default)]
@@ -4347,6 +4366,20 @@ fn scan_level<'a>(v: &'a serde_json::Value, level: &mut Level<'a>) {
                 }
                 Some("Assign") => {
                     level.assigns.extend(field("target").map(str::to_string));
+                }
+                // A polyglot block loads its inputs and stores its outputs.
+                Some("LangBlock") => {
+                    let inputs = o.get("variables").and_then(J::as_array);
+                    level.refs.extend(
+                        inputs
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|n| n.as_str().map(str::to_string)),
+                    );
+                    level
+                        .assigns
+                        .extend(lang_block_outputs(o).map(str::to_string));
+                    return;
                 }
                 Some("Var") => {
                     level.refs.extend(field("name").map(str::to_string));

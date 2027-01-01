@@ -16,6 +16,13 @@ hint): add them under [Unreleased] and the next bump keeps them.
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
   identity, a result longer than node's limit is refused before it is built, and an optional
   argument that is `null` or `undefined` is refused where JS treats the two differently.
+- fix(polyglot): a `@python` / `@javascript` / `@bash` block inside `try` / `catch`, a lambda, a
+  `match` arm, `scope` or a method takes its Crush variables in and gives its outputs back, as in a
+  function body; it used to fail with "Undefined variable" or lose the change (CRUSH-193). With
+  inline lowering such a block is now lowered instead of refused.
+- fix(polyglot): a `@python` block that reads a Crush variable before it assigns it (`n = n * 2`,
+  `n += 1`, `if n > 1: n = 0`) gets its value instead of a `NameError` (CRUSH-193). If the new value
+  is not among the block's outputs, a warning says that the Crush variable keeps the old one.
 - fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
   places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
   declare a struct again on a later line.
