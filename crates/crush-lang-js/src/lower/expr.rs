@@ -177,7 +177,7 @@ impl Lower<'_> {
                     UpdateOp::DecrementPost => "__crush_post_dec__",
                 };
                 let target = CastExpr::Var {
-                    name: self.resolve(id.sym()),
+                    name: self.assigned(id.sym(), span)?,
                     meta: m.clone(),
                 };
                 Ok(CastExpr::Call {
@@ -694,7 +694,7 @@ impl Lower<'_> {
             ));
         }
         let target = match a.lhs() {
-            AssignTarget::Identifier(id) => AssignTo::Var(self.resolve(id.sym())),
+            AssignTarget::Identifier(id) => AssignTo::Var(self.assigned(id.sym(), span)?),
             AssignTarget::Access(PropertyAccess::Simple(s)) => {
                 // Writing a member of a proven host collection
                 // (`m[k] = v`, `m.x = v`) would write its array
@@ -1104,6 +1104,7 @@ impl Lower<'_> {
                         kind: recv_kind.clone(),
                         adapted: sig,
                         is_static,
+                        file: self.ctx.file,
                         span,
                     });
                     // Marked as a walker-resolved member call: if the
@@ -1172,6 +1173,7 @@ impl Lower<'_> {
                         kind: recv_kind,
                         adapted: sig,
                         is_static: false,
+                        file: self.ctx.file,
                         span,
                     });
                     return Ok(CastExpr::MethodCall {
