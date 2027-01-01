@@ -1470,6 +1470,14 @@ Reason:
 Lowering `new A()` or `class B extends A` needs the kind and the signatures of `A`, so a file that imports a class cannot be lowered alone and merged later. `link_file` parses the whole graph first and lowers it with one lowering, in JS evaluation order, into one `main`. Names of every file but the entry are made unique, and an import resolves to the exporting binding itself, which keeps JS live bindings live and lets two files declare the same class name. Rejected: loading `.js` files through the Crush import resolver (CRUSH-110), which allows definitions only and works after lowering, too late for the walker; and guessing at bare specifiers such as `three`, which are refused by name until host modules are decided (CRUSH-687). Cycles are refused. It is opt-in: the default JS frontend does not change.
 
 Artifacts: crates/crush-lang-js/src/lower/link.rs, crates/crush-lang-js/src/lower/stmt.rs, crates/crush-aot/src/bin/walk_run.rs, docs/design/import-system.md
+## 2026-12-23T20:00:31-06:00 — CRUSH-751: guards share one panic hook and one set of signal handlers; the hook stays, the handlers go
+
+Reason:
+`TermGuard::install` chained another panic hook and replaced the signal handlers on every call, and nothing was undone on drop (#731). The guards now share both. The last guard puts the previous signal dispositions back, because a host that embeds the SDK owns them again once its `--term` run is over. The panic hook is installed once and stays: `std::panic::take_hook` panics on a panicking thread, which is when a guard is often dropped, and taking it out could remove a hook chained later by someone else. With raw mode off it does nothing.
+
+The debugger shares its terminal with the program it stopped, so `crush-debug --term` suspends raw mode for each of its own reads and writes instead of asking programs to avoid raw mode under the debugger.
+
+Artifacts: crates/crush-lang-sdk/src/term.rs, crates/crush-lang-sdk/src/bin/crush-debug.rs
 
 Author type: agent
 

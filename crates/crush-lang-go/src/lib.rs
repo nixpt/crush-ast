@@ -440,7 +440,7 @@ impl<'a> Visitor<'a> {
 
     /// `for` in all its Go shapes: `for {}`, `for cond {}`, the C-style
     /// `for init; cond; update {}` (lowered to `init` then
-    /// `while cond { …; update }`) and `for x := range xs {}`.
+    /// `while cond { …; update }`) and `for _ = range xs {}`.
     fn visit_for(
         &mut self,
         node: Node,
@@ -465,11 +465,23 @@ impl<'a> Visitor<'a> {
                     names.join(", ")
                 );
             }
-            let iterable = self.visit_expression(
-                range
-                    .child_by_field_name("right")
-                    .ok_or_else(|| anyhow::anyhow!("go: `range` without an operand"))?,
-            )?;
+            let right = range
+                .child_by_field_name("right")
+                .ok_or_else(|| anyhow::anyhow!("go: `range` without an operand"))?;
+            // One variable is the index in Go (the key of a map), but `For`
+            // gives the elements. `_` takes neither, so only it is lowered.
+            if names[0] != "_" {
+                let (name, over) = (&names[0], self.base.text(right)?);
+                let assigns = range.children(&mut range.walk()).any(|c| c.kind() == "=");
+                let op = if assigns { "=" } else { ":=" };
+                anyhow::bail!(
+                    "go: `for {name} {op} range {over}` is not supported: `{name}` is the index in Go, \
+                     and Crush's loop would give the element; write \
+                     `for {name} {op} 0; {name} < len({over}); {name}++` \
+                     (for an integer, `{name} < {over}`)"
+                );
+            }
+            let iterable = self.visit_expression(right)?;
             return Ok(vec![Statement::For {
                 variable: names.into_iter().next().unwrap(),
                 iterable: Box::new(iterable),
@@ -877,6 +889,7 @@ func main() {
             "package main\nfunc main() {\n switch 1 {\n case 1:\n }\n}\n",
             "package main\nfunc main() {\n defer f()\n}\n",
             "package main\nfunc main() {\n for i, v := range xs {\n }\n}\n",
+            "package main\nfunc main() {\n for i := range xs {\n }\n}\n",
         ] {
             let err = walk_go(src).unwrap_err().to_string();
             assert!(
