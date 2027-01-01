@@ -15,6 +15,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
   errors, and what it recovered ran: `const n: number = 7; console.log(n)` in a `.js` file printed `null`.
   A `.js` file that isn't a valid module may still be a CommonJS script (top-level `return`, `010`), as in
   node; that includes scripts refused before, such as `var public = 1`.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
 
 ## [0.16.8] - 2026-12-31
 
