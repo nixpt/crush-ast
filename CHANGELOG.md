@@ -11,6 +11,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- ci(release): every merge to main is versioned again, in CI (CRUSH-806). `release.yml` runs the new
+  `scripts/bump-version.py`: patch by default, minor (the `vX.Y.0` release cut) for a PR labelled
+  `release:minor`. It also moves crush-vm-py, the renamed `crush-walker-core-no-tree-sitter` pin and
+  the excluded crates' lockfiles, which the old merge-time tooling missed.
 - feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
   (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
   through a new capability, `js.method` (VM only). Class instances passed to them keep their
