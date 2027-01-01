@@ -46,6 +46,10 @@ on:
         description: "Build, package and smoke-test the dispatched ref (e.g. main, the release candidate) without a tag; attaches nothing"
         type: boolean
         default: false
+      buckets_ref:
+        description: "nixpt/buckets commit, tag or branch to build a tag up to v0.17.x against (default: one its Cargo.lock accepts). Newer tags take buckets from crates.io and ignore this"
+        type: string
+        required: false
 
 permissions:
   contents: write # create/update the release, upload assets
@@ -115,13 +119,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
-      # Tags up to v0.17.x path-depend on ../buckets; newer ones take it from
-      # crates.io. bb3694b is the newest buckets their Cargo.lock accepts.
+      # Tags from before buckets came from crates.io path-depend on ../buckets.
+      # bb3694b is the newest buckets that locks made with 0.1.0 accept (CRUSH-806).
       - name: buckets checkout, for tags that still need one
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
         run: |
           if grep -q 'path = "../../../buckets"' crates/crush-vm/Cargo.toml; then
+            ref=v0.2.0
+            if grep -q '^buckets = .*version = "0.1.0"' crates/crush-vm/Cargo.toml; then
+              ref=bb3694ba93ce617c5e8205073e41f266a9d369e2
+            fi
             git clone -q https://github.com/nixpt/buckets ../buckets
-            git -C ../buckets checkout -q bb3694ba93ce617c5e8205073e41f266a9d369e2
+            git -C ../buckets checkout -q "${BUCKETS_REF:-$ref}"
           fi
       - uses: dtolnay/rust-toolchain@stable
       # Cold on purpose (cache-targets: false), same reason as ci.yml's release
@@ -185,13 +195,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
-      # Tags up to v0.17.x path-depend on ../buckets; newer ones take it from
-      # crates.io. bb3694b is the newest buckets their Cargo.lock accepts.
+      # Tags from before buckets came from crates.io path-depend on ../buckets.
+      # bb3694b is the newest buckets that locks made with 0.1.0 accept (CRUSH-806).
       - name: buckets checkout, for tags that still need one
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
         run: |
           if grep -q 'path = "../../../buckets"' crates/crush-vm/Cargo.toml; then
+            ref=v0.2.0
+            if grep -q '^buckets = .*version = "0.1.0"' crates/crush-vm/Cargo.toml; then
+              ref=bb3694ba93ce617c5e8205073e41f266a9d369e2
+            fi
             git clone -q https://github.com/nixpt/buckets ../buckets
-            git -C ../buckets checkout -q bb3694ba93ce617c5e8205073e41f266a9d369e2
+            git -C ../buckets checkout -q "${BUCKETS_REF:-$ref}"
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
