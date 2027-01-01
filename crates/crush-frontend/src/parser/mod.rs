@@ -74,6 +74,10 @@ pub struct Parser {
     /// Declared structs (name → field names), pre-scanned so `Name { ... }` is
     /// a struct literal only for a declared struct — never for `if x { ... }`.
     structs: HashMap<String, Vec<String>>,
+    /// The structs this source declares, each with the line and column of its
+    /// `struct`. Unlike `structs`, without those known from outside (a REPL
+    /// line may declare a struct of an earlier line anew).
+    declared_structs: HashMap<String, (usize, usize)>,
     /// Module mode ([`Parser::parse_module`]): keep the file's top-level
     /// statements apart instead of folding them into `main` (CRUSH-110).
     module_mode: bool,
@@ -116,6 +120,7 @@ impl Parser {
             else_ifs: 0,
             max_chain: MAX_CHAIN,
             structs: known_structs,
+            declared_structs: HashMap::new(),
             module_mode: false,
             toplevel: Vec::new(),
         }
@@ -1592,6 +1597,7 @@ impl Parser {
         // Stamp the node at the `struct` keyword (not the closing brace), so
         // COSM diagnostics about the type point at its declaration.
         let struct_meta = self.make_meta();
+        let (line, col) = self.current_location();
         self.expect(Token::Struct(SourceLocation { line: 0, col: 0 }))?;
 
         let name = match self.peek() {
@@ -1611,6 +1617,20 @@ impl Parser {
                 return Err(());
             }
         };
+
+        // A second one used to replace the first with no message.
+        if let Some(first) = self.declared_structs.get(&name) {
+            self.errors.push(ParseError::UnexpectedToken {
+                line,
+                col,
+                msg: format!(
+                    "struct `{name}` is already declared at line {}, column {}",
+                    first.0, first.1
+                ),
+            });
+        } else {
+            self.declared_structs.insert(name.clone(), (line, col));
+        }
 
         self.expect(Token::LBrace(SourceLocation { line: 0, col: 0 }))?;
 

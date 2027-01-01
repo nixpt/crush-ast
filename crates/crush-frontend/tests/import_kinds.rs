@@ -120,18 +120,38 @@ fn distinct_kind_names_across_modules_compile() {
 }
 
 #[test]
-fn a_redeclaration_inside_one_file_is_unchanged_by_this_check() {
-    // Same-file `struct P` twice (no `@kind`, no methods) keeps its old
-    // behaviour: the later declaration wins. Only cross-file clashes are #515.
-    compile(
+fn a_redeclaration_inside_one_file_names_that_file_only() {
+    // Same-file `struct P` twice is not a clash between files: the parser
+    // reports it, in the entry file and in a module alike (CRUSH-191). The
+    // later declaration used to win in silence.
+    let twice = "struct P { x: Int }\nstruct P { y: Int }\n";
+    let e = compile(
         "same-file",
         &[
             ("a.crush", "fn helper() {\n    return 1\n}\n"),
             (
                 "main.crush",
-                "import a\nstruct P { x: Int }\nstruct P { y: Int }\nfn main() {\n    io.print(P { y: a.helper() })\n}\n",
+                &format!(
+                    "import a\n{twice}fn main() {{\n    io.print(P {{ y: a.helper() }})\n}}\n"
+                ),
             ),
         ],
     )
-    .expect("a same-file redeclaration is not an import error");
+    .unwrap_err();
+    assert!(
+        e.contains("line 3, column 1") && e.contains("already declared at line 2, column 1"),
+        "{e}"
+    );
+    let e = compile(
+        "same-module",
+        &[
+            ("a.crush", twice),
+            ("main.crush", "import a\nfn main() {\n}\n"),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("a.crush") && e.contains("already declared at line 1, column 1"),
+        "{e}"
+    );
 }

@@ -17,6 +17,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
   by 18 to 26% per program. A test pins that a non-finite float literal in a closure-capturing
   function is refused at compile time; `add_values` gets its doc comment back from
   `concat_values`. No behaviour change.
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
 - fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
   `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
   the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
