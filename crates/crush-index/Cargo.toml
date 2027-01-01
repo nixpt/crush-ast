@@ -11,7 +11,7 @@ rust-version.workspace = true
 
 [dependencies]
 crush-cast   = { workspace = true }
-crush-caison = { path = "../crush-caison", version = "0.17.5" }
+crush-caison = { path = "../crush-caison", version = "0.17.6" }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 kaal         = { workspace = true }
