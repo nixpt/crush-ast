@@ -1547,9 +1547,19 @@ The semantic checker gave `let` block scope while every engine keyed a function'
 
 Artifacts: crates/crush-frontend/src/scoping.rs, crates/crush-frontend/src/import_system.rs, crates/crush-frontend/src/optimizer.rs, crates/crush-frontend/src/compiler.rs
 
+
+## 2026-12-31T14:05:14-06:00 — CRUSH-482: crush-vm-py opts in to the merge-time version bump through package.metadata
+
+Reason:
+crush-vm-py is outside the workspace and can't inherit the version, and crush-web, also outside it, keeps a version of its own. The bump tool can't tell the two apart, so the crate says it: `[package.metadata.bump-version] follow-workspace = true`. Cargo and maturin ignore the key. The version itself isn't edited here: the next bump made with a tool that knows the key sets it.
+
+Artifacts: crates/crush-vm-py/Cargo.toml
+
 Author type: agent
 
 Rejected alternatives:
 - **Scoped slots in the VM (enter/leave block opcodes)**: a CVM1 change to repeat in six engines for what is a naming problem.
 - **Rename in the parser**: rendered source, extracted symbols and type errors would show storage names instead of the author's.
 - **Rename every nested binding**: churns the CASM and debugger names of every program for no change in behaviour.
+- **set the version by hand in this change**: it would be behind again at the merge that lands it
+- **have the bump run scripts/check-python-versions.py**: runs a script from the pull request on the merger's machine
