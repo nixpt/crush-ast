@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-zorro-53 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | Done — `crush-vm/src/vector_ops.rs`, shared by both VMs |
 | **Phase** | VM |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
@@ -40,5 +40,5 @@ the f64 widening.
 
 ## Done when
 
-- [ ] Both repros above are errors on the scheduler and the portable VM (a `run_both`-style test),
+- [x] Both repros above are errors on the scheduler and the portable VM (a `run_both`-style test),
       plus MAT_MUL ragged/mismatched-dimension cases.

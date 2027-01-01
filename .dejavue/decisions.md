@@ -1464,6 +1464,40 @@ Artifacts: crates/crush-vm/src/str_len.rs, crates/crush-vm/src/caps.rs, crates/c
 Author type: agent
 
 
+## 2026-12-23T20:35:17-06:00 — CRUSH-686: JS files are linked in the walker, before CAST
+
+Reason:
+Lowering `new A()` or `class B extends A` needs the kind and the signatures of `A`, so a file that imports a class cannot be lowered alone and merged later. `link_file` parses the whole graph first and lowers it with one lowering, in JS evaluation order, into one `main`. Names of every file but the entry are made unique, and an import resolves to the exporting binding itself, which keeps JS live bindings live and lets two files declare the same class name. Rejected: loading `.js` files through the Crush import resolver (CRUSH-110), which allows definitions only and works after lowering, too late for the walker; and guessing at bare specifiers such as `three`, which are refused by name until host modules are decided (CRUSH-687). Cycles are refused. It is opt-in: the default JS frontend does not change.
+
+Artifacts: crates/crush-lang-js/src/lower/link.rs, crates/crush-lang-js/src/lower/stmt.rs, crates/crush-aot/src/bin/walk_run.rs, docs/design/import-system.md
+## 2026-12-23T20:12:12-06:00 — CRUSH-zorro-20: JS callback array methods are synthesized functions, not capabilities
+
+Reason:
+`xs.map(f)` has to call `f`, and a capability runs outside the program: it would need to re-enter the VM, with its own answer for `throw` and for nested calls. So the boa lowering emits a module function per method used (`__js_map`, ...), built from the CAST the walker already emits, the way CRUSH-288 does for Map and Set. It works unchanged on every engine that has function values. Callbacks are called with exactly the parameters they declare; the count comes from a small capability, `js.arity(f)`, because a callback may be any expression. Rejected: working the count out at walk time (fails for a parameter or a field that holds a function) and padding or trimming inside CALL_VALUE (would change calls for every language). Whatever JS would give as `undefined` throws.
+
+Artifacts: crates/crush-lang-js/src/lower/hof.rs, crates/crush-vm/src/js_ops.rs
+
+Author type: agent
+
+
+## 2026-12-31T15:41:27-06:00 — CRUSH-763: writing a struct into an array or map follows assignment
+
+Reason:
+`a[i] = p`, `a.push(p)` and `m[k] = p` run as capability calls, so the VMs stored a plain map of the struct's fields: no methods, no later changes, no identity. They now store what an assignment would: the instance, or a copy for a `value(copy)` / `value(move)` Kind. The AOT backends already kept a plain struct shared. Rejected: passing the arguments through untouched, which would share `value(…)` structs too.
+
+Artifacts: crates/crush-vm/src/cosm_rt.rs, crates/crush-lang-sdk/tests/cosm_k1_records.rs
+## 2026-12-23T20:00:31-06:00 — CRUSH-751: guards share one panic hook and one set of signal handlers; the hook stays, the handlers go
+
+Reason:
+`TermGuard::install` chained another panic hook and replaced the signal handlers on every call, and nothing was undone on drop (#731). The guards now share both. The last guard puts the previous signal dispositions back, because a host that embeds the SDK owns them again once its `--term` run is over. The panic hook is installed once and stays: `std::panic::take_hook` panics on a panicking thread, which is when a guard is often dropped, and taking it out could remove a hook chained later by someone else. With raw mode off it does nothing.
+
+The debugger shares its terminal with the program it stopped, so `crush-debug --term` suspends raw mode for each of its own reads and writes instead of asking programs to avoid raw mode under the debugger.
+
+Artifacts: crates/crush-lang-sdk/src/term.rs, crates/crush-lang-sdk/src/bin/crush-debug.rs
+
+Author type: agent
+
+
 ## 2026-12-23T20:03:42-06:00 — [ARCHITECTURAL] [ADOPTED] CRUSH-800: a host capability declares its cost in steps, charged against max_steps
 
 Reason:
@@ -1528,3 +1562,50 @@ Artifacts: crates/tree-sitter-crush/test_*.crush, tools/errand/conformance-known
 Author type: agent
 
 
+## 2026-12-23T21:10:00-06:00 — [ARCHITECTURAL] [ADOPTED] Block scope is resolved by renaming in crush-frontend, before the optimizer; engines keep name-keyed locals (#634 / CRUSH-771)
+
+Reason:
+The semantic checker gave `let` block scope while every engine keyed a function's locals by name, so an inner `let x` and an outer `x` shared a slot and the program was silently wrong. `crush-frontend/src/scoping.rs` gives a nested binding a storage name of its own (`x__2`) when its name has a second meaning in the function (an outer binding, a function, a module, or a closure capture in another block). One pass covers the scheduler, PortableVm, FastVM, JIT, AOT Rust and AOT C with no change to any of them, and a program with no such clash compiles to the same CASM as before. It must run before the optimizer, which splices the body of `if true { … }` into the enclosing block and so erases the scope. Only functions the Crush parser produced are resolved: walkers lower their own languages' scoping, and Python and JS `var` names are meant to outlive a block. The Rust walker set the precedent (CRUSH-xps-6).
+
+Artifacts: crates/crush-frontend/src/scoping.rs, crates/crush-frontend/src/import_system.rs, crates/crush-frontend/src/optimizer.rs, crates/crush-frontend/src/compiler.rs
+## 2026-12-31T14:01:46-06:00 — CRUSH-803: compile analyses share one JSON form per function; the scheduler step loop builds no values it doesn't use
+
+Reason:
+`casm_to_vm_named` rebuilt the set of every function name for every function, so compile time grew with the square of the function count. Each top-level function body is now serialized to JSON once and walked by both `rebound_names_json` and the function-scope analysis, and `boxed_names` walks its JSON as is instead of round-tripping it through `Vec<Statement>` (a body with a non-finite float no longer looks empty to it; such a literal is still refused, it has no CASM form). In the scheduler, the per-step path builds no `VmError` unless one is returned, reads instruction sizes from a table, passes the run's fixed context as one `StepCtx`, and resolves `CALL` targets once per run. String `+` extends an owned left operand in place (`arithmetic::concat_values`), with the same text as `as_text`.
+
+Artifacts: crates/crush-lang-sdk/src/compile.rs, crates/crush-frontend/src/compiler.rs, crates/crush-vm/src/scheduler.rs, crates/crush-vm/src/bytecode.rs, crates/crush-vm/src/arithmetic.rs
+
+Author type: agent
+
+
+
+
+## 2026-12-31T14:05:14-06:00 — CRUSH-482: crush-vm-py opts in to the merge-time version bump through package.metadata
+
+Reason:
+crush-vm-py is outside the workspace and can't inherit the version, and crush-web, also outside it, keeps a version of its own. The bump tool can't tell the two apart, so the crate says it: `[package.metadata.bump-version] follow-workspace = true`. Cargo and maturin ignore the key. The version itself isn't edited here: the next bump made with a tool that knows the key sets it.
+
+Artifacts: crates/crush-vm-py/Cargo.toml
+
+Author type: agent
+
+Rejected alternatives:
+- **Scoped slots in the VM (enter/leave block opcodes)**: a CVM1 change to repeat in six engines for what is a naming problem.
+- **Rename in the parser**: rendered source, extracted symbols and type errors would show storage names instead of the author's.
+- **Rename every nested binding**: churns the CASM and debugger names of every program for no change in behaviour.
+- **set the version by hand in this change**: it would be behind again at the merge that lands it
+- **have the bump run scripts/check-python-versions.py**: runs a script from the pull request on the merger's machine
+
+## 2027-01-01T00:00:00+00:00 — CRUSH-806: the version bump runs in CI, from a script written for crush-ast only
+
+Reason:
+The bump only happened when a maintainer merged with the local merge tool; GitHub's merge button skipped it, and v0.16.9 through v0.16.26 were never tagged. crush-ast is public, so Actions minutes are free and running the bump on every push to main costs nothing. The script is crush-ast's own rather than a copy of the shared multi-repo one: the shared one missed the renamed `crush-walker-core` dependency and crush-vm-py's `follow-workspace`, and a vendored copy with local patches drifts. The ruleset on main only refuses deletion and non-fast-forward pushes, so the workflow can push the bump commit; a refused push means main moved, and the job retries on the new main.
+
+Artifacts: scripts/bump-version.py, .github/workflows/release.yml
+
+Author type: agent
+
+Rejected alternatives:
+- **vendor the shared bump-version script with local patches**: two bugs to carry, and the copy drifts from the shared one
+- **bump inside each PR**: every open PR would conflict on Cargo.toml after each merge
+- **a release:major label**: 1.0.0 should be cut on purpose, by a manual workflow run

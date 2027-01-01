@@ -36,7 +36,9 @@ cd crates/crush-web && cargo fetch --locked   # error: cannot update the lock fi
 - [x] `wasm-bindgen = "=0.2.126"` in `crates/crush-web/Cargo.toml`.
 - [x] CI fails when an excluded crate's lock no longer resolves as committed, and runs crush-web's
       tests with `--locked`.
-- [ ] The merge-time bump refreshes the excluded crates' lockfiles (outside this repo, see below).
+- [x] The version bump refreshes the excluded crates' lockfiles: `scripts/bump-version.py`, run by
+      `release.yml` after every merge (CRUSH-806), moves our crates in all three `Cargo.lock` files and
+      checks each with `cargo metadata --locked`.
 
 ## Resolution
 
@@ -50,6 +52,6 @@ cd crates/crush-web && cargo fetch --locked   # error: cannot update the lock fi
 
 ## Follow-up
 
-The merge-time bump is made by tooling outside this repo. Until it also refreshes the lockfiles of the
-excluded crates, their versions lag again after the next merge. Once it does, make the warning in the
-script an error.
+Done in CRUSH-806: the bump now lives in this repo (`scripts/bump-version.py`) and refreshes the
+excluded crates' lockfiles too. Left for later: once a few bumps have run, make the lagging-version
+warning in `scripts/check-excluded-locks.py` an error.

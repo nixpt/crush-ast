@@ -59,19 +59,41 @@ $ crush-run run examples/crush/imports/main.crush
   the same name; two qualifiers of the same spelling for different files are an error.
 - **Inside a module** a bare call resolves to the module's own functions first
   (`__facet_list(…)` → `facet::__facet_list`), then the module's own selective imports, then globals
-  (builtins, capabilities). A parameter or local of the same name shadows all of them.
+  (builtins, capabilities). A parameter or local of the same name shadows all of them until its block or closure ends (#634).
 - **Module contents.** Definitions only: `fn`, `struct` / `impl` / `trait` (incl. `@kind`), and imports
   of other Crush modules. The module's `main` is ignored. Any other top-level statement — `let`, a call,
   `use @…` — is a compile error naming file and line: a module has no init code, so there is no hidden
   init order. (`Parser::parse_module` keeps the top-level statements apart for this check.) Kind names
   (`struct` / `trait`) are **not** mangled: Kinds are one global namespace, so the same name declared
   in two different files (two modules, or a module and the importer) is a compile error naming both
-  (#515). A redeclaration inside one file keeps its old behaviour. Per-module Kinds are planned (#523,
+  (#515). So is a `struct` declared twice inside one file (CRUSH-191). Per-module Kinds are planned (#523,
   `docs/design/visibility-and-packages.md` §3).
 - **Graph.** Each file is loaded once per compile (keyed by canonical path, so a diamond shares one
   copy, and so do two routes to one file through a symlink); a cycle is a compile error showing it (`ca.crush → cb.crush → ca.crush`); nesting is capped at
   `ImportOptions::max_depth` (64).
 - **Placement.** Imports go at the top level of a file. One inside a function (`fn main` included) or block is refused.
+
+## JavaScript modules (CRUSH-686)
+
+A `.js` file that imports `.js` files is linked by the JS walker, before there is a CAST program:
+`crush_lang_js::lower::link_file(path)`, on the boa lowering. The rules above are for `.crush` files and
+do not apply to it; JS has its own.
+
+- **Paths.** Only a relative path that names a `.js` or `.mjs` file (`./a.js`, `../b/c.js`). A bare name
+  (`three`) is refused by name: there are no host modules yet. There is no search path and no
+  `node_modules` lookup. As in node, the path is looked up from the real location of the importing file
+  (symlinks followed), and `x/..` in it is collapsed first.
+- **Code runs.** Unlike a Crush module, a JS module has top-level code. Each file's runs once, imports
+  before importers, in one `main`.
+- **Names.** Top-level names of every file but the entry are made unique, classes included, so two files
+  may declare the same class name.
+- **Bindings are live.** An importer sees a later change by the exporting file, and cannot assign to the
+  import itself.
+- **Graph.** Each file is loaded once, by canonical path. A cycle is refused and shown, as for Crush
+  modules, although JS allows one.
+- **Errors** name the file, line and column they are in.
+
+`crush-walk-run --js-lowering boa main.js` runs a linked program. The default JS frontend does not link.
 
 ## Visibility (stage 1: implemented, #519)
 

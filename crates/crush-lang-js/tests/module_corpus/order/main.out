@@ -1,0 +1,5 @@
+log.js runs
+side.js runs
+a.js runs
+main.js runs
+[ 'side', 'a', 'main' ]

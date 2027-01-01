@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-347 |
 | **Priority** | P3 |
-| **Status** | In review (draft PR open, makalu 2026-12-04 — captain ruling implemented) |
+| **Status** | Done — PR #669 merged 2026-12-04 (captain ruling implemented) |
 | **Phase** | M2 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |

@@ -191,6 +191,21 @@ pub(crate) fn js_cap(
     }
 }
 
+/// `value` as a condition: JS truthiness (`js.truthy`), not crush's, where an
+/// empty array or object is falsy and NaN truthy. `is_bool` says the source
+/// expression is always a boolean, which needs no conversion.
+pub(crate) fn js_condition(
+    value: Expression,
+    is_bool: bool,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    if is_bool {
+        value
+    } else {
+        js_cap("js.truthy", vec![value], meta)
+    }
+}
+
 /// JS `x.length` of a string or array. Not [`length_of`]: a JS string counts
 /// UTF-16 code units (`'😀'.length` is 2), crush's `len` counts characters
 /// (CRUSH-748).
@@ -211,6 +226,91 @@ pub(crate) fn length_of(
     Expression::Call {
         function: "len".to_string(),
         args: vec![target],
+        meta,
+    }
+}
+
+/// Where an assignment writes: a variable, or an object field / array slot
+/// (the object and the key).
+pub(crate) enum AssignTo {
+    Var(String),
+    Slot(Expression, Expression),
+}
+
+/// `target = value` for its effect only: the statement form. Its value on the
+/// stack isn't the assigned one (`__crush_assign__` leaves null,
+/// `__crush_setindex__` the container), so it may only be used where that value
+/// is thrown away; [`assign_value`] is the expression form.
+pub(crate) fn assign_discard(
+    target: AssignTo,
+    value: Expression,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    let (function, args) = match target {
+        AssignTo::Var(name) => (
+            "__crush_assign__",
+            vec![
+                Expression::Var {
+                    name,
+                    meta: meta.clone(),
+                },
+                value,
+            ],
+        ),
+        AssignTo::Slot(obj, key) => ("__crush_setindex__", vec![obj, key, value]),
+    };
+    Expression::Call {
+        function: function.to_string(),
+        args,
+        meta,
+    }
+}
+
+/// `target = value` where its value is used (`a = b = 4`, `f(x = 1)`,
+/// `while ((x = next()) != null)`): the assigned value, as in JS.
+///
+/// A variable is written, then read back. A slot is not read back: evaluating
+/// `value` may change what `o[k]` names (`a[i] = i = 2`), and `o` or `k` may
+/// have side effects of their own (`a[i++] = 4`). Its value goes through the
+/// hidden variable `temp`, so everything is evaluated once, in JS order.
+pub(crate) fn assign_value(
+    target: AssignTo,
+    value: Expression,
+    temp: String,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    let write_then_read = |name: String, value: Expression| {
+        let read = Expression::Var {
+            name: name.clone(),
+            meta: meta.clone(),
+        };
+        let write = assign_discard(AssignTo::Var(name), value, meta.clone());
+        sequence(write, read, meta.clone())
+    };
+    match target {
+        AssignTo::Var(name) => write_then_read(name, value),
+        AssignTo::Slot(obj, key) => {
+            let read = Expression::Var {
+                name: temp.clone(),
+                meta: meta.clone(),
+            };
+            let value = write_then_read(temp, value);
+            let write = assign_discard(AssignTo::Slot(obj, key), value, meta.clone());
+            sequence(write, read, meta.clone())
+        }
+    }
+}
+
+/// Evaluate `first`, drop its value, give `then`: a `__crush_ternary__` whose
+/// branches are the same, so it doesn't matter what `first` leaves.
+fn sequence(
+    first: Expression,
+    then: Expression,
+    meta: HashMap<String, serde_json::Value>,
+) -> Expression {
+    Expression::Call {
+        function: "__crush_ternary__".to_string(),
+        args: vec![first, then.clone(), then],
         meta,
     }
 }

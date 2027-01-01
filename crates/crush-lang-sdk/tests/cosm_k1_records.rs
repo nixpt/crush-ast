@@ -299,6 +299,37 @@ fn main() {
     );
 }
 
+/// `a[i] = p`, `a.push(p)` and `m[k] = p` store a struct as an assignment does:
+/// the instance, or a copy for a `value(…)` Kind. They stored a plain map of
+/// its fields, which had no methods (CRUSH-763).
+#[test]
+fn array_and_map_writes_store_the_struct() {
+    let program = |kind: &str| {
+        format!(
+            r#"
+{kind}
+struct P {{ x: int }}
+impl P {{ fn dbl(self) {{ return self.x * 2; }} }}
+fn main() {{
+    let p = P {{ x: 1 }}
+    let a = [0]
+    a[0] = p
+    a.push(p)
+    let m = {{}}
+    m["k"] = p
+    p.x = 5
+    print(a[0].dbl())
+    print(a[1].dbl())
+    print(m["k"].x)
+}}
+"#
+        )
+    };
+    run_both(&program(""), "10\n10\n5\n");
+    run_both(&program("@kind(semantics: value(copy))"), "2\n2\n1\n");
+    run_both(&program("@kind(semantics: value(move))"), "2\n2\n1\n");
+}
+
 #[test]
 fn value_move_behaves_as_copy_at_run_time() {
     run_both(

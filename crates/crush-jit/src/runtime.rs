@@ -416,13 +416,15 @@ unsafe fn jit_runtime_helper_inner(ctx: *mut JitContext, opcode: i64, arg: i64) 
                     Some(Object::Tuple(t)) => t.len(),
                     Some(Object::Vector(v)) => v.len(),
                     Some(Object::Set(s)) => s.len(),
+                    // `len` of anything else is an error, as on every other
+                    // engine; it used to push null (#855).
                     _ => {
-                        ctx.push(JitValue::null());
+                        ctx.error = 1; // FastVM: TypeMismatch
                         return;
                     }
                 },
                 None => {
-                    ctx.push(JitValue::null());
+                    ctx.error = 1; // FastVM: TypeMismatch
                     return;
                 }
             };

@@ -821,6 +821,40 @@ fn pub_dunder_is_w_vis02_on_the_cli_and_denied() {
     assert_prints(&run_in(d.path(), &["main.crush"]), &["1"]);
 }
 
+/// #634: a `let` in one closure or block hid an imported function of the same
+/// name everywhere else in the function (`Undefined function: positional`).
+#[test]
+fn a_local_hides_an_imported_function_only_in_its_own_block() {
+    let dir = tree(&[
+        ("lib.crush", "pub fn positional(s, n) { return s + n }\n"),
+        ("geo.crush", "pub fn area(w) { return w * w }\n"),
+        (
+            "main.crush",
+            r#"import lib { positional }
+import geo
+fn run(f) { f() }
+fn method(positional) { return positional }
+fn main() {
+    run(|| { let positional = 5; print(positional) })
+    run(|| { print(positional("a", "b")) })
+    if true { let positional = 6; print(positional) }
+    for positional in [7] { print(positional) }
+    match 8 { positional => { print(positional) } }
+    try { throw 9 } catch positional { print(positional) }
+    print(positional("c", "d"))
+    if true { let geo = {area: 1}; print(geo.area) }
+    print(geo.area(3))
+    print(method(10))
+}
+"#,
+        ),
+    ]);
+    assert_prints(
+        &run_in(dir.path(), &["main.crush"]),
+        &["5", "ab", "6", "7", "8", "9", "cd", "1", "9", "10"],
+    );
+}
+
 /// CRUSH-801: two `util.crush` files, each imported as `util` by the module
 /// next to it, failed with `duplicate function "util"`. Each caller must reach
 /// its own file, through a plain call, a function value and a closure, and the

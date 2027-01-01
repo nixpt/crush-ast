@@ -601,17 +601,20 @@ fn prepare_blocks(
         warnings: &mut warnings,
         crush_functions: program.functions.keys().cloned().collect(),
         lowered: Vec::new(),
+        ended: HashSet::new(),
         owner: HashMap::new(),
+        file_level,
     };
     for (name, func) in program.functions.iter_mut() {
         // What this function's blocks become is owned like it (V3b, #522).
         pass.owner = func.meta.clone();
+        pass.ended.clear();
         let mut known_locals: HashSet<String> =
             func.params.iter().map(|(name, _)| name.clone()).collect();
         let mut uses = if name == "main" {
             Vec::new()
         } else {
-            file_level.clone()
+            pass.file_level.clone()
         };
         prepare_stmts(&mut func.body, &mut known_locals, &mut uses, &mut pass)?;
     }
@@ -664,11 +667,16 @@ struct Pass<'a> {
     crush_functions: HashSet<String>,
     /// Functions made from lowered blocks, added to the program at the end.
     lowered: Vec<(String, crush_cast::Function)>,
+    /// Variables of the current function whose Crush block has ended.
+    ended: HashSet<String>,
     /// The meta of the function whose blocks are being lowered: a lowered
     /// block and its helpers take its owner (`package` / `module`, V3b #522),
     /// so a block inside another package's function never runs as the root
     /// package's code.
     owner: HashMap<String, serde_json::Value>,
+    /// The `use @lang` imports at the top level of the file: they reach every
+    /// function and method.
+    file_level: Vec<crush_cast::ImportStatement>,
 }
 
 /// For a build without the block language's analyzer (its `polyglot-*`
@@ -702,6 +710,101 @@ fn polyglot_use(stmt: &crush_cast::Statement) -> Option<&crush_cast::ImportState
     }
 }
 
+/// [`prepare_stmts`] for a nested block, whose variables (and `variable`, a
+/// loop's) end with it (#634).
+fn prepare_block(
+    body: &mut Vec<crush_cast::Statement>,
+    variable: Option<&String>,
+    known_locals: &HashSet<String>,
+    uses: &[crush_cast::ImportStatement],
+    pass: &mut Pass<'_>,
+) -> anyhow::Result<()> {
+    let mut inner = known_locals.clone();
+    inner.extend(variable.cloned());
+    prepare_stmts(body, &mut inner, &mut uses.to_vec(), pass)?;
+    pass.ended
+        .extend(inner.into_iter().filter(|n| !known_locals.contains(n)));
+    Ok(())
+}
+
+/// Refuse a block that reads a Crush variable whose own block has ended: it
+/// would find nothing (Python, JavaScript) or an empty string (bash).
+/// Names `code` may get elsewhere are left to the guest language.
+fn refuse_ended_local(
+    lang: &str,
+    code: &str,
+    line: Option<&serde_json::Value>,
+    reads: &[String],
+    known_locals: &HashSet<String>,
+    ended: &HashSet<String>,
+) -> anyhow::Result<()> {
+    let guest_has = |name: &str| match lang {
+        "python" => PYTHON_BUILTINS.split_whitespace().any(|n| n == name),
+        "bash" | "sh" => shell_mentions_plainly(code, name),
+        _ => JAVASCRIPT_GLOBALS.split_whitespace().any(|n| n == name),
+    };
+    let Some(name) = reads
+        .iter()
+        .find(|n| ended.contains(*n) && !known_locals.contains(*n) && !guest_has(n))
+    else {
+        return Ok(());
+    };
+    let at = line
+        .and_then(|l| l.as_u64())
+        .map(|l| format!("line {l}: "))
+        .unwrap_or_default();
+    anyhow::bail!(
+        "{at}@{lang} block reads `{name}`, but that Crush variable ended with the block it was \
+         declared in; declare it before that block (`let {name} = …`) and assign it inside"
+    )
+}
+
+/// The names the `use @lang` imports bind in a block, which it reads as its own
+/// (`use @lang python "math" as np`). `bound` lists what guest code binds.
+#[cfg(any(feature = "polyglot-python", feature = "polyglot-javascript"))]
+fn imported_names(
+    lang: &str,
+    imports: &[crush_cast::ImportStatement],
+    bound: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    match crush_frontend::lang_imports::import_header(lang, imports) {
+        Ok(Some(header)) => bound(&header),
+        // A bad import is reported when the block is compiled.
+        _ => Vec::new(),
+    }
+}
+
+/// Python's builtin functions and constants that make plausible variable names.
+const PYTHON_BUILTINS: &str = "\
+    abs all any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile \
+    complex copyright credits delattr dict dir divmod enumerate eval exec exit filter float \
+    format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass \
+    iter len license list locals map max memoryview min next object oct open ord pow print \
+    property quit range repr reversed round set setattr slice sorted staticmethod str sum \
+    super tuple type vars zip";
+
+/// The same for Node's globals.
+const JAVASCRIPT_GLOBALS: &str = "\
+    Array BigInt Boolean Buffer Date Error Infinity Intl JSON Map Math NaN Number Object \
+    Promise Proxy Reflect RegExp Set String Symbol URL WeakMap WeakSet arguments atob btoa \
+    clearInterval clearTimeout console crypto decodeURI decodeURIComponent encodeURI \
+    encodeURIComponent escape eval exports fetch global globalThis isFinite isNaN module \
+    navigator parseFloat parseInt performance process queueMicrotask require setImmediate \
+    setInterval setTimeout structuredClone undefined unescape";
+
+/// Whether shell `code` has `name` as a word other than `$name` / `${name}`:
+/// it may assign it (`name=1`, `for name in`, `read name`).
+fn shell_mentions_plainly(code: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(name).any(|(at, _)| {
+        let before = &code[..at];
+        !before.ends_with(word)
+            && !code[at + name.len()..].starts_with(word)
+            && !before.ends_with('$')
+            && !before.ends_with("${")
+    })
+}
+
 fn prepare_stmts(
     stmts: &mut Vec<crush_cast::Statement>,
     known_locals: &mut HashSet<String>,
@@ -713,6 +816,11 @@ fn prepare_stmts(
     while i < stmts.len() {
         let stmt = &mut stmts[i];
         i += 1;
+        // Blocks inside the statement's expressions: they run before the
+        // statement itself binds anything.
+        for expr in statement_exprs(stmt) {
+            prepare_expr(expr, known_locals, uses, pass)?;
+        }
         if let Some(import) = polyglot_use(stmt) {
             uses.push(import.clone());
             continue;
@@ -752,6 +860,7 @@ fn prepare_stmts(
                 code,
                 variables,
                 outputs,
+                imports,
                 meta,
                 ..
             } if lang == "python" || lang == "javascript" || lang == "js" || lang == "node" => {
@@ -772,9 +881,28 @@ fn prepare_stmts(
                     {
                         let crush_lang_python::analyzer::FreeVars {
                             reads,
+                            rebound,
                             top_level_bound,
                             bound_anywhere,
                         } = free_vars;
+                        let imported = imported_names(lang, imports, |header| {
+                            crush_lang_python::analyzer::free_variables(header)
+                                .map(|names| names.bound_anywhere.into_iter().collect())
+                                .unwrap_or_default()
+                        });
+                        let unbound: Vec<String> = reads
+                            .iter()
+                            .filter(|name| !imported.contains(name))
+                            .cloned()
+                            .collect();
+                        refuse_ended_local(
+                            lang,
+                            code,
+                            meta.get("line"),
+                            &unbound,
+                            known_locals,
+                            &pass.ended,
+                        )?;
                         let inputs: Vec<String> = reads
                             .into_iter()
                             .filter(|name| known_locals.contains(name))
@@ -784,6 +912,7 @@ fn prepare_stmts(
                             outputs,
                             &top_level_bound,
                             &bound_anywhere,
+                            &rebound,
                             known_locals,
                             warnings,
                         )?;
@@ -804,7 +933,7 @@ fn prepare_stmts(
                         *variables = inputs;
                     }
                     #[cfg(not(feature = "polyglot-python"))]
-                    let _ = (lang, code, variables);
+                    let _ = (lang, code, variables, imports);
                     #[cfg(not(feature = "polyglot-python"))]
                     declare_unanalyzed_outputs(outputs, meta, known_locals);
                 } else {
@@ -816,6 +945,24 @@ fn prepare_stmts(
                             top_level_bound,
                             bound_anywhere,
                         } = free_vars;
+                        let imported = imported_names(lang, imports, |header| {
+                            crush_lang_js::freevars::free_variables(header)
+                                .map(|names| names.bound_anywhere.into_iter().collect())
+                                .unwrap_or_default()
+                        });
+                        let unbound: Vec<String> = reads
+                            .iter()
+                            .filter(|name| !imported.contains(name))
+                            .cloned()
+                            .collect();
+                        refuse_ended_local(
+                            lang,
+                            code,
+                            meta.get("line"),
+                            &unbound,
+                            known_locals,
+                            &pass.ended,
+                        )?;
                         let inputs: Vec<String> = reads
                             .into_iter()
                             .filter(|name| known_locals.contains(name))
@@ -825,6 +972,7 @@ fn prepare_stmts(
                             outputs,
                             &top_level_bound,
                             &bound_anywhere,
+                            &[],
                             known_locals,
                             warnings,
                         )?;
@@ -843,7 +991,7 @@ fn prepare_stmts(
                         *variables = inputs;
                     }
                     #[cfg(not(feature = "polyglot-javascript"))]
-                    let _ = (lang, code, variables);
+                    let _ = (lang, code, variables, imports);
                     #[cfg(not(feature = "polyglot-javascript"))]
                     declare_unanalyzed_outputs(outputs, meta, known_locals);
                 }
@@ -864,9 +1012,18 @@ fn prepare_stmts(
                 lang,
                 code,
                 variables,
+                meta,
                 ..
             } if lang == "bash" || lang == "sh" => {
                 let refs = bash_var_refs(code);
+                refuse_ended_local(
+                    lang,
+                    code,
+                    meta.get("line"),
+                    &refs,
+                    known_locals,
+                    &pass.ended,
+                )?;
                 let inputs: Vec<String> = refs
                     .into_iter()
                     .filter(|name| known_locals.contains(name))
@@ -878,22 +1035,198 @@ fn prepare_stmts(
                 else_body,
                 ..
             } => {
-                prepare_stmts(then_body, known_locals, &mut uses.clone(), pass)?;
+                prepare_block(then_body, None, known_locals, uses, pass)?;
                 if let Some(else_body) = else_body {
-                    prepare_stmts(else_body, known_locals, &mut uses.clone(), pass)?;
+                    prepare_block(else_body, None, known_locals, uses, pass)?;
                 }
             }
             Statement::While { body, .. } => {
-                prepare_stmts(body, known_locals, &mut uses.clone(), pass)?
+                prepare_block(body, None, known_locals, uses, pass)?;
             }
             Statement::For { variable, body, .. } => {
-                known_locals.insert(variable.clone());
+                prepare_block(body, Some(variable), known_locals, uses, pass)?;
+            }
+            Statement::TryCatch {
+                body,
+                error_var,
+                handler,
+                ..
+            } => {
                 prepare_stmts(body, known_locals, &mut uses.clone(), pass)?;
+                // The error variable is a local of the handler only.
+                let added = known_locals.insert(error_var.clone());
+                prepare_stmts(handler, known_locals, &mut uses.clone(), pass)?;
+                if added {
+                    known_locals.remove(error_var);
+                }
+            }
+            Statement::FunctionDef { params, body, .. } => {
+                prepare_function(params, body, pass)?;
+            }
+            // An imported module's declaration is merged into `main`, but its
+            // methods are owned like the module's functions.
+            Statement::ImplBlock { methods, meta, .. }
+            | Statement::TraitDef { methods, meta, .. } => {
+                let outer = std::mem::replace(&mut pass.owner, meta.clone());
+                for method in methods {
+                    if let Some(body) = &mut method.body {
+                        prepare_function(&method.params, body, pass)?;
+                    }
+                }
+                pass.owner = outer;
+            }
+            Statement::AI(crush_cast::ai::AIStatement::SemanticSwitch {
+                cases, fallback, ..
+            }) => {
+                for body in cases.iter_mut().map(|(_, body)| body).chain(fallback) {
+                    prepare_stmts(body, known_locals, &mut uses.clone(), pass)?;
+                }
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// The body of a method or a nested function: it sees its parameters, and none
+/// of the variables around it.
+fn prepare_function(
+    params: &[(String, crush_cast::CastType)],
+    body: &mut Vec<crush_cast::Statement>,
+    pass: &mut Pass<'_>,
+) -> anyhow::Result<()> {
+    let mut known_locals = params.iter().map(|(name, _)| name.clone()).collect();
+    let mut uses = pass.file_level.clone();
+    prepare_stmts(body, &mut known_locals, &mut uses, pass)
+}
+
+/// The expressions a statement holds directly, in the order they run; the
+/// statements it holds are [`prepare_stmts`]' business.
+fn statement_exprs(stmt: &mut crush_cast::Statement) -> Vec<&mut crush_cast::Expression> {
+    use crush_cast::Statement;
+    match stmt {
+        Statement::VarDecl { value, .. }
+        | Statement::Assign { value, .. }
+        | Statement::Export { value, .. }
+        | Statement::Throw { value, .. } => vec![value],
+        Statement::ExprStmt { expr, .. } => vec![expr],
+        Statement::If { condition, .. } => vec![condition],
+        Statement::While { condition, .. } => vec![condition],
+        Statement::For { iterable, .. } => vec![iterable],
+        Statement::Return { value, .. } => value.iter_mut().collect(),
+        Statement::SetField { target, value, .. } => vec![target, value],
+        Statement::DomMutate {
+            target,
+            value,
+            value2,
+            ..
+        } => std::iter::once(target).chain(value).chain(value2).collect(),
+        Statement::DomEventListener {
+            target, callback, ..
+        } => vec![target, callback],
+        Statement::AI(crush_cast::ai::AIStatement::SemanticSwitch { target, .. }) => {
+            vec![target]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// [`prepare_stmts`] for the statements inside an expression: the bodies of
+/// lambdas, `match` arms and `scope` blocks.
+fn prepare_expr(
+    expr: &mut crush_cast::Expression,
+    known_locals: &mut HashSet<String>,
+    uses: &[crush_cast::ImportStatement],
+    pass: &mut Pass<'_>,
+) -> anyhow::Result<()> {
+    use crush_cast::Expression;
+    let parts: Vec<&mut Expression> = match expr {
+        Expression::Lambda { params, body, .. } => {
+            // A lambda sees the variables around it; its own stay inside.
+            let mut inner = known_locals.clone();
+            inner.extend(params.iter().map(|(name, _)| name.clone()));
+            return prepare_stmts(body, &mut inner, &mut uses.to_vec(), pass);
+        }
+        Expression::Scope { body, .. } => {
+            return prepare_stmts(body, known_locals, &mut uses.to_vec(), pass);
+        }
+        Expression::Match {
+            expression, arms, ..
+        } => {
+            prepare_expr(expression, known_locals, uses, pass)?;
+            for arm in arms {
+                let mut bindings = Vec::new();
+                pattern_bindings(&arm.pattern, &mut bindings);
+                bindings.retain(|name| known_locals.insert(name.clone()));
+                prepare_stmts(&mut arm.body, known_locals, &mut uses.to_vec(), pass)?;
+                for name in bindings {
+                    known_locals.remove(&name);
+                }
+            }
+            return Ok(());
+        }
+        Expression::BinaryOp { left, right, .. } => vec![left, right],
+        Expression::UnaryOp { operand, .. } => vec![operand],
+        Expression::CallValue { callee, args, .. } => {
+            std::iter::once(&mut **callee).chain(args).collect()
+        }
+        Expression::MethodCall { target, args, .. } => {
+            std::iter::once(&mut **target).chain(args).collect()
+        }
+        Expression::Call { args, .. }
+        | Expression::CapabilityCall { args, .. }
+        | Expression::VectorMath { args, .. }
+        | Expression::Spawn { args, .. }
+        | Expression::Construct { args, .. }
+        | Expression::Pipeline { segments: args, .. }
+        | Expression::ArrayLiteral { elements: args, .. }
+        | Expression::TupleLiteral { elements: args, .. }
+        | Expression::ListLiteral { elements: args, .. }
+        | Expression::VectorLiteral { elements: args, .. }
+        | Expression::SetLiteral { elements: args, .. } => args.iter_mut().collect(),
+        Expression::ObjectLiteral { properties, .. } => {
+            properties.iter_mut().map(|(_, value)| value).collect()
+        }
+        Expression::GetField { target, .. } => vec![target],
+        Expression::Index { target, index, .. } => vec![target, index],
+        Expression::Range { start, end, .. } => vec![start, end],
+        Expression::Await { expression, .. } => vec![expression],
+        Expression::DomQuery { selector, .. } => vec![selector],
+        Expression::AI(ai) => {
+            use crush_cast::ai::AIExpression;
+            match ai {
+                AIExpression::ContextAware { expression, .. } => vec![expression],
+                AIExpression::SemanticMatch { target, .. } => vec![target],
+                AIExpression::Synthesize {
+                    context_refs,
+                    examples,
+                    ..
+                } => context_refs
+                    .iter_mut()
+                    .chain(examples.iter_mut().flatten())
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    for part in parts {
+        prepare_expr(part, known_locals, uses, pass)?;
+    }
+    Ok(())
+}
+
+/// The names a `match` pattern binds.
+fn pattern_bindings(pattern: &crush_cast::Pattern, out: &mut Vec<String>) {
+    match pattern {
+        crush_cast::Pattern::Identifier { name } => out.push(name.clone()),
+        crush_cast::Pattern::Struct { fields, .. } => {
+            for (_, field) in fields {
+                pattern_bindings(field, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Resolve a block's marshaled outputs from its declared `->` list (or, in
@@ -903,12 +1236,16 @@ fn prepare_stmts(
 /// block (a hard compile error otherwise) and each becomes a Crush variable
 /// at this line. Without `->`, the old implicit rule still applies, but the
 /// caller records a warning naming the exported variable (and, when it
-/// overwrites an existing Crush variable, the clobber).
+/// overwrites an existing Crush variable, the clobber). `rebound` are the
+/// inputs the block gives a new value: one that is not exported is warned about
+/// too, since the change is lost.
+#[allow(clippy::too_many_arguments)]
 fn resolve_outputs(
     lang: &str,
     declared: &[String],
     top_level_bound: &[String],
     bound_anywhere: &HashSet<String>,
+    rebound: &[String],
     known_locals: &HashSet<String>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<Vec<String>> {
@@ -924,7 +1261,16 @@ fn resolve_outputs(
         return Ok(declared.to_vec());
     }
 
-    match top_level_bound.last() {
+    let exported = top_level_bound.last();
+    for name in rebound {
+        if known_locals.contains(name) && Some(name) != exported {
+            warnings.push(format!(
+                "@{lang} block changes `{name}`, but the Crush variable keeps its value; \
+                 add `{name}` to the block's `->` list to take the change over"
+            ));
+        }
+    }
+    match exported {
         Some(name) => {
             warnings.push(format!(
                 "@{lang} block exports `{name}` implicitly; add `-> {name}` to declare it"
@@ -1007,8 +1353,16 @@ fn lower_block(
         None => code.clone(),
     };
 
-    let (reads, top_level_bound, bound_anywhere) =
+    let (reads, rebound, top_level_bound, bound_anywhere) =
         block_free_variables(lang, &code).map_err(|e| refuse(e.to_string()))?;
+    refuse_ended_local(
+        lang,
+        &code,
+        meta.get("line"),
+        &reads,
+        known_locals,
+        &pass.ended,
+    )?;
     let inputs: Vec<String> = reads
         .iter()
         .filter(|n| known_locals.contains(*n))
@@ -1030,6 +1384,7 @@ fn lower_block(
         outputs,
         &top_level_bound,
         &bound_anywhere,
+        &rebound,
         known_locals,
         pass.warnings,
     )?;
@@ -1166,25 +1521,25 @@ fn lower_block(
     Ok(out)
 }
 
-/// `(reads, top_level_bound, bound_anywhere)` of a block, from its language's
-/// analyzer — or an error saying the feature isn't built.
+/// `(reads, rebound, top_level_bound, bound_anywhere)` of a block, from its
+/// language's analyzer — or an error saying the feature isn't built.
 #[allow(clippy::type_complexity)]
 fn block_free_variables(
     lang: &str,
     code: &str,
-) -> anyhow::Result<(Vec<String>, Vec<String>, HashSet<String>)> {
+) -> anyhow::Result<(Vec<String>, Vec<String>, Vec<String>, HashSet<String>)> {
     match lang {
         #[cfg(feature = "polyglot-python")]
         "python" => {
             let fv = crush_lang_python::analyzer::free_variables(&dedent(code))
                 .map_err(|e| anyhow::anyhow!("Python syntax error: {e}"))?;
-            Ok((fv.reads, fv.top_level_bound, fv.bound_anywhere))
+            Ok((fv.reads, fv.rebound, fv.top_level_bound, fv.bound_anywhere))
         }
         #[cfg(feature = "polyglot-javascript")]
         "javascript" => {
             let fv = crush_lang_js::freevars::free_variables(&dedent(code))
                 .map_err(|e| anyhow::anyhow!("JavaScript syntax error: {e}"))?;
-            Ok((fv.reads, fv.top_level_bound, fv.bound_anywhere))
+            Ok((fv.reads, Vec::new(), fv.top_level_bound, fv.bound_anywhere))
         }
         _ => {
             let _ = code;
@@ -1236,8 +1591,9 @@ fn lower_block_function(
 }
 
 /// After [`PolyglotMode::Lower`], no `@python` / `@javascript` block may be
-/// left to `EXEC_LANG`: one the pass didn't reach (inside a `try`, a lambda,
-/// a `match` arm, …) is refused rather than quietly spawning an interpreter.
+/// left to `EXEC_LANG`: one the pass didn't reach is refused rather than
+/// quietly spawning an interpreter. The pass follows every body the parser
+/// makes, so this is for the ones added later.
 fn refuse_unlowered_blocks(program: &crush_cast::Program) -> anyhow::Result<()> {
     fn find(v: &serde_json::Value) -> Option<(String, u64)> {
         match v {
@@ -1264,8 +1620,7 @@ fn refuse_unlowered_blocks(program: &crush_cast::Program) -> anyhow::Result<()> 
         let lang = crush_frontend::lang_imports::canonical_lang(&lang).unwrap_or("python");
         anyhow::bail!(
             "line {line}: this @{lang} block can't be lowered inline: inline lowering doesn't \
-             reach a block in this position yet (only function bodies and `if` / `while` / \
-             `for` bodies)\n  {}",
+             reach a block in this position yet\n  {}",
             lowering_help(lang)
         );
     }

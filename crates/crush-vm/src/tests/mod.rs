@@ -191,3 +191,5 @@ mod prototype_chain;
 mod cap_patterns;
 
 mod host_cost;
+
+mod vector_ops;

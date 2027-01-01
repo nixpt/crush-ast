@@ -451,7 +451,6 @@ fn names_declared_in_a_block_or_loop_end_with_it() {
 }
 
 #[test]
-#[ignore = "#634: a `let` in a block overwrites the outer variable of the same name"]
 fn a_let_in_a_block_does_not_change_the_outer_variable() {
     check_all(&[
         (
@@ -474,7 +473,6 @@ fn a_let_in_a_block_does_not_change_the_outer_variable() {
 }
 
 #[test]
-#[ignore = "#634: a `for` variable overwrites the outer variable of the same name"]
 fn a_loop_variable_does_not_change_the_outer_variable() {
     check_all(&[(
         "fn run() { let x = 1  for x in [7, 8] { }  return x }",

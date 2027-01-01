@@ -334,6 +334,12 @@ pub fn resolve_imports_reporting(
             ));
         }
     }
+    let root_builtins: BTreeSet<String> = program
+        .functions
+        .keys()
+        .filter(|name| crate::walker_intrinsics::builtin(name).is_some())
+        .cloned()
+        .collect();
     let Some(main) = program.functions.get_mut("main") else {
         return Ok(Vec::new());
     };
@@ -365,6 +371,7 @@ pub fn resolve_imports_reporting(
         roots,
         packages,
         uses: Vec::new(),
+        root_builtins,
     };
     for stmt in &main.body {
         resolver.note_kind(stmt, &origin_display)?;
@@ -469,9 +476,19 @@ struct Scope {
     qualifiers: HashMap<String, usize>,
     /// The package this file belongs to.
     package: usize,
+    /// The builtins the entry file has a function named after.
+    root_builtins: BTreeSet<String>,
 }
 
 impl Scope {
+    /// Whether `name`, in a module's file and naming none of its functions, is
+    /// a builtin that must be marked as one ([`BUILTIN_PROBE_META`]): the
+    /// entry file's functions keep their names in the merged program.
+    fn is_foreign_builtin(&self, name: &str) -> bool {
+        self.own.is_some()
+            && (matches!(name, "has_key" | "map_get") || self.root_builtins.contains(name))
+    }
+
     /// What a bare call `name(…)` refers to, if it is a module function.
     fn bare(&self, name: &str, modules: &[Module]) -> Option<String> {
         if let Some(own) = self.own
@@ -507,6 +524,8 @@ struct Resolver<'a> {
     /// Every use of a module function from a *different* package, in the
     /// order met, for [`Resolver::visibility_findings`].
     uses: Vec<CrossUse>,
+    /// See [`Scope::root_builtins`].
+    root_builtins: BTreeSet<String>,
 }
 
 impl Resolver<'_> {
@@ -814,6 +833,7 @@ impl Resolver<'_> {
         let mut scope = Scope {
             own,
             package,
+            root_builtins: self.root_builtins.clone(),
             ..Scope::default()
         };
         // Where each binding came from, for collision messages.
@@ -1116,8 +1136,9 @@ impl Resolver<'_> {
 }
 
 /// Meta key on a `has_key` / `map_get` call, spawn or value use in an imported
-/// module whose file defines and binds neither: it is the builtin, whatever the
-/// merged program holds. A file's own function of that name shadows the builtin in that file only
+/// module whose file defines and binds neither, and on one of any other builtin
+/// the entry file has a function named after (`fn len`, CRUSH-191): it is the
+/// builtin, whatever the merged program holds. A file's own function of that name shadows the builtin in that file only
 /// (CRUSH-802), and the compiler sees one program, so it is decided here.
 pub(crate) const BUILTIN_PROBE_META: &str = "builtin_probe";
 
@@ -1145,9 +1166,8 @@ fn rewrite_function(
         return Ok(());
     }
     let mut body = serde_json::to_value(&func.body)?;
-    let mut locals: HashSet<String> = func.params.iter().map(|(p, _)| p.clone()).collect();
-    collect_locals(&body, &mut locals);
-    rewrite_value(&mut body, scope, modules, &locals, file, uses)?;
+    let mut locals = Locals(vec![func.params.iter().map(|(p, _)| p.clone()).collect()]);
+    rewrite_value(&mut body, scope, modules, &mut locals, file, uses)?;
     func.body = serde_json::from_value(body)?;
     Ok(())
 }
@@ -1162,48 +1182,49 @@ fn rewrite_statement(
     uses: &mut Vec<CrossUse>,
 ) -> Result<()> {
     let mut v = serde_json::to_value(&*stmt)?;
-    let mut locals = HashSet::new();
-    collect_locals(&v, &mut locals);
-    rewrite_value(&mut v, scope, modules, &locals, file, uses)?;
+    let mut locals = Locals(vec![HashSet::new()]);
+    rewrite_value(&mut v, scope, modules, &mut locals, file, uses)?;
     *stmt = serde_json::from_value(v)?;
     Ok(())
 }
 
-/// Names a function binds locally — parameters, `let`s, loop and catch
-/// variables, lambda parameters, assignment targets. A local shadows a module
-/// function of the same name everywhere in the function (an approximation of
-/// block scoping that can only leave a call unrewritten, never misdirect one).
-fn collect_locals(v: &Value, out: &mut HashSet<String>) {
-    match v {
-        Value::Object(obj) => {
-            let field = |k: &str| obj.get(k).and_then(Value::as_str).map(str::to_string);
-            match obj.get("type").and_then(Value::as_str) {
-                // `Identifier` is a `match` arm's binding.
-                Some("VarDecl") | Some("Identifier") => out.extend(field("name")),
-                Some("Assign") => out.extend(field("target")),
-                Some("For") => out.extend(field("variable")),
-                Some("TryCatch") => out.extend(field("error_var")),
-                Some("Lambda") | Some("FunctionDef") => {
-                    if let Some(ps) = obj.get("params").and_then(Value::as_array) {
-                        out.extend(
-                            ps.iter().filter_map(|p| {
-                                p.get(0).and_then(Value::as_str).map(str::to_string)
-                            }),
-                        );
-                    }
-                }
-                _ => {}
-            }
-            for (k, child) in obj {
-                if k != "meta" {
-                    collect_locals(child, out);
-                }
+/// The local names in scope at one point of a function, innermost block last:
+/// parameters, `let`s, loop, `catch` and pattern variables, polyglot outputs. A
+/// local shadows a module function of the same name until its block or closure
+/// ends (#634).
+struct Locals(Vec<HashSet<String>>);
+
+impl Locals {
+    fn contains(&self, name: &str) -> bool {
+        self.0.iter().any(|block| block.contains(name))
+    }
+
+    fn insert(&mut self, name: Option<&Value>) {
+        if let (Some(block), Some(name)) = (self.0.last_mut(), name.and_then(Value::as_str)) {
+            block.insert(name.to_string());
+        }
+    }
+
+    /// The names a `match` pattern binds.
+    fn insert_pattern(&mut self, pattern: &Value) {
+        if pattern.get("type").and_then(Value::as_str) == Some("Identifier") {
+            self.insert(pattern.get("name"));
+        }
+        for field in pattern
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(field) = field.get(1) {
+                self.insert_pattern(field);
             }
         }
-        Value::Array(items) => items.iter().for_each(|i| collect_locals(i, out)),
-        _ => {}
     }
 }
+
+/// The fields that hold a block of statements.
+const BLOCKS: [&str; 4] = ["body", "then_body", "else_body", "handler"];
 
 /// Point every reference to a module function at its mangled name:
 /// `f(…)` / `spawn f(…)` / `f` as a value, when `f` is the file's own module
@@ -1213,7 +1234,7 @@ fn rewrite_value(
     v: &mut Value,
     scope: &Scope,
     modules: &[Module],
-    locals: &HashSet<String>,
+    locals: &mut Locals,
     file: &str,
     uses: &mut Vec<CrossUse>,
 ) -> Result<()> {
@@ -1229,9 +1250,7 @@ fn rewrite_value(
                             }
                             // The root file's calls need no mark: every other
                             // file's functions are merged under mangled names.
-                            None if scope.own.is_some()
-                                && matches!(name, "has_key" | "map_get") =>
-                            {
+                            None if scope.is_foreign_builtin(name) => {
                                 mark_builtin_probe(obj);
                             }
                             _ => {}
@@ -1244,7 +1263,7 @@ fn rewrite_value(
                     {
                         if let Some(m) = scope.bare(name, modules) {
                             obj.insert("name".to_string(), Value::String(m));
-                        } else if scope.own.is_some() && matches!(name, "has_key" | "map_get") {
+                        } else if scope.is_foreign_builtin(name) {
                             mark_builtin_probe(obj);
                         }
                     }
@@ -1319,10 +1338,59 @@ fn rewrite_value(
                 }
                 _ => {}
             }
+            // A closure may call itself by the name it is being bound to; any
+            // other initializer still sees the previous meaning of the name.
+            let closure = obj
+                .get("value")
+                .and_then(|value| value.get("type"))
+                .and_then(Value::as_str)
+                == Some("Lambda");
+            if ty.as_deref() == Some("VarDecl") && closure {
+                locals.insert(obj.get("name"));
+            }
+            // What the node evaluates outside its own blocks comes first, then
+            // each block in a scope of its own, with the names the node binds
+            // for it.
             for (k, child) in obj.iter_mut() {
-                if k != "meta" {
+                if k != "meta" && !BLOCKS.contains(&k.as_str()) {
                     rewrite_value(child, scope, modules, locals, file, uses)?;
                 }
+            }
+            for k in BLOCKS {
+                let Some(mut block) = obj.get_mut(k).map(Value::take) else {
+                    continue;
+                };
+                locals.0.push(HashSet::new());
+                match (ty.as_deref(), k) {
+                    (Some("For"), "body") => locals.insert(obj.get("variable")),
+                    (Some("TryCatch"), "handler") => locals.insert(obj.get("error_var")),
+                    _ => {}
+                }
+                // A closure or method's parameters, and a match arm's pattern.
+                let params = obj.get("params").and_then(Value::as_array);
+                for param in params.into_iter().flatten() {
+                    locals.insert(param.get(0));
+                }
+                if let Some(pattern) = obj.get("pattern") {
+                    locals.insert_pattern(pattern);
+                }
+                let rewritten = rewrite_value(&mut block, scope, modules, locals, file, uses);
+                locals.0.pop();
+                obj.insert(k.to_string(), block);
+                rewritten?;
+            }
+            match ty.as_deref() {
+                Some("VarDecl") => locals.insert(obj.get("name")),
+                // Assigning a name nothing declared makes a local of it.
+                Some("Assign") => locals.insert(obj.get("target")),
+                Some("LangBlock") => {
+                    let outputs = obj.get("outputs").and_then(Value::as_array);
+                    outputs
+                        .into_iter()
+                        .flatten()
+                        .for_each(|o| locals.insert(Some(o)));
+                }
+                _ => {}
             }
         }
         Value::Array(items) => {

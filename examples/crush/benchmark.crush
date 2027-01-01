@@ -5,8 +5,8 @@ fn bench_loop(n) {
     let sum = 0
     let i = 0
     while i < n {
-        let sum = sum + i
-        let i = i + 1
+        sum = sum + i
+        i = i + 1
     }
     return sum
 }
@@ -22,8 +22,8 @@ fn bench_string_concat(n) {
     let result = ""
     let i = 0
     while i < n {
-        let result = result + "x"
-        let i = i + 1
+        result = result + "x"
+        i = i + 1
     }
     return len(result)
 }

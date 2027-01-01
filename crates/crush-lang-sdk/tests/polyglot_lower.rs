@@ -229,11 +229,21 @@ fn a_block_cannot_call_a_crush_function() {
     );
 }
 
+/// CRUSH-193: it used to be refused, as a position the pass didn't reach. It
+/// is lowered like any other (see `polyglot_block_positions.rs`), and fails
+/// like any other: an error in it is not for the Crush `try` to catch.
 #[test]
-fn a_block_inside_try_is_refused_not_spawned() {
-    let src = "fn main() {\n    try {\n        @python {\n            print(1)\n        }\n    } catch e {\n        print(e)\n    }\n}\n";
-    let e = compile_err(src);
-    assert!(e.contains("line 3") && e.contains("doesn't reach"), "{e}");
+fn a_block_inside_try_is_lowered_not_spawned() {
+    let block = |body: &str| {
+        format!(
+            "fn main() {{\n    try {{\n        @python {{\n            {body}\n        }}\n    }} catch e {{\n        print(e)\n    }}\n}}\n"
+        )
+    };
+    assert_eq!(run(&block("print(1)")).unwrap(), "1");
+    assert_eq!(
+        run(&block("raise ValueError(\"x\")")).unwrap_err(),
+        "runtime: @python block raised a runtime error: (at .crush line 3) ValueError: x"
+    );
 }
 
 #[test]

@@ -43,8 +43,8 @@ fn q6k_block_dot(block_sum) {
         // In a real kernel `q_float` comes from a pointer argument;
         // here we synthesise a constant pattern to exercise the loop path.
         let q   = 1.0          // placeholder — real code loads from buffer
-        let acc = acc + q6k_scale(q)
-        let i   = i + 1
+        acc = acc + q6k_scale(q)
+        i   = i + 1
     }
     return acc
 }
@@ -55,8 +55,8 @@ fn main() {
     let sum = 0.0
     let i   = 0
     while i < n {
-        let sum = sum + q6k_scale(1.0)
-        let i   = i + 1
+        sum = sum + q6k_scale(1.0)
+        i   = i + 1
     }
     io.print("q6k_dequant sum:")
     io.print(sum)
