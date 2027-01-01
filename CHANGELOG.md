@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(aot,jit): `len` of a number, bool or null is an error, as on the VMs. AOT programs got `0` and the JIT got
+  `null`. The JIT also refuses `len` of a struct (#855).
 - fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
   lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
   the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
