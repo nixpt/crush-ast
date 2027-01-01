@@ -20,9 +20,12 @@
   workspace, is an error. A crate behind it is a warning, because the bump happens at merge time, after
   a pull request's CI, and an error would turn every open pull request red after every merge.
 
-**Still open:** the merge-time bump (outside this repo; `scripts/bump-version.sh` was retired) should
-run the script with `--write`, and then the warning becomes an error. crush-web's own 0.3.0 and all of
-part (b), the stability labels, are untouched.
+- 2026-12-31: crush-vm-py's `Cargo.toml` has `[package.metadata.bump-version] follow-workspace = true`,
+  the opt-in that the merge-time bump tool (outside this repo; `scripts/bump-version.sh` was retired)
+  reads. The version catches up at the first bump made with a tool that knows the key.
+
+**Still open:** once a bump has moved crush-vm-py, turn the script's warning into an error. crush-web's
+own 0.3.0 and all of part (b), the stability labels, are untouched.
 
 ## Problem
 
