@@ -651,10 +651,12 @@ impl std::fmt::Display for Value {
 ///   produces bare tokens; `json.stringify` uses `Serialize` and
 ///   produces JSON strings. Drift between the two is **by design** —
 ///   the two formatters serve different consumers.
-/// - `Value::Float(f)` with non-finite values (`NaN`, `±Inf`) is
-///   lossily converted to `0` because `serde_json` does not allow
-///   non-finite floats. Pre-existing call sites in `util::value_to_json`
-///   (now removed) handled this via `Number::from_f64(...).unwrap_or(0)`.
+/// - `Value::Float(f)` always goes through `serialize_f64`. JSON has no
+///   non-finite numbers, so `serde_json` writes `NaN` and `±Inf` as
+///   `null` (as JavaScript's `JSON.stringify` does), in `json.stringify`,
+///   bus payloads and db array/map cells alike; formats that can hold them
+///   (CBOR, MessagePack) keep the real value. This used to write `0`, a
+///   silent wrong number (#850).
 /// - Opaque variants (`Value::Error`, `Value::Bytes`, `Value::Handle`)
 ///   are serialised as **string-wrapped tagged forms** matching their
 ///   `Display` shape verbatim: `"error(msg)"`, `"<N bytes>"`, `"<handle N>"`.
