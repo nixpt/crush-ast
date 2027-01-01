@@ -13,6 +13,10 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 - fix(lang-zsh): vendor the zsh parser (zshrs-parse 0.10.9, MIT) into `crush-lang-zsh`. Every zshrs-parse release on crates.io is yanked, so a fresh `cargo update` or a build without the lockfile failed to resolve, and `crush-lang-zsh` could not be published (#831)
 
+## [0.17.2] - 2027-01-01
+
+- fix(stdlib): variadic str.format, exact int math.*, JSON null for NaN/inf, Bool str.contains
+
 ## [0.17.1] - 2027-01-01
 
 - fix(lang-zsh): vendor zshrs-parse 0.10.9, every crates.io release is yanked (CRUSH-805, #831)
