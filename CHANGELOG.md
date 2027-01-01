@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- ci(artifacts): `artifacts.yml` takes a `buckets_ref` input to build a tag against the buckets commit its
+  `Cargo.lock` was made with, and the root `Cargo.lock` is refreshed for buckets f15c778 (`ring`). v0.17.0's
+  binaries failed to build with `--locked` after buckets moved (CRUSH-806).
 - fix(lang-zsh): vendor the zsh parser (zshrs-parse 0.10.9, MIT) into `crush-lang-zsh`. Every zshrs-parse release on crates.io is yanked, so a fresh `cargo update` or a build without the lockfile failed to resolve, and `crush-lang-zsh` could not be published (#831)
 
 ## [0.17.3] - 2027-01-01
