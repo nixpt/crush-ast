@@ -70,8 +70,10 @@ them out of the browser:
     module attributes (`math.pi`), only while lowering a block;
   - `math.floor` / `math.ceil` (always — they returned floats; see CRUSH-273);
   - a builtin with no Crush lowering (`sum`, `int`, `str`, `abs`, `x in xs`, …), which
-    used to compile to a bare-name capability that fails only when reached;
-  - a block where the pass doesn't reach (inside `try`, a lambda, a `match` arm).
+    used to compile to a bare-name capability that fails only when reached.
+
+  A block inside `try`, a lambda, a `match` arm or a method, which the pass did not
+  reach at first, is lowered since CRUSH-193.
 - **Whole scripts too.** `compile_lowered_script("py" | "js", source)` compiles a
   standalone Python / JS script through the same machinery (exact or loud, unlike
   `compile_source`, which compiles whatever the walker produces) — for an embedder that
