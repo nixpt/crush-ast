@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-191 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | M1 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
@@ -15,7 +15,8 @@
 
 Found while feeding malformed input to `crushc`:
 
-- **Unterminated annotation eats code.** `print("a")` / `@wip {` / `print("b")` /
+- **Fixed** (test `crush-frontend/tests/unterminated_annotations.rs`):
+  **Unterminated annotation eats code.** `print("a")` / `@wip {` / `print("b")` /
   `print("c")` prints `a`, `c`, exit 0 — `print("b")` vanished. `@decision "x" {`
   and `@module { purpose: }` are also accepted silently. One-line
   `@wip { intent: "t", todo: ["a"] }` fails with a confusing ``unexpected `,` ``.
