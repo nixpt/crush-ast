@@ -11,6 +11,11 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
 - perf follow-up to #740 (CRUSH-803): the record behind 0.15.97's speed work, which compiles in
   time linear in the function count (it was quadratic: a 6,000-function file took several seconds
   and now takes about one, with about 20% less peak memory) and cuts the scheduler's per-step cost

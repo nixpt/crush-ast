@@ -1495,6 +1495,15 @@ impl Lower<'_> {
                 self.unsupported(format!("`{shown}` with {} argument(s)", args.len()), span)
             );
         }
+        // A Map or Set is an array at run time (CRUSH-288): `concat` would
+        // splice in its entries, where JS appends the collection itself.
+        if row.name == "concat"
+            && let Some(a) = args
+                .iter()
+                .find(|a| self.host_proof(a, Some(a.span())).is_some())
+        {
+            return Err(self.unsupported(format!("`{shown}` of a Map or Set"), Some(a.span())));
+        }
         let args = self.args(args)?;
         Ok(match row.lower {
             Lowering::Cap(name) => CastExpr::CapabilityCall {
@@ -1558,6 +1567,19 @@ impl Lower<'_> {
                         ));
                     }
                 }
+            }
+            Lowering::JsMethod => {
+                let Some(recv) = receiver else {
+                    return Err(self.unsupported(format!("`{shown}` without a receiver"), span));
+                };
+                let mut call_args = Vec::with_capacity(args.len() + 2);
+                call_args.push(CastExpr::StringLiteral {
+                    value: row.name.to_string(),
+                    meta: m.clone(),
+                });
+                call_args.push(self.expr(recv)?);
+                call_args.extend(args);
+                js_cap("js.method", call_args, m)
             }
             Lowering::Planned(_) => unreachable!("refused above"),
         })

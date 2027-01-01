@@ -1427,7 +1427,9 @@ pub fn index_cap(cap: &str, args: &[Value]) -> Result<IndexAccess, VmError> {
 pub fn cap_args(cap: &str, args: Vec<Value>) -> Result<Vec<Value>, VmError> {
     // Strict equality needs the original references for Value-level identity;
     // converting Records to fresh maps or rejecting Kinds would lose that.
-    if cap == "js.strict_eq" {
+    // `js.method` compares by identity too (`indexOf`) and stores its
+    // arguments in the array (`unshift`, `splice`, `fill`, `concat`).
+    if matches!(cap, "js.strict_eq" | "js.method") {
         return Ok(args);
     }
     if !args
