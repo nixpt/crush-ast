@@ -51,13 +51,6 @@ jobs:
         with:
           ref: main        # the newest main, not the pushed sha: the push must fast-forward
           fetch-depth: 0   # full history and tags
-      # The sibling checkout that every cargo command here needs (as in ci.yml);
-      # it lets the script check each Cargo.lock with `cargo metadata --locked`.
-      - uses: actions/checkout@v4
-        with:
-          repository: nixpt/buckets
-          path: buckets
-      - run: mv buckets ..
 
       - name: bump, commit, tag, push
         id: bump

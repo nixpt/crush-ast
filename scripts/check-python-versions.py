@@ -17,8 +17,7 @@ version bump happens at merge time, outside the pull request. Failing on that
 lag would turn every open pull request red after every merge. Once the bump runs
 this script with --write, make it an error.
 
---write needs the sibling `buckets` checkout, because cargo refreshes the
-crate's lockfile.
+--write needs cargo, which refreshes the crate's lockfile.
 """
 
 import argparse

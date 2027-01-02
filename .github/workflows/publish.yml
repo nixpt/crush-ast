@@ -45,7 +45,7 @@ on:
         type: boolean
         default: false
       buckets_ref:
-        description: "nixpt/buckets branch, tag or FULL 40-character commit SHA to load the workspace with (default: its main). Use the one the tag was made with when buckets has moved since (v0.17.0: bb3694ba93ce617c5e8205073e41f266a9d369e2). A short SHA is refused"
+        description: "nixpt/buckets branch, tag or FULL 40-character commit SHA to load a tag up to v0.17.x with (default: one its Cargo.lock accepts: bb3694ba93ce617c5e8205073e41f266a9d369e2 for crush-buckets 0.1.0, v0.2.0 after). Newer tags take buckets from crates.io and ignore this. A short SHA is refused"
         type: string
         required: false
 
@@ -89,18 +89,20 @@ jobs:
         with:
           ref: ${{ inputs.verify_auth == true && github.ref || format('refs/tags/{0}', env.RELEASE_TAG) }}
 
-      # crush-vm and crush-pkg have path dependencies on a sibling buckets
-      # checkout (published as crush-buckets); without it cargo can't load
-      # the workspace. Same layout as ci.yml. The published crates depend on
-      # crush-buckets from crates.io, not on this checkout.
-      - uses: actions/checkout@v4
-        with:
-          repository: nixpt/buckets
-          # A tag needs the buckets it was made with: v0.17.0 requires crush-buckets ^0.1.0,
-          # and buckets' main is 0.2.0, so cargo cannot load that tag's workspace (CRUSH-806).
-          ref: ${{ inputs.buckets_ref || '' }}
-          path: buckets
-      - run: mv buckets ..
+      # Tags from before buckets came from crates.io path-depend on ../buckets.
+      # bb3694b is the newest buckets that locks made with 0.1.0 accept (CRUSH-806).
+      - name: buckets checkout, for tags that still need one
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
+        run: |
+          if grep -q 'path = "../../../buckets"' crates/crush-vm/Cargo.toml; then
+            ref=v0.2.0
+            if grep -q '^buckets = .*version = "0.1.0"' crates/crush-vm/Cargo.toml; then
+              ref=bb3694ba93ce617c5e8205073e41f266a9d369e2
+            fi
+            git clone -q https://github.com/nixpt/buckets ../buckets
+            git -C ../buckets checkout -q "${BUCKETS_REF:-$ref}"
+          fi
 
       - name: tag must match the workspace version
         if: inputs.verify_auth != true

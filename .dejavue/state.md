@@ -31,5 +31,4 @@ Updated: 2026-10-31 (main `faeb86e8`, workspace 0.8.0). Earlier snapshots are in
 - #258 (`@capabilities` ignored by crushc), #261 (ungranted AI op → null), CRUSH-110 (`import` loads
   nothing), CRUSH-219 (runtime errors not catchable on every engine), CRUSH-211 (conformance not in CI).
 - Walkers: C (#329–#331), shell arithmetic (#332), undocumented refusals (#333).
-- `crush-vm` still path-depends on `../buckets` (nixpt/buckets#7).
 - `docs/planning/RELEASE-1.0-CRITERIA.md` (PR #281): 14 ✅ / 26 🟡 / 27 ❌ as of 2026-10-31.

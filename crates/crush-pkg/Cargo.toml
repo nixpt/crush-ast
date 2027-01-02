@@ -39,8 +39,8 @@ kaal = { workspace = true }
 
 # Pinned-toolchain, sandboxed execution for script capsules (ScriptRunner) —
 # resolves node/python/bun/deno instead of shelling out to whatever happens
-# to be on the host PATH. Peer path-dep, flat projects/ layout.
-buckets = { path = "../../../buckets", package = "crush-buckets", version = "0.2.0" }
+# to be on the host PATH.
+buckets = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

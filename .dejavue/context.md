@@ -14,8 +14,8 @@ they are is in `decisions.md` / `timeline.jsonl`; this file is the current pictu
 - All internal crate deps use `workspace = true`; workspace deps carry both `path` + `version`
   (a real dep without `version` can never publish).
 - Dependency DAG is acyclic: `crush-frontend` → `crush-cast` → `casm` → `crush-errors`. No back-edges.
-- The only path dependency outside the repo is `../buckets` (`crush-pkg`, `crush-vm`; published as
-  `crush-buckets`). Everything else comes from crates.io.
+- No path dependency leaves the repo. `buckets` (`crush-pkg`, `crush-vm`) comes from crates.io as
+  `crush-buckets`, versioned once in the root `Cargo.toml`.
 - One capability, one implementation, every engine calls it (`io_print.rs`, `io_read.rs`).
 - Capabilities are opt-in per run, never ambient; a program that needs an ungranted one is refused
   before it runs (`crush_lang_sdk::effects::missing_grants`), naming the flag.
