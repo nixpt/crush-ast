@@ -225,12 +225,20 @@ impl<'ast> Visit<'ast> for LoweringMatch<'ast> {
     }
 }
 
-/// The tokens without whitespace (and so without comments).
+/// The tokens (so no comments) with whitespace only between two words.
 fn squeezed(node: &impl ToTokens) -> String {
-    node.to_token_stream()
-        .to_string()
-        .split_whitespace()
-        .collect()
+    let mut out = String::new();
+    for part in node.to_token_stream().to_string().split_whitespace() {
+        if out.ends_with(in_word) && part.starts_with(in_word) {
+            out.push(' ');
+        }
+        out += part;
+    }
+    out
+}
+
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// The string literals of `"a"` or `"a" | "b"`; `None` for anything else.
@@ -250,16 +258,29 @@ fn arm_names(pat: &syn::Pat) -> Option<Vec<String>> {
 
 /// The JSON fields an arm reads, each with the type it asks for: every
 /// `instr.args["f"]` and `instr.args.get("f")`, and the next `.as_…()`.
+/// Panics when the arm hands `instr` or its arguments to other code, which could
+/// read a field this can't see.
 fn fields_read(body: &syn::Expr) -> BTreeMap<String, String> {
     let text = squeezed(body);
     let mut fields = BTreeMap::new();
-    for (at, _) in text.match_indices("instr.args") {
-        let rest = &text[at + "instr.args".len()..];
+    for (at, _) in text.match_indices("instr") {
+        let (before, rest) = (&text[..at], &text[at + "instr".len()..]);
+        if before.ends_with(in_word) || rest.starts_with(in_word) {
+            continue; // part of a longer name
+        }
+        if rest.starts_with(".op") || before.ends_with("serde_json::to_string(&") {
+            continue; // the name itself, or every argument passed on as JSON
+        }
         let Some(rest) = rest
-            .strip_prefix("[\"")
-            .or_else(|| rest.strip_prefix(".get(\""))
+            .strip_prefix(".args[\"")
+            .or_else(|| rest.strip_prefix(".args.get(\""))
         else {
-            continue; // the whole object, e.g. `to_string(&instr.args)`
+            let end = text.len().min(at + 60);
+            panic!(
+                "compile.rs: an arm hands the instruction to other code, so this test can't \
+                 see which fields it reads: `{}`",
+                String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(20)..end])
+            );
         };
         let (field, rest) = rest.split_once('"').expect("a closed string literal");
         let ty = rest
@@ -378,8 +399,8 @@ impl Prober {
         let all: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
         let full = self.lower(name, args(&all, true)).unwrap_or_else(|e| {
             panic!(
-                "casm: `{name}` refused its sample {:?}: {e}\nIf its arm reads a field through a \
-                 helper, `fields_read` can't see it.",
+                "casm: `{name}` refused its sample {:?}: {e}\nIf that is intended, give the field \
+                 a fitting sample in `observe`.",
                 args(&all, true)
             )
         });
