@@ -190,7 +190,8 @@ struct RunArgs {
     #[arg(long, value_name = "PATH")]
     db: Option<PathBuf>,
 
-    /// Maximum instruction steps, or `unlimited` (default 1000000).
+    /// Maximum instruction steps, or `unlimited` (the default, #723). The
+    /// wall-clock budget (`--max-wall-ms`) is the runaway guard on the CLI.
     #[arg(long, value_name = "N", value_parser = crush_vm::parse_quota_usize)]
     max_steps: Option<usize>,
 
@@ -312,9 +313,9 @@ fn main() {
     }
 }
 
-/// A run stopped by one of the quotas `crush-run` sets by default names the
-/// flag that raises it (#723): the bare "instruction quota exceeded
-/// (1000000)" left people to find `--max-steps` in `--help`.
+/// A run stopped by a quota names the flag that raises it (#723): the bare
+/// "instruction quota exceeded (N)" left people to find `--max-steps` in
+/// `--help`.
 fn quota_hint(e: &anyhow::Error) -> Option<&'static str> {
     // Match the VM's own quota errors, never message text: a program's own
     // `throw "instruction quota exceeded"` must not get the hint (#737 review).
@@ -776,10 +777,14 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
     // shape because no `Runtime::run_*` wrapper exists yet for them
     // (`CODE_RT_ASSEMBLY` / `CODE_RT_INDEX_PARSE` / `CODE_RT_INDEX_READ`
     // remain future work — see `JsonDiagnostic` in `theme.rs`).
-    let mut quotas = Quotas::default();
-    if let Some(n) = args.max_steps {
-        quotas.max_steps = n;
-    }
+    // No instruction quota unless asked for (#723): the user is running their
+    // own program, and 1M steps (~0.3 s) stopped real ones without guarding
+    // against anything the 30 s wall budget doesn't. Embedders keep
+    // `Quotas::default()`'s 1M; only the CLI's default moves.
+    let mut quotas = Quotas {
+        max_steps: args.max_steps.unwrap_or(usize::MAX),
+        ..Quotas::default()
+    };
     if let Some(ms) = args.max_wall_ms {
         quotas.max_wall_time_ms = ms;
     }
