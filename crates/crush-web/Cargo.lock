@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "casm"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "crush-cosm",
  "crush-errors",
@@ -338,7 +338,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crush-caison"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "caison",
  "crush-vm",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "crush-cast"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "cbor4ii",
  "crush-caison",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "crush-cosm"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "crush-diagnostics"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "crush-errors"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "regex",
  "serde",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "crush-frontend"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "anyhow",
  "casm",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "crush-index"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "crush-caison",
  "crush-cast",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-js"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "anyhow",
  "boa_ast",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-python"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "anyhow",
  "crush-cast",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "crush-lang-sdk"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "anyhow",
  "base64",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "crush-vm"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "anyhow",
  "casm",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "crush-walker-core"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "anyhow",
  "crush-cast",
