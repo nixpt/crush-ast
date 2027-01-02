@@ -45,7 +45,7 @@ suggests `pypi:` when a bare name fails resolve.
 
 ## Layering (unchanged from CRUSH-20)
 
-- `crush-vm` already owns the `buckets` path-dep behind
+- `crush-vm` already owns the `buckets` dependency behind
   `sandboxed-polyglot`.
 - Extend `bucket_exec::build_sandboxed_command` only:
   - pass deps through `resolve_multi` unchanged (prefix already in the
@@ -111,4 +111,4 @@ silently unused (CRUSH-20 behavior) — document that in the ticket and in
   comment
 - `crates/crush-vm` tests — live sandbox proof with `pypi:six` /
   `npm:is-number`
-- Depends on buckets main containing BUCKETS-15 (`../../../buckets`)
+- Depends on a buckets with BUCKETS-15: `crush-buckets` 0.2.0 or later (0.1.0 lacks it)

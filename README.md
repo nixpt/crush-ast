@@ -137,13 +137,8 @@ xtask/                    # Repo tooling: ticket-id, conformance runner, lints (
 
 ### Building from Source
 
-You need Rust 1.95 or newer (the MSRV that CI checks; `rust-toolchain.toml` selects `stable`). `crush-pkg` and `crush-vm` path-depend on
-[`nixpt/buckets`](https://github.com/nixpt/buckets), so clone it next to this
-repo first (CI does the same):
-
-```bash
-git clone https://github.com/nixpt/buckets ../buckets
-```
+You need Rust 1.95 or newer (the MSRV that CI checks; `rust-toolchain.toml` selects `stable`). Every
+dependency comes from crates.io, so a plain clone builds:
 
 ```bash
 # Build the core SDK and package manager (`cargo build` alone builds every

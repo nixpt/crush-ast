@@ -62,8 +62,9 @@ The exit code says nothing about speed: a slower branch exits 0. Read the
 package that path-depends on each checkout, and builds it once per checkout in
 release mode, with the checkout's `Cargo.lock` and toolchain. The checkouts are
 not modified, and the baseline need not contain `tools/vm-bench`. It must have
-the engine APIs the harness calls, or the build fails (exit 2). Each checkout
-needs its `../buckets` sibling. The side that runs first alternates each round.
+the engine APIs the harness calls, or the build fails (exit 2). A baseline from
+before the move to `crush-buckets` on crates.io also needs its `../buckets`
+sibling. The side that runs first alternates each round.
 
 **Expect a long build.** `compare` builds both sides in release mode with thin
 LTO and one codegen unit, two separate trees from nothing: allow several

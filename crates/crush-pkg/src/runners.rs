@@ -287,10 +287,9 @@ impl ScriptRunner {
                 .map(|i| i.path.clone())
                 .collect(),
             allow_network: false,
-            // The remaining fields (`extra_rw_binds`, `net_ns`) exist in the
-            // buckets checkout but not in crates.io `crush-buckets` 0.1.0,
-            // which shares the version number. Defaulting them compiles
-            // against both, so a published crush-pkg builds (CRUSH-161).
+            // Everything else keeps buckets' strict defaults: clean
+            // environment, seccomp filter, no fallback without bwrap. Not
+            // naming the fields also means a new one can't break the build.
             ..Default::default()
         };
         Ok(Some(buckets::sandbox::sandboxed_command(
@@ -303,9 +302,8 @@ impl ScriptRunner {
     }
 }
 
-/// Refuse when `bwrap` is not on `path`. `sandboxed_command` cannot be relied
-/// on for it: crates.io `crush-buckets` 0.1.0, which published builds use,
-/// runs the program unsandboxed in that case.
+/// Refuse when `bwrap` is not on `path`. `sandboxed_command` refuses too, but
+/// only when the command runs, as exit status 126 with the reason on stderr.
 fn require_bwrap(path: Option<&OsStr>) -> anyhow::Result<()> {
     let found = path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join("bwrap").is_file()));
     anyhow::ensure!(
