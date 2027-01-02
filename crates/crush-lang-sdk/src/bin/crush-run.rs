@@ -776,12 +776,14 @@ fn run_file(args: &RunArgs) -> anyhow::Result<()> {
     // shape because no `Runtime::run_*` wrapper exists yet for them
     // (`CODE_RT_ASSEMBLY` / `CODE_RT_INDEX_PARSE` / `CODE_RT_INDEX_READ`
     // remain future work — see `JsonDiagnostic` in `theme.rs`).
-    let mut quotas = Quotas::default();
     // No instruction quota unless asked for (#723): the user is running their
     // own program, and 1M steps (~0.3 s) stopped real ones without guarding
     // against anything the 30 s wall budget doesn't. Embedders keep
     // `Quotas::default()`'s 1M; only the CLI's default moves.
-    quotas.max_steps = args.max_steps.unwrap_or(usize::MAX);
+    let mut quotas = Quotas {
+        max_steps: args.max_steps.unwrap_or(usize::MAX),
+        ..Quotas::default()
+    };
     if let Some(ms) = args.max_wall_ms {
         quotas.max_wall_time_ms = ms;
     }
