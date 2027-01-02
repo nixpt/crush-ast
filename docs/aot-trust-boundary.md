@@ -57,7 +57,7 @@ bug would have to sit in the fixed runtime prelude, which is the same for
 every program. That lowers the risk; it does not remove it, and it says
 nothing about point 1.
 
-The C backends (`crush-aot`'s C path and `crush-aotc`) are outside this
+The C backend (`crush-aot`'s C path) is outside this
 analysis; treat their output the same way.
 
 ## The VM paths

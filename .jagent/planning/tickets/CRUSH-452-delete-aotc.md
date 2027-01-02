@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-452 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | Done (crate deleted) |
 | **Phase** | 0.12 (freeze prep) |
 | **Issue** | [#452](https://github.com/nixpt/crush-ast/issues/452) |
 | **Size** | S |

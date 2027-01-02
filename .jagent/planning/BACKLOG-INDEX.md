@@ -140,7 +140,7 @@ issues, not ticket files**:
 | #429 | Compiler | Map member calls (#420/#421): receiver-cap key names, drift test, error timing |
 | #431 | Repo | `.dejavue/timeline.jsonl` `merge=union` is ignored by GitHub, so each pair of PRs conflicts |
 | #433 | FastVM | The host seam reports an allowlist refusal like a failed handler |
-| #434 | crush-aotc | Unknown ops compile to a comment instead of being refused (silently wrong) |
+| #434 | crush-aotc | Unknown ops compile to a comment instead of being refused (silently wrong). Moot: crate deleted (CRUSH-452) |
 | #435 | Compiler | A struct method named `pop`/`push` reroutes every `.pop()`/`.push()` to `call_member` |
 | #436 | JIT | May run `str.ord` when the capability isn't granted (needs a repro) |
 

@@ -102,13 +102,13 @@ source.(crush|py|rs|go|c|js|sh|zig|wasm|...)
   → CASM (casm — IR: JSON .casm, MessagePack .casmb)
   → CVM1 (crush-vm — bytecode .cvm1; assembly text .cvms)
   → execution: CVM1 PortableVm (crush-vm) | FastVM | crush-jit (Cranelift)
-              | AOT C/Rust (crush-aot, crush-aotc) | PTX (crush-ptx)
+              | AOT C/Rust (crush-aot) | PTX (crush-ptx)
 ```
 
 Every extension, encoding and version gate: `docs/FILE-FORMATS.md`.
 
-49 workspace members as of 2026-12-23 (`cargo metadata --no-deps`: 48 under
-`crates/` plus `xtask`; 48 default members — all but `crush-gui`; see
+49 workspace members as of 2027-01-02 (`cargo metadata --no-deps`: 47 under
+`crates/` plus `xtask` and `tools/vm-bench`; 48 default members — all but `crush-gui`; see
 `README.md`'s Repository Structure for the full annotated list). Not members: `crates/crush-web` and `crates/crush-vm-py`
 (`exclude`d in the root `Cargo.toml`).
 

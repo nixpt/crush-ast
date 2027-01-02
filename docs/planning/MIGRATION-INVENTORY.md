@@ -304,7 +304,7 @@ in-tree engine is frozen, not migrated; new capsule execution goes through CVM1/
 (`crush-vm/src/scheduler.rs`, production), PortableVm (`portable_vm.rs`, debugger/web, pause-before-
 instruction for host-fed caps), FastVM (`fastvm/`, alpha; `run_fastvm_with_caps` uses `DummyHal` and
 services nothing but AI/DOM stubs — `vm.rs:774-794`), JIT (`crush-jit`, FastVM fallback), AOT Rust/C
-(`crush-aot`, compute-only), AOT-C (`crush-aotc`, orphan), PTX (`crush-ptx`), browser (`crush-web`,
+(`crush-aot`, compute-only), PTX (`crush-ptx`), browser (`crush-web`,
 `Session`/`execute_with`). Nothing in any exosphere runtime is a *new execution tier* crush-ast lacks;
 the gaps are debugger semantics, AI engine, and (optionally) in-process Lua.
 

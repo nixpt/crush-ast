@@ -43,9 +43,8 @@ What held it back vs V8 (Node) on `d8c67d32`:
 2. **Global boxed operand stack (`_stack[_sp++]`)**: even when locals are unboxed `int64_t`, expressions still box (`mk_int(i)`) onto global `_stack[]` and unbox in the next `case`. Global aliasing limits register promotion across calls.
 3. **Boxed 16-byte `CrushArray` elements (`Value* data`) (hypothesis)**: on `sieve(2M)`, the array is 32 MiB of tagged `Value` structs vs V8's packed SMI/byte array — ~4–16× more footprint. Memory bandwidth is one contributing factor (unboxing int arrays in PR #612 halved peak RSS and gained ~20% on `sieve(2M)`), while remaining gap vs V8 also reflects per-element bounds/tag checks and dispatch overhead.
 
-### 4. Typed C AOT (`crates/crush-aotc`) — Register-Friendly Architecture (Narrow Subset)
-- Lowers the operand stack to **virtual C temporaries** (`int64_t _s0`, `double _s1`) with **direct `goto _L<n>` labels** — no `switch (_pc)`, no global `_stack[]`, no per-instruction `_gc_safepoint()`.
-- Lets `gcc`/`clang -O3` keep scalar numeric loops in registers (not benchmarked in this doc), though `crush-aotc` currently lacks objects/maps and full array support.
+### 4. Typed C AOT — removed
+The separate typed C AOT crate (formerly the `crush-aotc` library crate, virtual C temporaries and `goto` labels over a narrow subset) was deleted in CRUSH-452 (#452): it had no caller and disagreed with `crush-run` on most programs. `crush-aot`'s C path (above) is the only C backend; the `crush-aotc` binary belongs to `crush-aot`.
 
 ---
 

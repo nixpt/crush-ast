@@ -362,7 +362,6 @@ jobs:
             -p crush-debugger \
             -p crush-tui \
             -p crush-vm-capi \
-            -p crush-aotc \
             -p crush-python \
             -p vm-bench \
             2>&1

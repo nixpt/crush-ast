@@ -6,7 +6,7 @@
 //! and this pass keeps that cheap: a `load` that every path from the
 //! function's entry reaches only after a `store` to the same name can't see an
 //! unassigned local, so it needs no check. Only the remaining loads are
-//! checked. AOT Rust, AOT C, crush-aotc and FastVM's lowering (which the JIT
+//! checked. AOT Rust, AOT C and FastVM's lowering (which the JIT
 //! compiles) all share this one implementation.
 //!
 //! It is a forward "must" data-flow analysis over the control flow the

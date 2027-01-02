@@ -423,8 +423,7 @@ learned it only at run time. Every rule below is that invariant applied.
 - FastVM and the JIT refuse every COSM member op at lowering
   (`crates/crush-vm/src/fastvm/instructions.rs:848-853`, after the
   kind-table gate at `crates/crush-vm/src/fastvm/instructions.rs:425`);
-  `crush-aotc` refuses `call_member` by name
-  (`crates/crush-aotc/src/codegen.rs:502-510`); the Rust/C AOT backends
+  the Rust/C AOT backends
   refuse a non-map-compatible kind table up front
   (`crates/crush-aot/src/lib.rs:50-58`) and report any op they cannot emit,
   `call_member` included, as `UnsupportedOps`
@@ -690,7 +689,7 @@ already are (`crates/crush-lang-js/src/lower/builtins.rs:131-191`).
 | Portable VM | Implements this section (the same shared `cosm_rt`) |
 | FastVM | **Refuses at lowering**, as today — on the bytecode path by name (`crates/crush-vm/src/fastvm/instructions.rs:848-853`) and on the CASM path as an unknown op (`crates/crush-vm/src/fastvm/instructions.rs:1447-1448`); a program of rule-2 direct calls and rule-5 built-ins, with no `CALL_MEMBER`, is unaffected |
 | JIT | **Refuses**, through the same FastVM lowering it is built on; it must not fall back to a partial (built-in-only) dispatch |
-| AOT (Rust, C, `crush-aotc`) | **Refuses at compile time**, naming `call_member`/COSM, as `crush-aotc` already does by name (`crates/crush-aotc/src/codegen.rs:502-510`) and the Rust/C backends do via `UnsupportedOps` (`crates/crush-aot/src/codegen.rs:1212`); a map-compatible kind table alone is not a refusal — only the op is. PTX and any other backend fall under the "future backend" row below until they do the same |
+| AOT (Rust, C) | **Refuses at compile time**, naming `call_member`/COSM, as the Rust/C backends do via `UnsupportedOps` (`crates/crush-aot/src/codegen.rs:1212`); a map-compatible kind table alone is not a refusal — only the op is. PTX and any other backend fall under the "future backend" row below until they do the same |
 | Any future backend | Implements all four receiver tiers, or refuses any program containing `call_member` at load/compile time. A partial implementation (Records only, or built-ins only) is non-conforming |
 
 No backend may implement the fallback by routing it to `cap_call`: the

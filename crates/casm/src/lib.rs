@@ -958,8 +958,7 @@ pub fn cosm_is_empty(module: &crush_cosm::CosmModule) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CosmSupport {
     /// Struct instances are plain maps and methods are ordinary functions
-    /// called by their qualified name: FastVM, the JIT, AOT Rust and C,
-    /// crush-aotc.
+    /// called by their qualified name: FastVM, the JIT, AOT Rust and C.
     Maps,
     /// Records and Kinds (COSM K1.4, CRUSH-zorro-43): the scheduler VM and the
     /// portable VM.
