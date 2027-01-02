@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       buckets_ref:
-        description: "nixpt/buckets commit, tag or branch to build a tag up to v0.17.x against (default: one its Cargo.lock accepts). Newer tags take buckets from crates.io and ignore this"
+        description: "nixpt/buckets branch, tag or FULL 40-character commit SHA to build a tag up to v0.17.x against (default: one its Cargo.lock accepts: bb3694ba93ce617c5e8205073e41f266a9d369e2 for crush-buckets 0.1.0, v0.2.0 after). Newer tags take buckets from crates.io and ignore this. A short SHA is refused"
         type: string
         required: false
 
@@ -73,6 +73,17 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version || steps.dv.outputs.version }}
     steps:
+      # actions/checkout fetches a short SHA as if it were a branch name and fails after three
+      # retries in each build job (the first v0.17.0 re-run). Refuse it here, with the reason.
+      - name: buckets_ref is a branch, a tag or a full commit SHA
+        if: inputs.buckets_ref != ''
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
+        run: |
+          if [[ "$BUCKETS_REF" =~ ^[0-9a-f]{7,39}$ ]]; then
+            echo "::error::buckets_ref '$BUCKETS_REF' looks like a short commit SHA; give the full 40 characters (git rev-parse $BUCKETS_REF)"
+            exit 1
+          fi
       - name: refuse anything but a release tag
         id: v
         if: inputs.dry_run != true

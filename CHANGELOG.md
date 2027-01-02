@@ -11,12 +11,24 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- ci(publish): `publish.yml` takes the same `buckets_ref` input as `artifacts.yml`, so a tag can be published
+  with the buckets it was made with; v0.17.0 can't load against buckets 0.2.0 (CRUSH-806).
+- ci(artifacts): `buckets_ref` needs a branch, a tag or a full commit SHA, and a short SHA is refused in
+  `Validate tag` with the reason; `actions/checkout` read the short `bb3694b` as a branch name (CRUSH-806).
 - ci(artifacts): `artifacts.yml` takes a `buckets_ref` input to build a tag against the buckets commit its
   `Cargo.lock` was made with, and the root `Cargo.lock` is refreshed for buckets f15c778 (`ring`). v0.17.0's
   binaries failed to build with `--locked` after buckets moved (CRUSH-806).
 - build: require `crush-buckets` 0.2.0 (crush-pkg, crush-vm). buckets' main is now 0.2.0 (b57649b), and the
   `^0.1.0` requirement no longer resolved against the sibling checkout that CI and `artifacts.yml` use.
 - fix(lang-zsh): vendor the zsh parser (zshrs-parse 0.10.9, MIT) into `crush-lang-zsh`. Every zshrs-parse release on crates.io is yanked, so a fresh `cargo update` or a build without the lockfile failed to resolve, and `crush-lang-zsh` could not be published (#831)
+
+## [0.17.6] - 2027-01-01
+
+- ci(publish): pin buckets for a tag's publish, as artifacts.yml can (CRUSH-806)
+
+## [0.17.5] - 2027-01-01
+
+- ci(artifacts): refuse a short SHA in buckets_ref, say it needs the full one (CRUSH-806)
 
 ## [0.17.4] - 2027-01-01
 
