@@ -313,8 +313,9 @@ fn main() {
     }
 }
 
-/// A run stopped by a quota names the flag that raises it (#723): the bare "instruction quota exceeded
-/// (1000000)" left people to find `--max-steps` in `--help`.
+/// A run stopped by a quota names the flag that raises it (#723): the bare
+/// "instruction quota exceeded (N)" left people to find `--max-steps` in
+/// `--help`.
 fn quota_hint(e: &anyhow::Error) -> Option<&'static str> {
     // Match the VM's own quota errors, never message text: a program's own
     // `throw "instruction quota exceeded"` must not get the hint (#737 review).

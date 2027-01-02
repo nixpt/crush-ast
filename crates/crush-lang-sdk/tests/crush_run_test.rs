@@ -707,10 +707,7 @@ fn crush_run_fs_read_only_and_cap_fs_grants_issue_652() {
     let caps_out = run_crush_run(&["caps", rw_path.to_str().unwrap()]);
     assert!(caps_out.status.success());
     let caps_stdout = String::from_utf8_lossy(&caps_out.stdout);
-    assert!(
-        caps_stdout.contains("--fs-read-only: fs.list"),
-        "{caps_stdout}"
-    );
+    assert!(caps_stdout.contains("--fs-read-only: fs.list"), "{caps_stdout}");
     assert!(caps_stdout.contains("--fs: fs.write"), "{caps_stdout}");
 }
 
