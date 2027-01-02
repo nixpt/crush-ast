@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-zorro-25 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | Superseded (checkpoint 1: crate deleted by CRUSH-452) |
 | **Phase** | M5 (backends) |
 | **Assignee** | unassigned |
 | **Dependencies** | none |

@@ -1,12 +1,10 @@
 // q6k_dequant_kernel.crush — CPU kernel for Q6_K dequantization
 //
 // Companion to examples/gpu/q6k_gemv.crush.
-// This version runs on the CPU and exercises the crush-aotc fast paths:
-//
-//   Pathway 1  —  typed `double` scalar loop, no boxing
-//   Pathway 2  —  type inference: `scale`, `d`, `q_float` are all double
-//   Pathway 3  —  when compiled with aotc --simd, the kernel emitter
-//                 emits an AVX2 `_mm256_fmadd_pd` loop for the scale step.
+// This version runs on the CPU. It was written for the typed C AOT crate
+// (crush-aotc), whose typed-double loops and AVX2 kernel emitter were
+// deleted with that crate in CRUSH-452 (#452); it now runs as an ordinary
+// program on every engine.
 //
 // The dequantization formula for a single Q6_K element is:
 //
@@ -22,11 +20,10 @@
 //         return q_float * scale * d
 //     }
 //
-// This is the "element kernel" that crush-aotc can vectorise with AVX2.
+// This is the "element kernel" of the dequantization.
 
 
 // Element kernel: one Q6_K element → one fp64 activation value.
-// crush-aotc detects the pattern (load * const * const) and emits AVX2 fmadd.
 fn q6k_scale(q_float) {
     let scale = 0.125     // example block scale (f16 expanded to f64)
     let d     = 1.0       // super-block delta
@@ -34,8 +31,6 @@ fn q6k_scale(q_float) {
 }
 
 // Dot-product accumulator over a block of 16 elements.
-// crush-aotc emits this as a plain scalar loop with int64_t `i` and `j`
-// (Pathway 1: inference sees push_int → store i, so `i` becomes int64_t).
 fn q6k_block_dot(block_sum) {
     let acc = 0.0
     let i   = 0

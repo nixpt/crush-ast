@@ -16,7 +16,7 @@ untrusted Crush code corrupt the host process, is a security bug.
 
 ## Out of scope
 
-- **AOT output is not a sandbox.** Native code produced by `crush-aot` / `crush-aotc` does not check
+- **AOT output is not a sandbox.** Native code produced by `crush-aot` (its `crush-aotc` binary) does not check
   capabilities yet, and compiling a program runs a native compiler over it. Run AOT artifacts from
   sources you don't trust under an OS sandbox. See [docs/aot-trust-boundary.md](docs/aot-trust-boundary.md).
   A bug that makes AOT output *worse* than that document says is still in scope.

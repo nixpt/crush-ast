@@ -1464,17 +1464,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crush-aotc"
-version = "0.17.7"
-dependencies = [
- "anyhow",
- "casm",
- "crush-frontend",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "crush-buckets"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -111,7 +111,6 @@ crates/
 ├── crush-vm-py/          # Python extension module (PyO3) exposing the canonical CVM1 VM (outside the workspace)
 ├── crush-jit/            # Cranelift-based JIT backend (native execution tier)
 ├── crush-aot/            # AOT: CASM → Rust (rustc) or C (gcc/clang) → native .so (bins: crush-aotc, crush-walk-run)
-├── crush-aotc/           # Typed AOT compiler library: CASM → C source → shared library (.so)
 ├── crush-ptx/            # CASM → PTX (NVIDIA GPU assembly) emission backend
 ├── crush-web/            # Browser WebAssembly runtime (outside the workspace; its pkg ships with each tag's pre-release)
 ├── crush-ffi/            # C-ABI plugin interface

@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-144 |
 | **Priority** | P2 |
-| **Status** | Backlog |
+| **Status** | Superseded (checkpoint 1: crate deleted by CRUSH-452) |
 | **Phase** | M1 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
