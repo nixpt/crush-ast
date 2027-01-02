@@ -1,0 +1,1184 @@
+{
+  "format": "api-drift/snapshot/v1",
+  "surface": "cvm1",
+  "version": "CVM1 v3 (reads v1 to v3)",
+  "items": [
+    {
+      "path": "cvm1::format::KIND_TABLE_FORMAT_JSON",
+      "kind": "Row",
+      "sig": "1",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::format::KIND_TABLE_FORMAT_JSON_VERSIONED",
+      "kind": "Row",
+      "sig": "2",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::format::MAGIC",
+      "kind": "Row",
+      "sig": "CVM1",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::format::MIN_VERSION",
+      "kind": "Row",
+      "sig": "1",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::format::VERSION",
+      "kind": "Row",
+      "sig": "3",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::format::VERSION_KIND_TABLE",
+      "kind": "Row",
+      "sig": "3",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::format::VERSION_NO_KIND_TABLE",
+      "kind": "Row",
+      "sig": "2",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ADD",
+      "kind": "Row",
+      "sig": "0x10 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_AGENT_DELEGATION",
+      "kind": "Row",
+      "sig": "0x92 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_CONTEXT_AWARE",
+      "kind": "Row",
+      "sig": "0x95 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_GOAL_DECLARATION",
+      "kind": "Row",
+      "sig": "0x97 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_KNOWLEDGE_SHARING",
+      "kind": "Row",
+      "sig": "0x99 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_LEARNING_LOOP",
+      "kind": "Row",
+      "sig": "0x94 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_PROGRESS_UPDATE",
+      "kind": "Row",
+      "sig": "0x98 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_QUERY",
+      "kind": "Row",
+      "sig": "0x90 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_SEMANTIC_MATCH",
+      "kind": "Row",
+      "sig": "0x93 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_SYNTHESIZE",
+      "kind": "Row",
+      "sig": "0x91 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AI_TOOLCHAIN",
+      "kind": "Row",
+      "sig": "0x96 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AND",
+      "kind": "Row",
+      "sig": "0x27 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ARR_GET",
+      "kind": "Row",
+      "sig": "0x61 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ARR_LEN",
+      "kind": "Row",
+      "sig": "0x63 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ARR_POP",
+      "kind": "Row",
+      "sig": "0x65 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ARR_PUSH",
+      "kind": "Row",
+      "sig": "0x64 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ARR_SET",
+      "kind": "Row",
+      "sig": "0x62 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::AWAIT",
+      "kind": "Row",
+      "sig": "0x82 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::BITAND",
+      "kind": "Row",
+      "sig": "0x29 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::BITNOT",
+      "kind": "Row",
+      "sig": "0x2C None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::BITOR",
+      "kind": "Row",
+      "sig": "0x2A None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::BITXOR",
+      "kind": "Row",
+      "sig": "0x2B None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CALL",
+      "kind": "Row",
+      "sig": "0x52 Func(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CALL_MEMBER",
+      "kind": "Row",
+      "sig": "0xC4 Member(3 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CALL_VALUE",
+      "kind": "Row",
+      "sig": "0x84 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CALL_VALUE_APPLY",
+      "kind": "Row",
+      "sig": "0x88 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CAP_CALL",
+      "kind": "Row",
+      "sig": "0x51 Cap(3 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CAST",
+      "kind": "Row",
+      "sig": "0x17 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CELL_GET",
+      "kind": "Row",
+      "sig": "0x86 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CELL_NEW",
+      "kind": "Row",
+      "sig": "0x85 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CELL_SET",
+      "kind": "Row",
+      "sig": "0x87 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::CONSTRUCT",
+      "kind": "Row",
+      "sig": "0xC5 Member(3 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::COPY",
+      "kind": "Row",
+      "sig": "0xC9 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DEL_MEMBER",
+      "kind": "Row",
+      "sig": "0xC3 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DIV",
+      "kind": "Row",
+      "sig": "0x13 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_ATTR",
+      "kind": "Row",
+      "sig": "0xB6 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_CHILD",
+      "kind": "Row",
+      "sig": "0x9F Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_CREATE",
+      "kind": "Row",
+      "sig": "0x9D Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_EVENT",
+      "kind": "Row",
+      "sig": "0xB8 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_GET",
+      "kind": "Row",
+      "sig": "0x9B Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_PARENT",
+      "kind": "Row",
+      "sig": "0xB5 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_QUERY",
+      "kind": "Row",
+      "sig": "0x9A Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_REMOVE",
+      "kind": "Row",
+      "sig": "0x9E Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_SET",
+      "kind": "Row",
+      "sig": "0x9C Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DOM_TEXT",
+      "kind": "Row",
+      "sig": "0xB7 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::DUP",
+      "kind": "Row",
+      "sig": "0x04 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ENTER_TRY",
+      "kind": "Row",
+      "sig": "0x54 Addr(4 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::EQ",
+      "kind": "Row",
+      "sig": "0x20 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::EXEC_LANG",
+      "kind": "Row",
+      "sig": "0x70 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::EXIT_TRY",
+      "kind": "Row",
+      "sig": "0x55 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::GE",
+      "kind": "Row",
+      "sig": "0x26 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::GET_FIELD",
+      "kind": "Row",
+      "sig": "0x73 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::GET_MEMBER",
+      "kind": "Row",
+      "sig": "0xC0 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::GET_SLOT",
+      "kind": "Row",
+      "sig": "0xC6 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::GT",
+      "kind": "Row",
+      "sig": "0x22 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::HALT",
+      "kind": "Row",
+      "sig": "0xFF None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::HAS_MEMBER",
+      "kind": "Row",
+      "sig": "0xC2 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::IS_KIND",
+      "kind": "Row",
+      "sig": "0xC8 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::JMP",
+      "kind": "Row",
+      "sig": "0x40 Addr(4 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::JNZ",
+      "kind": "Row",
+      "sig": "0x42 Addr(4 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::JZ",
+      "kind": "Row",
+      "sig": "0x41 Addr(4 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::LE",
+      "kind": "Row",
+      "sig": "0x25 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::LIST_PUSH",
+      "kind": "Row",
+      "sig": "0x69 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::LOAD",
+      "kind": "Row",
+      "sig": "0x30 Slot(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::LOAD_KIND",
+      "kind": "Row",
+      "sig": "0xCB Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::LT",
+      "kind": "Row",
+      "sig": "0x21 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MAKE_CLOSURE",
+      "kind": "Row",
+      "sig": "0x83 Closure(4 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MAKE_RANGE",
+      "kind": "Row",
+      "sig": "0x5B None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MAP_KEYS",
+      "kind": "Row",
+      "sig": "0x6E None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MATH_ABS",
+      "kind": "Row",
+      "sig": "0xA2 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MATH_CEIL",
+      "kind": "Row",
+      "sig": "0xA5 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MATH_FLOOR",
+      "kind": "Row",
+      "sig": "0xA4 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MATH_POW",
+      "kind": "Row",
+      "sig": "0xA0 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MATH_ROUND",
+      "kind": "Row",
+      "sig": "0xA3 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MATH_SQRT",
+      "kind": "Row",
+      "sig": "0xA1 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MAT_MUL",
+      "kind": "Row",
+      "sig": "0xA8 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MOD",
+      "kind": "Row",
+      "sig": "0x14 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::MUL",
+      "kind": "Row",
+      "sig": "0x12 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NE",
+      "kind": "Row",
+      "sig": "0x24 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEG",
+      "kind": "Row",
+      "sig": "0x15 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_ARRAY",
+      "kind": "Row",
+      "sig": "0x60 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_LIST",
+      "kind": "Row",
+      "sig": "0x68 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_OBJ",
+      "kind": "Row",
+      "sig": "0x71 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_RECORD",
+      "kind": "Row",
+      "sig": "0xCA Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_SET",
+      "kind": "Row",
+      "sig": "0x6C Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_TUPLE",
+      "kind": "Row",
+      "sig": "0x66 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NEW_VECTOR",
+      "kind": "Row",
+      "sig": "0x6A Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NOP",
+      "kind": "Row",
+      "sig": "0x00 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::NOT",
+      "kind": "Row",
+      "sig": "0x23 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::OR",
+      "kind": "Row",
+      "sig": "0x28 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PICK",
+      "kind": "Row",
+      "sig": "0x0A Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::POP",
+      "kind": "Row",
+      "sig": "0x03 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PRINT",
+      "kind": "Row",
+      "sig": "0x50 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PUSH",
+      "kind": "Row",
+      "sig": "0x01 I64(8 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PUSH_BOOL",
+      "kind": "Row",
+      "sig": "0x08 I64(8 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PUSH_F64",
+      "kind": "Row",
+      "sig": "0x06 F64(8 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PUSH_NULL",
+      "kind": "Row",
+      "sig": "0x07 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::PUSH_STR",
+      "kind": "Row",
+      "sig": "0x02 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::RET",
+      "kind": "Row",
+      "sig": "0x53 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ROLL",
+      "kind": "Row",
+      "sig": "0x0B Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::ROT",
+      "kind": "Row",
+      "sig": "0x09 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SCOPE_BEGIN",
+      "kind": "Row",
+      "sig": "0x89 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SCOPE_DRAIN",
+      "kind": "Row",
+      "sig": "0x8B None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SCOPE_END",
+      "kind": "Row",
+      "sig": "0x8A None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SET_FIELD",
+      "kind": "Row",
+      "sig": "0x72 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SET_MEMBER",
+      "kind": "Row",
+      "sig": "0xC1 Str(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SET_PUSH",
+      "kind": "Row",
+      "sig": "0x6D None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SET_SLOT",
+      "kind": "Row",
+      "sig": "0xC7 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SHL",
+      "kind": "Row",
+      "sig": "0x2D None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SHR",
+      "kind": "Row",
+      "sig": "0x2E None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SPAWN",
+      "kind": "Row",
+      "sig": "0x80 Count(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STORE",
+      "kind": "Row",
+      "sig": "0x31 Slot(2 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_CONTAINS",
+      "kind": "Row",
+      "sig": "0x57 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_ENDS_WITH",
+      "kind": "Row",
+      "sig": "0xB1 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_JOIN",
+      "kind": "Row",
+      "sig": "0x5A None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_REPLACE",
+      "kind": "Row",
+      "sig": "0x59 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_SPLIT",
+      "kind": "Row",
+      "sig": "0x58 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_STARTS_WITH",
+      "kind": "Row",
+      "sig": "0xB0 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_TO_LOWER",
+      "kind": "Row",
+      "sig": "0xB3 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_TO_UPPER",
+      "kind": "Row",
+      "sig": "0xB2 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::STR_TRIM",
+      "kind": "Row",
+      "sig": "0xB4 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SUB",
+      "kind": "Row",
+      "sig": "0x11 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::SWAP",
+      "kind": "Row",
+      "sig": "0x05 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::THROW",
+      "kind": "Row",
+      "sig": "0x56 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::TUPLE_PUSH",
+      "kind": "Row",
+      "sig": "0x67 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::TYPEOF",
+      "kind": "Row",
+      "sig": "0x16 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::VECTOR_PUSH",
+      "kind": "Row",
+      "sig": "0x6B None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::VEC_ADD",
+      "kind": "Row",
+      "sig": "0xA6 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::VEC_DOT",
+      "kind": "Row",
+      "sig": "0xA7 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::op::YIELD",
+      "kind": "Row",
+      "sig": "0x81 None(0 bytes)",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Addr",
+      "kind": "Row",
+      "sig": "00 00 00 30",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Cap",
+      "kind": "Row",
+      "sig": "00 00 03",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Closure",
+      "kind": "Row",
+      "sig": "00 01 04 05",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Count",
+      "kind": "Row",
+      "sig": "01 02",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::F64",
+      "kind": "Row",
+      "sig": "3F F8 00 00 00 00 00 00",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Func",
+      "kind": "Row",
+      "sig": "00 01",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::I64",
+      "kind": "Row",
+      "sig": "00 00 00 00 00 00 01 02",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Member",
+      "kind": "Row",
+      "sig": "00 02 06",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Slot",
+      "kind": "Row",
+      "sig": "01 02",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Str",
+      "kind": "Row",
+      "sig": "00 03",
+      "attrs": [
+        "wire"
+      ]
+    }
+  ],
+  "content_hash": "sha256:fea3423a027c09f76f9eba10347018fc6c38ba38cbb65960767d476b3adc9767"
+}

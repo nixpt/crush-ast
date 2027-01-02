@@ -11,6 +11,9 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- test(sdk): the CVM1 opcodes, the CASM instructions that `casm_to_vm` lowers and
+  their format versions are held against a committed snapshot, and a change needs
+  a note in `api-drift/ledger.jsonl` (CRUSH-804)
 - ci(publish): `publish.yml` takes the same `buckets_ref` input as `artifacts.yml`, so a tag can be published
   with the buckets it was made with; v0.17.0 can't load against buckets 0.2.0 (CRUSH-806).
 - ci(artifacts): `buckets_ref` needs a branch, a tag or a full commit SHA, and a short SHA is refused in
