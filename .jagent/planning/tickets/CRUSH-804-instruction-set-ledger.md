@@ -21,10 +21,12 @@ that prints 40 + 2 prints 38, with no error.
 [api-drift](https://github.com/nixpt/api-drift):
 
 - **CVM1:** reads the opcodes from `bytecode.rs` with `syn` and cross-checks them
-  with the running `operand_kind` over all 256 bytes.
+  with the running `operand_kind` over all 256 bytes; records the bytes the assembler
+  writes for one instruction of each operand kind.
 - **CASM:** reads the instruction names and their fields from the `match` in
-  `casm_to_vm`, the lowering a `.casm` goes through to run, then lowers a sample of
-  each and records the assembly. `Instruction::to_opcode` is not used: outside
+  `casm_to_vm`, the lowering a `.casm` goes through to run, then lowers a few samples
+  of each and one small program, and records the assembly and the capabilities it
+  declares. Code outside that `match` may not handle instructions. `Instruction::to_opcode` is not used: outside
   tests only crush-ptx calls it, for jumps, and it lacks six instructions the frontend emits
   (`make_closure`, `call_value`, `cell_new`, `load_cell`, `store_cell`, `map_keys`).
 - compares both, and the format version constants, with `api-drift/*.snapshot.json`;
@@ -46,6 +48,7 @@ Changed or removed is rated Breaking, added Warning (older runtimes refuse it).
 
 ## Not here
 
+- A change that shows only for a value or a sequence of instructions that no sample has.
 - Whether v0.14.0 should have bumped a format version. §4.5 rules a new opcode a
   minor format bump, and CVM1 has no minor number.
 - The containers: a renamed JSON field, another MessagePack encoding or a changed

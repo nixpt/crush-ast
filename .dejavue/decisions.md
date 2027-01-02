@@ -1565,7 +1565,7 @@ Author type: agent
 ## 2026-12-31T16:30:00-06:00 — CRUSH-804: the instruction-set ledger observes the code that runs, not a list
 
 Reason:
-A hand-typed list (api-drift's `enum_surface!`) passes when someone adds an instruction and forgets the list, which is the case that matters; api-drift's own list of `ItemKind` had missed `Row` that way. The CVM1 opcodes come from `bytecode.rs`, checked against the running `operand_kind`. The CASM names come from the `match` in `casm_to_vm`, and what each does is recorded by lowering a sample, so a changed helper or a swapped field shows too. The test panics on a shape it can't read.
+A hand-typed list (api-drift's `enum_surface!`) passes when someone adds an instruction and forgets the list, which is the case that matters; api-drift's own list of `ItemKind` had missed `Row` that way. The CVM1 opcodes come from `bytecode.rs`, checked against the running `operand_kind`. The CASM names come from the `match` in `casm_to_vm`, and what each does is recorded by lowering samples of it and one small program for slots, labels, calls and void capabilities. Samples can't show everything: a change that needs another value or sequence passes. The test panics on a shape it can't read, and on code outside the `match` that handles instructions.
 
 Rejected alternatives:
 - **read `Instruction::to_opcode`** (the first version of this test): `casm_to_vm` doesn't call it (only crush-ptx does, for jumps), so renaming an instruction in the real lowering passed

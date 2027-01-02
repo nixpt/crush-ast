@@ -230,7 +230,7 @@
     {
       "path": "casm::op::call",
       "kind": "Row",
-      "sig": "{argc: u64, function: str} needs function => CALL probe_fn | unknown names => CAP_CALL \"no_function\" 2",
+      "sig": "{argc: u64, function: str} needs function => CALL probe_fn | unknown names => CAP_CALL \"no_function\" 2 [\"no_function\"] | only function, unknown names => CAP_CALL \"no_function\" 0 [\"no_function\"] | argc=300 => CALL probe_fn | function=\" _\\\"é\\\\\\n \" => CAP_CALL \" _\\\"é\\\\\\n \" 2 [\" _\\\"é\\\\\\n \"]",
       "attrs": [
         "wire"
       ]
@@ -238,7 +238,7 @@
     {
       "path": "casm::op::call_member",
       "kind": "Row",
-      "sig": "{argc: u64, name: str} needs name => CALL_MEMBER \"Probe\" 2 | unknown names => CALL_MEMBER \"no_name\" 2 | only name => CALL_MEMBER \"Probe\" 0",
+      "sig": "{argc: u64, name: str} needs name => CALL_MEMBER \"Probe\" 2 | unknown names => CALL_MEMBER \"no_name\" 2 | only name, unknown names => CALL_MEMBER \"no_name\" 0 | only name => CALL_MEMBER \"Probe\" 0 | argc=300 => refused | name=\" _\\\"é\\\\\\n \" => CALL_MEMBER \" _\\\"é\\\\\\n \" 2",
       "attrs": [
         "wire"
       ]
@@ -246,7 +246,7 @@
     {
       "path": "casm::op::call_value",
       "kind": "Row",
-      "sig": "{argc: u64} => CALL_VALUE 2 | no fields => CALL_VALUE 0",
+      "sig": "{argc: u64} => CALL_VALUE 2 | no fields, unknown names => CALL_VALUE 0 | no fields => CALL_VALUE 0 | argc=300 => CALL_VALUE 300",
       "attrs": [
         "wire"
       ]
@@ -262,7 +262,7 @@
     {
       "path": "casm::op::cap_call",
       "kind": "Row",
-      "sig": "{argc: u64, name: str} needs name => CAP_CALL \"Probe\" 2 | unknown names => CAP_CALL \"no_name\" 2 | only name => CAP_CALL \"Probe\" 0",
+      "sig": "{argc: u64, name: str} needs name => CAP_CALL \"Probe\" 2 [\"Probe\"] | unknown names => CAP_CALL \"no_name\" 2 [\"no_name\"] | only name, unknown names => CAP_CALL \"no_name\" 0 [\"no_name\"] | only name => CAP_CALL \"Probe\" 0 [\"Probe\"] | argc=300 => refused | name=\" _\\\"é\\\\\\n \" => CAP_CALL \" _\\\"é\\\\\\n \" 2 [\" _\\\"é\\\\\\n \"]",
       "attrs": [
         "wire"
       ]
@@ -270,7 +270,7 @@
     {
       "path": "casm::op::cast",
       "kind": "Row",
-      "sig": "{type: str} needs type => CAST \"int\" | unknown names => CAST \"no_type\"",
+      "sig": "{type: str} needs type => CAST \"int\" | unknown names => CAST \"no_type\" | only type, unknown names => CAST \"no_type\" | type=\" _\\\"é\\\\\\n \" => CAST \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -286,7 +286,7 @@
     {
       "path": "casm::op::construct",
       "kind": "Row",
-      "sig": "{argc: u64, kind: str} needs kind => CONSTRUCT \"Probe\" 2 | unknown names => CONSTRUCT \"no_kind\" 2 | only kind => CONSTRUCT \"Probe\" 0",
+      "sig": "{argc: u64, kind: str} needs kind => CONSTRUCT \"Probe\" 2 | unknown names => CONSTRUCT \"no_kind\" 2 | only kind, unknown names => CONSTRUCT \"no_kind\" 0 | only kind => CONSTRUCT \"Probe\" 0 | argc=300 => refused | kind=\" _\\\"é\\\\\\n \" => CONSTRUCT \" _\\\"é\\\\\\n \" 2",
       "attrs": [
         "wire"
       ]
@@ -302,7 +302,7 @@
     {
       "path": "casm::op::del_member",
       "kind": "Row",
-      "sig": "{name: str} needs name => DEL_MEMBER \"Probe\" | unknown names => DEL_MEMBER \"no_name\"",
+      "sig": "{name: str} needs name => DEL_MEMBER \"Probe\" | unknown names => DEL_MEMBER \"no_name\" | only name, unknown names => DEL_MEMBER \"no_name\" | name=\" _\\\"é\\\\\\n \" => DEL_MEMBER \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -366,7 +366,7 @@
     {
       "path": "casm::op::exec_lang",
       "kind": "Row",
-      "sig": "{lang: str} => EXEC_LANG \"{\\\"lang\\\":\\\"python\\\"}\" | unknown names => EXEC_LANG \"{\\\"lang\\\":\\\"no_lang\\\"}\" | no fields => EXEC_LANG \"{}\"",
+      "sig": "{lang: str} => EXEC_LANG \"{\\\"lang\\\":\\\"python\\\"}\" [\"polyglot.python\"] | unknown names => EXEC_LANG \"{\\\"lang\\\":\\\"no_lang\\\"}\" [\"polyglot.no_lang\"] | no fields, unknown names => EXEC_LANG \"{}\" | no fields => EXEC_LANG \"{}\" | lang=\" _\\\"é\\\\\\n \" => EXEC_LANG \"{\\\"lang\\\":\\\" _\\\\\\\"é\\\\\\\\\\\\n \\\"}\" [\"polyglot. _\\\"é\\\\\\n \"]",
       "attrs": [
         "wire"
       ]
@@ -398,7 +398,7 @@
     {
       "path": "casm::op::get_field",
       "kind": "Row",
-      "sig": "{field: str, name: str} needs field or name => GET_FIELD \"a_field\" | unknown names => GET_FIELD \"no_field\" | only name => GET_FIELD \"Probe\"",
+      "sig": "{field: str, name: str} needs field or name => GET_FIELD \"a_field\" | unknown names => GET_FIELD \"no_field\" | only field, unknown names => GET_FIELD \"no_field\" | only name, unknown names => GET_FIELD \"no_name\" | only name => GET_FIELD \"Probe\" | field=\" _\\\"é\\\\\\n \" => GET_FIELD \" _\\\"é\\\\\\n \" | name=\" _\\\"é\\\\\\n \" => GET_FIELD \"a_field\"",
       "attrs": [
         "wire"
       ]
@@ -406,7 +406,7 @@
     {
       "path": "casm::op::get_member",
       "kind": "Row",
-      "sig": "{name: str} needs name => GET_MEMBER \"Probe\" | unknown names => GET_MEMBER \"no_name\"",
+      "sig": "{name: str} needs name => GET_MEMBER \"Probe\" | unknown names => GET_MEMBER \"no_name\" | only name, unknown names => GET_MEMBER \"no_name\" | name=\" _\\\"é\\\\\\n \" => GET_MEMBER \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -414,7 +414,7 @@
     {
       "path": "casm::op::get_slot",
       "kind": "Row",
-      "sig": "{slot: u64} needs slot => GET_SLOT 2",
+      "sig": "{slot: u64} needs slot => GET_SLOT 2 | slot=300 => GET_SLOT 300",
       "attrs": [
         "wire"
       ]
@@ -438,7 +438,7 @@
     {
       "path": "casm::op::has_member",
       "kind": "Row",
-      "sig": "{name: str} needs name => HAS_MEMBER \"Probe\" | unknown names => HAS_MEMBER \"no_name\"",
+      "sig": "{name: str} needs name => HAS_MEMBER \"Probe\" | unknown names => HAS_MEMBER \"no_name\" | only name, unknown names => HAS_MEMBER \"no_name\" | name=\" _\\\"é\\\\\\n \" => HAS_MEMBER \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -454,7 +454,7 @@
     {
       "path": "casm::op::is_kind",
       "kind": "Row",
-      "sig": "{kind: str} needs kind => IS_KIND \"Probe\" | unknown names => IS_KIND \"no_kind\"",
+      "sig": "{kind: str} needs kind => IS_KIND \"Probe\" | unknown names => IS_KIND \"no_kind\" | only kind, unknown names => IS_KIND \"no_kind\" | kind=\" _\\\"é\\\\\\n \" => IS_KIND \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -510,7 +510,7 @@
     {
       "path": "casm::op::load",
       "kind": "Row",
-      "sig": "{name: str} needs name => LOAD 0",
+      "sig": "{name: str} needs name => LOAD 0 | name=\" _\\\"é\\\\\\n \" => LOAD 0",
       "attrs": [
         "wire"
       ]
@@ -518,7 +518,7 @@
     {
       "path": "casm::op::load_cell",
       "kind": "Row",
-      "sig": "{name: str} needs name => LOAD 0; CELL_GET",
+      "sig": "{name: str} needs name => LOAD 0; CELL_GET | name=\" _\\\"é\\\\\\n \" => LOAD 0; CELL_GET",
       "attrs": [
         "wire"
       ]
@@ -526,7 +526,7 @@
     {
       "path": "casm::op::load_kind",
       "kind": "Row",
-      "sig": "{kind: str} needs kind => LOAD_KIND \"Probe\" | unknown names => LOAD_KIND \"no_kind\"",
+      "sig": "{kind: str} needs kind => LOAD_KIND \"Probe\" | unknown names => LOAD_KIND \"no_kind\" | only kind, unknown names => LOAD_KIND \"no_kind\" | kind=\" _\\\"é\\\\\\n \" => LOAD_KIND \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -542,7 +542,7 @@
     {
       "path": "casm::op::make_closure",
       "kind": "Row",
-      "sig": "{arity: u64, function: str, ncap: u64} needs function => MAKE_CLOSURE probe_fn 2 4 | only function => MAKE_CLOSURE probe_fn 0 0",
+      "sig": "{arity: u64, function: str, ncap: u64} needs function => MAKE_CLOSURE probe_fn 2 4 | only function => MAKE_CLOSURE probe_fn 0 0 | arity=300 => refused | function=\" _\\\"é\\\\\\n \" => refused | ncap=300 => refused",
       "attrs": [
         "wire"
       ]
@@ -662,7 +662,7 @@
     {
       "path": "casm::op::new_obj",
       "kind": "Row",
-      "sig": "{kind: str} => NEW_RECORD \"Probe\" | unknown names => NEW_OBJ | no fields => NEW_OBJ",
+      "sig": "{kind: str} => NEW_RECORD \"Probe\" | unknown names => NEW_OBJ | no fields, unknown names => NEW_OBJ | no fields => NEW_OBJ | kind=\" _\\\"é\\\\\\n \" => NEW_OBJ",
       "attrs": [
         "wire"
       ]
@@ -678,7 +678,7 @@
     {
       "path": "casm::op::new_struct",
       "kind": "Row",
-      "sig": "{name: str} => CONSTRUCT \"Probe\" 0 | unknown names => NEW_OBJ | no fields => NEW_OBJ",
+      "sig": "{name: str} => CONSTRUCT \"Probe\" 0 | unknown names => NEW_OBJ | no fields, unknown names => NEW_OBJ | no fields => NEW_OBJ | name=\" _\\\"é\\\\\\n \" => NEW_OBJ",
       "attrs": [
         "wire"
       ]
@@ -718,7 +718,7 @@
     {
       "path": "casm::op::pick",
       "kind": "Row",
-      "sig": "{n: u64} needs n => PICK 2",
+      "sig": "{n: u64} needs n => PICK 2 | n=300 => PICK 300",
       "attrs": [
         "wire"
       ]
@@ -734,7 +734,7 @@
     {
       "path": "casm::op::push_bool",
       "kind": "Row",
-      "sig": "{value: bool} needs value => PUSH_BOOL 1",
+      "sig": "{value: bool} needs value => PUSH_BOOL 1 | value=false => PUSH_BOOL 0",
       "attrs": [
         "wire"
       ]
@@ -742,7 +742,7 @@
     {
       "path": "casm::op::push_float",
       "kind": "Row",
-      "sig": "{value: f64} needs value => PUSH_F64 1.5",
+      "sig": "{value: f64} needs value => PUSH_F64 1.5 | value=0.1 => PUSH_F64 0.1 | value=1e+300 => PUSH_F64 1e300",
       "attrs": [
         "wire"
       ]
@@ -750,7 +750,7 @@
     {
       "path": "casm::op::push_int",
       "kind": "Row",
-      "sig": "{value: i64} needs value => PUSH -7",
+      "sig": "{value: i64} needs value => PUSH -7 | value=0 => PUSH 0 | value=9223372036854775807 => PUSH 9223372036854775807",
       "attrs": [
         "wire"
       ]
@@ -766,7 +766,7 @@
     {
       "path": "casm::op::push_str",
       "kind": "Row",
-      "sig": "{value: str} needs value => PUSH_STR \"a_value\" | unknown names => PUSH_STR \"no_value\"",
+      "sig": "{value: str} needs value => PUSH_STR \"a_value\" | unknown names => PUSH_STR \"no_value\" | only value, unknown names => PUSH_STR \"no_value\" | value=\" _\\\"é\\\\\\n \" => PUSH_STR \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -782,7 +782,7 @@
     {
       "path": "casm::op::roll",
       "kind": "Row",
-      "sig": "{n: u64} needs n => ROLL 2",
+      "sig": "{n: u64} needs n => ROLL 2 | n=300 => ROLL 300",
       "attrs": [
         "wire"
       ]
@@ -822,7 +822,7 @@
     {
       "path": "casm::op::set_field",
       "kind": "Row",
-      "sig": "{field: str, name: str} needs field or name => SET_FIELD \"a_field\" | unknown names => SET_FIELD \"no_field\" | only name => SET_FIELD \"Probe\"",
+      "sig": "{field: str, name: str} needs field or name => SET_FIELD \"a_field\" | unknown names => SET_FIELD \"no_field\" | only field, unknown names => SET_FIELD \"no_field\" | only name, unknown names => SET_FIELD \"no_name\" | only name => SET_FIELD \"Probe\" | field=\" _\\\"é\\\\\\n \" => SET_FIELD \" _\\\"é\\\\\\n \" | name=\" _\\\"é\\\\\\n \" => SET_FIELD \"a_field\"",
       "attrs": [
         "wire"
       ]
@@ -830,7 +830,7 @@
     {
       "path": "casm::op::set_member",
       "kind": "Row",
-      "sig": "{name: str} needs name => SET_MEMBER \"Probe\" | unknown names => SET_MEMBER \"no_name\"",
+      "sig": "{name: str} needs name => SET_MEMBER \"Probe\" | unknown names => SET_MEMBER \"no_name\" | only name, unknown names => SET_MEMBER \"no_name\" | name=\" _\\\"é\\\\\\n \" => SET_MEMBER \" _\\\"é\\\\\\n \"",
       "attrs": [
         "wire"
       ]
@@ -846,7 +846,7 @@
     {
       "path": "casm::op::set_slot",
       "kind": "Row",
-      "sig": "{slot: u64} needs slot => SET_SLOT 2",
+      "sig": "{slot: u64} needs slot => SET_SLOT 2 | slot=300 => SET_SLOT 300",
       "attrs": [
         "wire"
       ]
@@ -870,7 +870,7 @@
     {
       "path": "casm::op::spawn",
       "kind": "Row",
-      "sig": "{argc: u64} => SPAWN 2 | no fields => SPAWN 0",
+      "sig": "{argc: u64} => SPAWN 2 | no fields, unknown names => SPAWN 0 | no fields => SPAWN 0 | argc=300 => SPAWN 300",
       "attrs": [
         "wire"
       ]
@@ -878,7 +878,7 @@
     {
       "path": "casm::op::store",
       "kind": "Row",
-      "sig": "{name: str} needs name => STORE 0",
+      "sig": "{name: str} needs name => STORE 0 | name=\" _\\\"é\\\\\\n \" => STORE 0",
       "attrs": [
         "wire"
       ]
@@ -886,7 +886,7 @@
     {
       "path": "casm::op::store_cell",
       "kind": "Row",
-      "sig": "{name: str} needs name => LOAD 0; CELL_SET",
+      "sig": "{name: str} needs name => LOAD 0; CELL_SET | name=\" _\\\"é\\\\\\n \" => LOAD 0; CELL_SET",
       "attrs": [
         "wire"
       ]
@@ -1018,7 +1018,71 @@
       "attrs": [
         "wire"
       ]
+    },
+    {
+      "path": "casm::sample::calls",
+      "kind": "Row",
+      "sig": "arity Some(0): MAKE_CLOSURE locals 2 1; CALL_VALUE 1; CALL locals; RET",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::capabilities",
+      "kind": "Row",
+      "sig": "io.print, no.declared, no.such, polyglot.python",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::foreign",
+      "kind": "Row",
+      "sig": "arity Some(0): EXEC_LANG \"{\\\"code\\\":\\\"a = \\\\\\\"b\\\\\\\\n\\\\\\\"\\\",\\\"lang\\\":\\\"python\\\"}\"; RET",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::gpu_kernel",
+      "kind": "Row",
+      "sig": "left out",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::jumps",
+      "kind": "Row",
+      "sig": "arity Some(0): ENTER_TRY L+34; L+5:; PUSH_BOOL 1; JZ L+33; PUSH_BOOL 0; JNZ L+5; L+33:; EXIT_TRY; L+34:; JMP L+39",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::kinds",
+      "kind": "Row",
+      "sig": "arity Some(0): CONSTRUCT \"Started\" 1; POP; CONSTRUCT \"Started\" 0; POP; CONSTRUCT \"Probe\" 1; CONSTRUCT \"Probe\" 0; NEW_RECORD \"Started\"; RET",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::locals",
+      "kind": "Row",
+      "sig": "arity Some(2): LOAD 0; STORE 1; LOAD 2; LOAD 1; LOAD 3; CELL_SET; LOAD 3; CELL_GET; RET",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::sample::void",
+      "kind": "Row",
+      "sig": "arity Some(1): PUSH_STR \"a\"; CAP_CALL \"io.print\" 1; PUSH_STR \"b\"; CAP_CALL \"io.print\" 1; PUSH_NULL; STORE 0; CAP_CALL \"no.such\" 0; POP; RET",
+      "attrs": [
+        "wire"
+      ]
     }
   ],
-  "content_hash": "sha256:d40e2da903462bcd4fe07abe2ff7b3832ae90dd1a0238e724e836f4648a439d1"
+  "content_hash": "sha256:b61f6abc1a075ec13e2eabed38d31badccd498e3ec8e1d189a7a37f7063b21a5"
 }

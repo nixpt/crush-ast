@@ -1098,7 +1098,87 @@
       "attrs": [
         "wire"
       ]
+    },
+    {
+      "path": "cvm1::operand::Addr",
+      "kind": "Row",
+      "sig": "00 00 00 30",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Cap",
+      "kind": "Row",
+      "sig": "00 00 03",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Closure",
+      "kind": "Row",
+      "sig": "00 01 04 05",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Count",
+      "kind": "Row",
+      "sig": "01 02",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::F64",
+      "kind": "Row",
+      "sig": "3F F8 00 00 00 00 00 00",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Func",
+      "kind": "Row",
+      "sig": "00 01",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::I64",
+      "kind": "Row",
+      "sig": "00 00 00 00 00 00 01 02",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Member",
+      "kind": "Row",
+      "sig": "00 02 06",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Slot",
+      "kind": "Row",
+      "sig": "01 02",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "cvm1::operand::Str",
+      "kind": "Row",
+      "sig": "00 03",
+      "attrs": [
+        "wire"
+      ]
     }
   ],
-  "content_hash": "sha256:54e2755369438e11a79247cfcaf869ae49a3f7d933ba85b860a081deb60695e1"
+  "content_hash": "sha256:fea3423a027c09f76f9eba10347018fc6c38ba38cbb65960767d476b3adc9767"
 }

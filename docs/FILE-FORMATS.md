@@ -91,16 +91,19 @@ by hand declares what it uses the same way, or is granted with `--cap`.
 
 ## Instruction-set ledger
 
-`api-drift/cvm1.snapshot.json` lists every CVM1 opcode (byte and operand
-layout), and `api-drift/casm.snapshot.json` every CASM instruction that
-`casm_to_vm` lowers, with the fields it reads and the assembly it becomes. Both
-include the format version constants. `api-drift/ledger.jsonl` has a note for
+`api-drift/cvm1.snapshot.json` lists every CVM1 opcode (byte, operand kind and
+width) and the encoding of each operand kind. `api-drift/casm.snapshot.json`
+lists every CASM instruction that `casm_to_vm` lowers, with the fields it reads
+and the assembly a few samples become, and the assembly of one small program.
+Both include the format version constants. `api-drift/ledger.jsonl` has a note for
 each change, with the format version it was made under.
 `crates/crush-lang-sdk/tests/instruction_set_ledger.rs` reads the tables from the
 code and fails when they differ from the snapshot; its header says how to record
-a change and what it does not cover: the containers themselves (headers,
-manifests, the JSON and MessagePack shape) and the engines that lower CASM on
-their own (FastVM and the JIT, AOT, PTX).
+a change and what it does not cover. It compares samples, so a change that shows
+only for other values or sequences passes. It leaves out what an opcode does when
+it runs, the containers themselves (headers, manifests, the JSON and MessagePack
+shape) and the engines that lower CASM on their own (FastVM and the JIT, AOT,
+PTX).
 
 ## CAST version
 
