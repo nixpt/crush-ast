@@ -11,7 +11,7 @@ ROADMAP.md, and CRUSH-317. The status board is `planning/BACKLOG-INDEX.md`; 1.0 
 - [ ] Cut 0.9.0 (`release.yml`), check its pre-release artifacts, publish (`publish.yml tag=v0.9.0`)
 - [ ] Backfill v0.8.0 artifacts (`artifacts.yml -f tag=v0.8.0`)
 - [ ] First publish of the 15 never-published crates (hold the walkers until they settle)
-- [ ] crush-vm off the `../buckets` path dep (nixpt/buckets#7)
+- [x] crush-vm off the `../buckets` path dep (nixpt/buckets#7)
 
 ## Correctness
 

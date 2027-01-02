@@ -139,9 +139,9 @@ pub(crate) fn build_sandboxed_command(
     Ok((cmd, remaining_ms))
 }
 
-/// Refuse here when `bwrap` is not on `path`. `sandboxed_command` cannot be
-/// relied on for it: crates.io `crush-buckets` 0.1.0, which published builds
-/// use, runs the program unsandboxed in that case.
+/// Refuse here when `bwrap` is not on `path`. `sandboxed_command` refuses too,
+/// but only when the command runs, as exit status 126 with the reason on
+/// stderr, which would read as the block itself failing.
 fn require_bwrap(path: Option<&OsStr>) -> Result<(), String> {
     let found = path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join("bwrap").is_file()));
     if found {

@@ -82,6 +82,10 @@ pub enum VmError {
     BadIndex(&'static str),
     #[error("division by zero")]
     DivByZero,
+    /// `VEC_ADD` / `VEC_DOT` / `MAT_MUL` on operands with no exact result: an
+    /// element that isn't a number, or lengths that don't match.
+    #[error("{op}: {detail}")]
+    VectorOp { op: &'static str, detail: String },
     #[error("arithmetic overflow")]
     ArithmeticOverflow,
     #[error("capability not declared in manifest: {0}")]
@@ -285,6 +289,7 @@ impl VmError {
                 | VmError::ArrayBounds { .. }
                 | VmError::BadIndex(_)
                 | VmError::DivByZero
+                | VmError::VectorOp { .. }
                 | VmError::ArithmeticOverflow
                 | VmError::CapArity { .. }
                 | VmError::CapTimedOut { .. }
@@ -651,10 +656,12 @@ impl std::fmt::Display for Value {
 ///   produces bare tokens; `json.stringify` uses `Serialize` and
 ///   produces JSON strings. Drift between the two is **by design** —
 ///   the two formatters serve different consumers.
-/// - `Value::Float(f)` with non-finite values (`NaN`, `±Inf`) is
-///   lossily converted to `0` because `serde_json` does not allow
-///   non-finite floats. Pre-existing call sites in `util::value_to_json`
-///   (now removed) handled this via `Number::from_f64(...).unwrap_or(0)`.
+/// - `Value::Float(f)` always goes through `serialize_f64`. JSON has no
+///   non-finite numbers, so `serde_json` writes `NaN` and `±Inf` as
+///   `null` (as JavaScript's `JSON.stringify` does), in `json.stringify`,
+///   bus payloads and db array/map cells alike; formats that can hold them
+///   (CBOR, MessagePack) keep the real value. This used to write `0`, a
+///   silent wrong number (#850).
 /// - Opaque variants (`Value::Error`, `Value::Bytes`, `Value::Handle`)
 ///   are serialised as **string-wrapped tagged forms** matching their
 ///   `Display` shape verbatim: `"error(msg)"`, `"<N bytes>"`, `"<handle N>"`.
@@ -675,16 +682,11 @@ impl serde::Serialize for Value {
             Value::Null => serializer.serialize_unit(),
             Value::Bool(b) => serializer.serialize_bool(*b),
             Value::Int(i) => serializer.serialize_i64(*i),
-            Value::Float(f) => {
-                if f.is_finite() {
-                    serializer.serialize_f64(*f)
-                } else {
-                    // serde_json::Number cannot represent NaN/Inf — the
-                    // pre-existing util::value_to_json lossy default was
-                    // `0`. Mirror it here for behavioural continuity.
-                    serializer.serialize_i64(0)
-                }
-            }
+            // JSON has no NaN or infinity: serde_json writes a non-finite
+            // f64 as `null`, as JavaScript's `JSON.stringify` does. Formats
+            // that can hold them (CBOR, MessagePack) keep the real value.
+            // This used to write `0`, a silent wrong number (#850).
+            Value::Float(f) => serializer.serialize_f64(*f),
             Value::Str(s) => serializer.serialize_str(s),
             Value::Array(a) => {
                 // Recurse through `Vec<Value>` — every element runs
@@ -775,10 +777,9 @@ impl serde::Serialize for Value {
 ///   objects to `Value::Map` correctly.
 ///
 /// - **Floats receive `visit_f64``; serde-json rejects non-finite
-///   (NaN/Inf) at parse time, so the inverse of the Serialize lossy
-///   `NaN/Inf → 0` map is unreachable from a valid input.
-///   Serialize-side emits finite floats; Deserialize-side accepts
-///   finite floats. Round-trip identity holds.
+///   (NaN/Inf) at parse time. Serialize writes a non-finite float as
+///   JSON `null`, which parses back as `Value::Null`: in JSON, round-trip
+///   identity holds for finite floats only.
 ///
 /// - **`deserialize_any`**: uses visitor type-erasure so the JSON
 ///   deserializer chooses the right `visit_*` method per token. This

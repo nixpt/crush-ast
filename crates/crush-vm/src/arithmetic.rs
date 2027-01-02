@@ -62,8 +62,6 @@ fn require_numeric(a: &Value, b: &Value) -> Result<(), VmError> {
     Ok(())
 }
 
-/// ADD with string concatenation when either side is a string, and array
-/// concatenation (a new array; neither operand changes) when both are arrays.
 /// `a + b` where either side is a string: `a`'s text then `b`'s, as
 /// `format!("{}{}", a.as_text(), b.as_text())` gives, but built in one
 /// buffer. An owned string `a` is extended in place, so `s = s + "x"` copies
@@ -83,6 +81,8 @@ pub fn concat_values(a: Value, b: &Value) -> String {
     out
 }
 
+/// ADD with string concatenation when either side is a string, and array
+/// concatenation (a new array; neither operand changes) when both are arrays.
 pub fn add_values(a: &Value, b: &Value) -> Result<Value, VmError> {
     if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) {
         return Ok(Value::Str(concat_values(a.clone(), b)));

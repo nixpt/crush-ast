@@ -241,6 +241,14 @@ impl Lower<'_> {
                     self.preregister_class_expr(v.binding(), v.init());
                 }
             }
+            ExportDeclaration::DefaultClassDeclaration(c) if self.module.is_some() => {
+                self.preregister_class(
+                    Some(c.name().sym()),
+                    c.super_ref(),
+                    c.constructor(),
+                    c.elements(),
+                );
+            }
             _ => {}
         }
     }
@@ -393,7 +401,8 @@ impl Lower<'_> {
                         if let Some(found) = found
                             && &found != sig
                         {
-                            return Err(self.unsupported(
+                            return Err(self.unsupported_in(
+                                call.file,
                                 format!(
                                     "the call `{}.{}(...)` is shaped for the signature of `{}`'s `{}`, but `{}` overrides it with a different one (the hidden default/rest slots would land in the wrong positions)",
                                     kind, call.method, kind, call.method, decl.name
@@ -410,7 +419,8 @@ impl Lower<'_> {
                             && s.iter().any(|p| *p != super::scope::Param::Plain)
                     });
                     if defaulted {
-                        return Err(self.unsupported(
+                        return Err(self.unsupported_in(
+                            call.file,
                             format!(
                                 "calling `.{}(...)` here, where the receiver's class is unknown, while a member `{}` in this module has default or rest parameters (the arguments could land in the hidden slots)",
                                 call.method, call.method

@@ -9,6 +9,11 @@
 > criteria whose state changed.
 > **2026-11-13 (workspace 0.11.2): the captain ruled every freeze-blocking question** (§6). §1, §3,
 > §4 and §5 now record those rulings; rows whose criterion a ruling settles say so.
+> **2026-12-31 (workspace 0.16.8, freeze day): facts brought up to date, not a full re-score.** The
+> freeze release is named (v0.16.0); the rows whose evidence plainly moved (F3, F7, A5, A9, S1, T3, D1,
+> Q5, Q7, R6, R7) are re-checked against `origin/main` @ `a952753`, and the §2.9 scoreboard is recounted.
+> Every other row still carries its 2026-11-13 evidence. §5 and §6 are the rulings as made, so they keep
+> the "0.12/0.13" names; read them through the TL;DR's mapping.
 > Status marks: ✅ true today · 🟡 partly true / true but unverified · ❌ not true.
 > Every criterion is written so that someone can check it without asking the author.
 
@@ -19,7 +24,7 @@
 - **1.0 is a compatibility promise, not a quality award.** After 1.0.0, anything in §1's
   "promised" list can only break in 2.0. So the question is not "is Crush good enough?"
   but "which surfaces are we willing to freeze?".
-- **Today (2026-11-13): 22 ✅ / 24 🟡 / 21 ❌** across 67 criteria (table in §2.9; was 18 / 26 / 23 before the rulings, 15 / 26 / 26 on 2026-10-31 and 11 / 22 / 34 on 2026-10-18). The rulings (§6) settle L6, A8, S10 and T6, and turn R2 into a labelling task. R1 (no accidental 1.0) is fixed by #348. The strengths are
+- **Today (2026-12-31, partial re-check): 23 ✅ / 26 🟡 / 18 ❌**; on 2026-11-13: 22 ✅ / 24 🟡 / 21 ❌ across 67 criteria (table in §2.9; was 18 / 26 / 23 before the rulings, 15 / 26 / 26 on 2026-10-31 and 11 / 22 / 34 on 2026-10-18). The rulings (§6) settle L6, A8, S10 and T6, and turn R2 into a labelling task. R1 (no accidental 1.0) is fixed by #348. The strengths are
   real: load-time version gates on CVM1/CASM/CAST, a gated polyglot capability, an MSRV
   job, a cross-backend agreement suite and a CI-verified language guide. The gaps are a
   normative spec, semver tooling, a backward-compatibility corpus, and the class of
@@ -28,13 +33,17 @@
   the CAST/CASM formats, the Tier-1 engines and the `crush` CLI basics. Experimental in
   1.0: polyglot, walkers, AI ops, GPU, `spawn`, `impl`/`trait`/`@kind`. **Versioning stays
   lock-step:** the whole workspace goes to 1.0 and the experimental crates are labelled.
-- **Path (§4, renumbered 2026-11-13):** 0.12 "freeze prep" → 0.13 "feature freeze" →
+- **Path (§4, renumbered 2026-11-13):** freeze prep → the freeze release →
   1.0.0-rc.N (≥ 4 weeks of soak, no stable-surface changes) → 1.0.0. 0.8–0.11 shipped as
-  ordinary feature releases, so the old 0.8/0.9 gates moved to 0.12/0.13.
+  ordinary feature releases, so the old 0.8/0.9 gates moved to "0.12"/"0.13". As shipped, freeze
+  prep was **0.12–0.15** and the freeze release is **v0.16.0**.
 - **Feature freeze: 2026-12-31** (captain's ruling, 2026-11-14, decision 6 of
   `docs/design/visibility-and-packages.md`). The freeze is a **date**, not a version number. The
   last minor release cut on or before 2026-12-31 is the freeze release (main is 0.11.2 on
   2026-11-14). §4.1's "0.12" and "0.13" stand for "freeze prep" and "the freeze release".
+  **That release is v0.16.0, tagged 2026-12-31** (0.12.0 and 0.13.0 shipped 2026-12-02/03; 0.14 and
+  0.15 were further freeze-prep minors). After it, only fixes, tests and docs merge
+  (`docs/RELEASE.md` §1).
 
 ---
 
@@ -65,7 +74,7 @@
   the scheduler VM, PortableVm and FastVM**. AOT (Rust/C) is Tier-2 with documented gaps,
   but enforces the same capability checks (no step or wall-clock quota and no runtime
   allowlist in AOT binaries are documented Tier-2 gaps). The JIT is experimental and off by
-  default. `crush-aotc` is to be deleted by 0.13 (CRUSH-452).
+  default. `crush-aotc` is to be deleted by the freeze release (CRUSH-452, #452); it is still a workspace member at v0.16.0.
 - **Determinism and fuel budgets** (S10), the **LSP** (T4) and the **debugger** (T6).
 - **Walker coverage** of Python/JS/Rust/C/Go/… The walkers are best-effort lowering. What
   a walker supports can grow in a minor release. A walker that rejects code it used to
@@ -101,11 +110,11 @@ Each line: **criterion** — how to verify it — status — evidence.
 |---|---|---|---|---|
 | F1 | CVM1 has a **magic + version header** and a loader that rejects unknown versions by name. | Code. | ✅ | `MAGIC = b"CVM1"`, `VERSION`/`MIN_VERSION` (`crush-vm/src/bytecode.rs:49-60`). Range gate → `UnsupportedVersion` (`bytecode.rs:486-494`). Kind-table section with its own format byte (`:518-526`). |
 | F2 | CASM JSON carries a version and a **major-version load gate**. | Code. | ✅ | `CASM_VERSION = "1.0"`, `check_version` (`casm/src/lib.rs:646,762`), enforced on parse (`:800`). |
-| F3 | CAST carries a version and a load gate. | Code. | 🟡 | `CAST_VERSION = "0.2.0"` with a same-major, minor-no-greater gate (`crush-cast/src/pack.rs`). CAST is 0.x with no compatibility promise. The binary `.castb` has no magic; the format is picked by file extension (`pack.rs:10-13`). Needs CAST 1.0 plus a magic before CAST is promised. **Ruled (§6):** CAST and `.castb` go to 1.0 at the 0.13 feature freeze, and `.castb` gets a magic + version header. |
+| F3 | CAST carries a version and a load gate. | Code. | 🟡 | `CAST_VERSION = "0.2.0"` with a same-major, minor-no-greater gate (`crush-cast/src/pack.rs`). CAST is 0.x with no compatibility promise; since v0.16.0 (#832) a CAST file with a newer minor is refused. The binary `.castb` still has no magic (#457 open at v0.16.0); the format is picked by file extension. Needs CAST 1.0 plus a magic before CAST is promised. **Ruled (§6):** CAST and `.castb` go to 1.0 at the 0.13 feature freeze, and `.castb` gets a magic + version header. |
 | F4 | **The written spec matches the format.** `casm_v1.0.md` covers every opcode the 1.0 runtime emits. | Opcode-table diff in CI. | ❌ | `crates/casm/specs/casm_v1.0.md` is marked "FROZEN" (2026-01-15), but COSM opcodes 0xC0–0xCA and the kind table (`bytecode.rs:7-22,40-43`) are not in it. "Frozen" has already drifted once. **Ruled (§6):** the spec absorbs the COSM opcodes 0xC0–0xCA. |
 | F5 | A **backward-compat corpus** exists: artifacts written by each released version are loaded and run by the current runtime in CI. | A `tests/compat/v0.N/*.cvm1` directory plus a test. | ❌ | Two `.cvm1` files sit in `examples/crush/`, and no test references them. A version-2 blob is built by hand in a unit test (`crush-vm/src/tests/kind_table.rs:29-33`). That is good, but it is not a corpus. |
 | F6 | **Deterministic output**: the same source and toolchain give byte-identical artifacts. | Build twice and diff. | ✅ | CRUSH-188 done (#324): CVM1 function layout is sorted, `crushc --emit casm` is byte-identical across runs (`compile::tests::casm_to_vm_lays_out_functions_in_name_order`). AOT: `crush-aot/tests/codegen_deterministic.rs`. |
-| F7 | The COSM schema (embedded in CVM1 v3) is versioned and its evolution rule is written down. | Code plus doc. | 🟡 | `COSM_VERSION = "0.1.0"` (`crush-cosm/src/lib.rs:48`), with `#[serde(deny_unknown_fields)]` on the schema types (`crush-cosm/src/schema.rs:88,100,143,292,413,437,460,480`, `span.rs:12`). That is strict, so **any added field breaks old readers**. **Rule chosen (§6):** additive, ignore unknown: a new optional field is a minor bump that old readers skip; removing or changing a field is major. Open: switch the code to it. |
+| F7 | The COSM schema (embedded in CVM1 v3) is versioned and its evolution rule is written down. | Code plus doc. | ✅ | **Done (V3a #521 / #529, V3b #522 / #540).** The rule is written in `crush-cosm/src/lib.rs` (§ "Evolution rule"): strict by default (an unknown key is a load error), a module carries `cosm_version`, a reader accepts the same major and a minor no greater than its own, a new field bumps the minor, and the writer stamps the lowest version that can express the module. `COSM_VERSION = "0.2.0"` (owner ids). The §6 ruling's "additive, ignore unknown" was superseded by decisions 5 and 7 of `docs/design/visibility-and-packages.md` (2026-11-14), so no field is silently dropped. |
 | F8 | The capsule manifest and lockfile carry a **schema version**. | Code. | ❌ | `crush-pkg/src/manifest.rs:24-40` has `capsule.version` (the *package* version) but no manifest-format version. **Ruled (§6):** add a format-version field before the freeze. |
 | F9 | The versioning rule for every format is documented in one place (what bumps minor and what bumps major). | Doc. | ❌ | The rules are spread across code comments (`bytecode.rs:14-22`, `pack.rs:15-19`). **Ruled (§6):** one written rule per format, additive = minor, breaking = major. Open: the doc. |
 
@@ -117,16 +126,16 @@ Each line: **criterion** — how to verify it — status — evidence.
 | A2 | `cargo-semver-checks` (or `cargo-public-api` snapshots) runs in CI for every stable-core crate. | A CI job. | ❌ | No API-diff tooling in `.github/workflows/` or `xtask/`. |
 | A3 | Stable-core crates have **no third-party types in public signatures** unless that dependency is itself ≥1.0 and accepted, and no glob re-exports of other crates. | `cargo public-api` review. | ❌ | `crush-caison/src/lib.rs:18` does `pub use caison::*`; `crush-cast` exposes it as `pub mod caison` (named re-exports, `crush-cast/src/caison.rs:9`) plus a deprecated `cson` alias that glob-re-exports it (`crush-cast/src/lib.rs:5-10`, "removed in 0.5", still there). `crush-lang-js` exposes boa/swc types and `crush-lang-rust` exposes `syn`/`proc_macro2`. Many crates return `anyhow::Result`. **Ruled (§6):** stable crates expose their own Error types (no `anyhow::Result`) and no glob re-export of caison. |
 | A4 | The **layering in the operating rules holds**: `crush-cast → casm → crush-errors`, and nothing in the IR layer depends on the VM. | `cargo tree -p crush-cast`. | ❌ | `crush-cast` → `crush-caison` (`crush-cast/Cargo.toml:28`) → `crush-vm` (`crush-caison/Cargo.toml:15`). The IR crate pulls in the whole VM. **Ruled (§6):** break this edge. |
-| A5 | Public enums and structs that may grow are `#[non_exhaustive]` (errors, opcode/instruction enums, AST nodes, config structs). | grep plus review. | ❌ | Only 2 uses workspace-wide (`crush-vm/src/lang_exec.rs:47,83`). **Ruled (§6):** mandatory on growable public enums. |
+| A5 | Public enums and structs that may grow are `#[non_exhaustive]` (errors, opcode/instruction enums, AST nodes, config structs). | grep plus review. | ❌ | 12 uses workspace-wide at v0.16.8 (was 2); the growable public enums in the core crates are still open (#484, #498). **Ruled (§6):** mandatory on growable public enums. |
 | A6 | Stable-core crates build docs warning-free (`#![warn(missing_docs)]`) and docs.rs renders them. | CI `cargo doc -D warnings`. | ❌ | No `missing_docs` lints, no `[package.metadata.docs.rs]` and no `[workspace.lints]` anywhere. |
 | A7 | Feature flags on stable crates are additive and documented, and `--no-default-features` and `--all-features` both build. | CI. | ✅ | The `feature-gates` job runs both (`ci.yml:551-571`). It does not yet document the flags. |
 | A8 | An **MSRV policy** exists: which MSRV, how it moves (for example "N-2 stable, a bump is a minor release"), checked in CI. | Doc plus CI. | ✅ | **Policy (§6, ruled 2026-11-13): N-2 stable; a bump is a minor release.** `rust-version = "1.95.0"` (`Cargo.toml:70`) is checked by the `MSRV (1.95.0)` job (`ci.yml:40-58`, CRUSH-231). Clippy is pinned separately to 1.100.0 (#438). |
-| A9 | Every published stable crate is on crates.io and has no path dependency outside the repo. | `cargo publish --dry-run`. | 🟡 | 27 crates are on crates.io at **0.8.0** (2026-10-30); 15 workspace crates have never been published (10 walkers, crush-aot, crush-net, crush-tui, crush-vm-capi, crush-walker). `crush-vm` still path-depends on `../../../buckets` (published as `crush-buckets` 0.1.0, 56 commits behind its master — nixpt/buckets#7). |
+| A9 | Every published stable crate is on crates.io and has no path dependency outside the repo. | `cargo publish --dry-run`. | 🟡 | The published crates are at **0.16.0** on crates.io (2026-12-31; checked: crush-lang-sdk, crush-cast, casm, crush-vm, crush-pkg, crush-installer). Never-published crates still need a manual first `cargo publish` (R4). `crush-lang-zsh` cannot be published while it depends on zshrs-parse, every version of which is yanked (#831). No crate has a path dependency outside the repo: `crush-vm` and `crush-pkg` take `crush-buckets` 0.2 from crates.io (nixpt/buckets#7). |
 ### 2.4 Runtime and security (the "capability-sandboxed" north star)
 
 | ID | Criterion | Verify by | Status | Evidence |
 |---|---|---|---|---|
-| S1 | A **security model doc** (`SECURITY.md` + reference chapter) states what is guaranteed, on which engines, and what is not. | Doc exists. | ❌ | No `SECURITY.md`. The model is described in code comments (`crush-vm/src/vm.rs:1-6`) and in the guide's `capabilities.md`. |
+| S1 | A **security model doc** (`SECURITY.md` + reference chapter) states what is guaranteed, on which engines, and what is not. | Doc exists. | 🟡 | `SECURITY.md` exists: in-scope (capability escape under CVM1, memory unsafety, package integrity, the playground) and out-of-scope (AOT output is not a sandbox, …). No reference chapter yet (L1). |
 | S2 | CVM1 enforces **declared ∩ granted** capabilities and has hard quotas (steps, stack, output, call depth). | Tests. | ✅ | `vm.rs:1-6`, `Quotas` (`vm.rs:844-890`). |
 | S3 | **Declared capabilities survive compilation.** A `.cvm1` built by `crushc`/`crush build` carries `@capabilities`, and an undeclared cap fails at compile or load. | Test. | ✅ | #258 fixed by #380 (2026-10-31): `crushc` and `crush build` enforce `@capabilities` and keep the declaration in the artifact (`crush-lang-sdk/tests/crushc_capabilities.rs`). |
 | S4 | **Polyglot is a capability**: `@lang` without a `polyglot.<lang>` grant is refused. | Test. | ✅ | `crush-lang-sdk/tests/polyglot_capability_test.rs` (7 tests, CRUSH-104 gate). |
@@ -143,7 +152,7 @@ Each line: **criterion** — how to verify it — status — evidence.
 |---|---|---|---|---|
 | T1 | **One documented `crush` CLI** whose surface is the 1.0 promise. The many auxiliary binaries are either hidden or marked unstable. | `crush --help` matches the reference. | 🟡 | `crush` now fronts `run`, `build`, `repl`, `doctor`, `debug` (#341) and `gui` (#344). The auxiliary binaries (`crush-run`, `crushc`, `crush-compile`, `crush-repl`, `crush-diff`, …) still ship and are not marked unstable. **Ruled (§6):** stable entry points fold into `crush <sub>`; the remaining aux binaries are marked unstable. |
 | T2 | CLI errors carry a source location, and output is not lost on a runtime error. | Tests. | 🟡 | CRUSH-184 done (#325): `crush-walk-run` keeps output before a runtime error and exits non-zero. #338: `crushc` and `crush-run` emit identical JSON records, and semantic errors carry line/col. Runtime errors still have no position (no pc→source map); CRUSH-190 is open. |
-| T3 | `crush-pkg`: manifest schema frozen and versioned (see F8), with reproducible capsules. | Tests. | 🟡 | `crush-pkg` 0.6.0 is published and has `merkle.rs`/`signer.rs`. The manifest is unversioned. **Ruled (§6):** `crush-pkg` is stable, and `crush.toml` gets a format-version field before the freeze (F8). |
+| T3 | `crush-pkg`: manifest schema frozen and versioned (see F8), with reproducible capsules. | Tests. | 🟡 | `crush-pkg` 0.16.0 is published and has `merkle.rs`/`signer.rs`. The manifest is unversioned. **Ruled (§6):** `crush-pkg` is stable, and `crush.toml` gets a format-version field before the freeze (F8). |
 | T4 | **LSP / editor support** exists for the 1.0 grammar. | crush-lsp builds against crush-ast 1.0. | 🟡 | `crush-lsp` 0.1.0 is **published** (crates.io, 2026-10-31) on crush-frontend 0.8.0 with real diagnostics (crush-lsp#1). *Correction: it uses crush-frontend, not the tree-sitter grammar.* Diagnostic ranges are still 0:0 (no spans from the parse path). **Ruled (§6): experimental, not a 1.0 deliverable.** |
 | T5 | The installer installs a pinned toolchain on Tier-1 platforms. | Smoke test in CI. | 🟡 | `crush-installer` 0.8.0 is published and installs `crush` and `crush-debug` (#341). Prebuilt Linux binaries are attached to every tag's pre-release from 0.9.0 (#346), with `cargo binstall` metadata. No install smoke test in CI. |
 | T6 | Debugger: either M3 is done, or the debugger is excluded from 1.0. | — | ✅ | **Excluded from the 1.0 promise (§6): experimental.** `crush debug FILE` / `crush-debug` ship (#341): grant-gated stepping, breakpoints by source line, watch/print by name, NDJSON events. `spawn`/`await` programs are untried (it drives PortableVm, not the scheduler). |
@@ -151,7 +160,7 @@ Each line: **criterion** — how to verify it — status — evidence.
 
 | ID | Criterion | Verify by | Status | Evidence |
 |---|---|---|---|---|
-| D1 | The language guide is **pinned to the release** and every code block is checked in CI. | The guide's CI. | ✅ | `crush-language-guide/CRUSH_AST_COMMIT` pins `c1cc21fb` (the 0.8.0 release); `verify-examples`, `check-examples.py`, the browser check and the notebooks job (blocking again, kernel 0.2.0) all run in its CI. |
+| D1 | The language guide is **pinned to the release** and every code block is checked in CI. | The guide's CI. | ✅ | `crush-language-guide/CRUSH_AST_COMMIT` pins `dc0d0278` (the v0.13.0 release; not yet re-pinned to the v0.16.0 freeze release); `verify-examples`, `check-examples.py`, the browser check and the notebooks job (blocking again, kernel 0.2.0) all run in its CI. |
 | D2 | A failed guide verification **blocks deployment**. | Workflow. | ❌ | In `gh-pages.yml`, `deploy` has no `needs: verify`. |
 | D3 | The guide marks every experimental feature (matching §1.2). | Review. | 🟡 | The guide uses "*not yet implemented*" and runfail markers (polyglot 4, structs 3, capabilities 3, concurrency 2, …). It has no stable/experimental labels. |
 | D4 | crushlang.org is accurate for the release and its samples run. | WEB-1 closed. | 🟡 | crushlang.org was updated 2026-10-31 (crush-website#10): runtime from crush-ast `c1cc21fb`, grants, sandboxed `@javascript`/`@python`; a 20-case headless-Chromium check passed against the live site. WEB-1 (content audit) is still Backlog. |
@@ -165,9 +174,9 @@ Each line: **criterion** — how to verify it — status — evidence.
 | Q2 | MSRV is checked. | CI. | ✅ | `ci.yml:40-58`. |
 | Q3 | Cross-backend agreement and example parity run on every PR. | CI. | ✅ | `backend_agreement` + `examples_parity` (`ci.yml:256-258`). AOT tests are sharded. |
 | Q4 | AOT C runtime under GC stress. | CI. | ✅ | `ci.yml:262`. |
-| Q5 | The **conformance corpus** runs in CI and passes 100% of its non-skipped cases. | CI. | ❌ | CRUSH-211: `conformance` gives 18 pass / 19 fail / 12 skip and is not in CI. |
+| Q5 | The **conformance corpus** runs in CI and passes 100% of its non-skipped cases. | CI. | 🟡 | The corpus runs in CI as the `Conformance (errand)` job (`ci.yml`, errand harness pinned to 0.16.0, runner built from the PR). The pass rate has not been re-measured here (2026-10-31: 18 pass / 19 fail / 12 skip, CRUSH-211). |
 | Q6 | Clippy runs with `-D warnings` (or a curated deny list) on the stable core. | CI. | ✅ | The job blocks on `-D warnings` over `--workspace --all-targets` (#424); crush-gui is linted in its own job, crush-python is left out of it (needs libpython). |
-| Q7 | **Multi-OS** (Linux, macOS, Windows if promised) and multi-arch (x86_64, aarch64). | CI matrix. | ❌ | All jobs are `ubuntu-latest`. CRUSH-49 and CRUSH-22 are open. **Ruled (§6):** Tier-1 is Linux x86_64 + aarch64, so CI needs an aarch64 Linux job; macOS and others are Tier-2. |
+| Q7 | **Multi-OS** (Linux, macOS, Windows if promised) and multi-arch (x86_64, aarch64). | CI matrix. | 🟡 | `aarch64.yml` runs the workspace check and core tests on `ubuntu-24.04-arm`, but each job is `continue-on-error` (advisory, not required; #497 open). Everything else is `ubuntu-latest`; no macOS or Windows. **Ruled (§6):** Tier-1 is Linux x86_64 + aarch64, so CI needs an aarch64 Linux job; macOS and others are Tier-2. |
 | Q8 | `cargo-deny` / `cargo-audit` (licences, advisories). | CI. | ❌ | None. |
 | Q9 | wasm32 builds for the browser-facing crates. | CI. | ✅ | `ci.yml:377-378` (walkers), `crush-web` headless Chromium (`ci.yml:579-613`). |
 | Q10 | The guide's examples run against the release candidate's commit. | Guide CI pinned to the rc tag. | 🟡 | The mechanism exists (D1). It is not yet tied to tags. |
@@ -181,21 +190,21 @@ Each line: **criterion** — how to verify it — status — evidence.
 | R3 | A pre-release (`1.0.0-rc.N`) can be cut and published. | Dry run. | 🟡 | From 0.9.0 every tag gets a GitHub **pre-release** (`--prerelease --latest=false`, #346). `1.0.0-rc.N` version suffixes are still untested in `bump-version.sh` and `publish-crates.py`. |
 | R4 | Every crate in the release is publishable by CI. No manual first publish. | `publish-crates.py` plan. | 🟡 | 27 crates publish from CI (Trusted Publishing; #320 lists every crate that needs a config instead of stopping at the first). 15 never-published crates each need a manual first `cargo publish`. |
 | R5 | The CHANGELOG has a **"Breaking"** section per release, separate from the mechanical entries. | Review. | 🟡 | `CHANGELOG.md` follows Keep a Changelog "loosely". Entries are auto-appended. |
-| R6 | Release binaries for Tier-1 platforms are attached to the GitHub release. | Release page. | ✅ | Mechanism merged (#346): `release-artifacts` builds Linux x86_64 binaries (`crush`, `crushc`, `crush-run`, `crush-compile`, `crush-repl`, `crush-debug`, `crush-pkg`, `crush-gui`), the crush-web pkg and `SHA256SUMS`, and attaches them to the tag's pre-release. First real run: 0.9.0. Linux only (see Q7). |
-| R7 | The open-P1 count is triaged: each P1 is fixed, or scoped out of 1.0 with a note. | Board. | ❌ | **63 open P1 ticket files** on main (2026-10-31; was 72). Not yet triaged against §3's scope. |
+| R6 | Release binaries for Tier-1 platforms are attached to the GitHub release. | Release page. | ✅ | Mechanism merged (#346): `release-artifacts` builds Linux x86_64 binaries (`crush`, `crushc`, `crush-run`, `crush-compile`, `crush-repl`, `crush-debug`, `crush-pkg`, `crush-gui`), the crush-web pkg and `SHA256SUMS`, and attaches them to the tag's pre-release. First real run: 0.9.0. Since then only a `vX.Y.0` tag builds artifacts; v0.16.0 is a full (non-pre-) release carrying one Linux x86_64 CLI archive, the crush-web pkg and `SHA256SUMS`. Linux x86_64 only (see Q7). |
+| R7 | The open-P1 count is triaged: each P1 is fixed, or scoped out of 1.0 with a note. | Board. | ❌ | **70 P1 ticket files** marked Backlog or In Progress on main (2026-12-31; 63 on 2026-10-31). Not yet triaged against §3's scope. |
 ### 2.9 Scoreboard
 
 | Group | ✅ | 🟡 | ❌ | Total |
 |---|---|---|---|---|
 | 2.1 Language | 2 | 6 | 2 | 10 |
-| 2.2 Formats / compat | 3 | 2 | 4 | 9 |
+| 2.2 Formats / compat | 4 | 1 | 4 | 9 |
 | 2.3 Public Rust API | 2 | 1 | 6 | 9 |
-| 2.4 Runtime / security | 5 | 2 | 3 | 10 |
+| 2.4 Runtime / security | 5 | 3 | 2 | 10 |
 | 2.5 Tooling | 1 | 5 | 0 | 6 |
 | 2.6 Docs | 1 | 3 | 2 | 6 |
-| 2.7 Quality gates | 6 | 1 | 3 | 10 |
+| 2.7 Quality gates | 6 | 3 | 1 | 10 |
 | 2.8 Release engineering | 2 | 4 | 1 | 7 |
-| **Total** | **22** | **24** | **21** | **67** |
+| **Total** | **23** | **26** | **18** | **67** |
 ---
 
 ## 3. Scope decision: full 1.0 vs partial 1.0
@@ -288,12 +297,14 @@ The facade crate can follow in 1.1.
 ### 4.1 Release train
 
 *Renumbered 2026-11-13 (§6). 0.8–0.11 shipped as ordinary feature releases; the old 0.8
-gates moved to 0.12 and the old 0.9 gates to 0.13.*
+gates moved to 0.12 and the old 0.9 gates to 0.13. As shipped (2026-12-31): freeze prep ran from
+0.12.0 to 0.15.x, and the freeze release is v0.16.0. The exit criteria below are unchanged; several
+of the freeze release's are not met at v0.16.0 (for example F3 #457, crush-aotc #452, L4).*
 
 | Release | Theme | Exit criteria (from §2) |
 |---|---|---|
-| **0.12.0 — freeze prep** (now: the minors before 2026-12-31) | Tooling and the rulings land | R1 (done, #348), A2 semver-checks wired (report-only), F5 compat corpus seeded with released artifacts, F9 format-versioning doc, S1 `SECURITY.md` draft, L1 reference skeleton with stability column, Q5 conformance in CI (allowed-failures list). The §6 rulings land in code where they change behaviour (string units, `CapFailed` fatal, keyword field names, literal callees, COSM additive schema, `crush.toml` format version, JIT off by default). The scope decision (§3) and the COSM decision (L6) are made (done 2026-11-13, §6). Experimental crates get their label (R2). |
-| **0.13.0 — feature freeze** (now: **2026-12-31**, the last minor cut on or before it) | Close the stable surface | L2, L4 (zero silent-wrong on Tier-1), L5, L7, F3 (CAST/`.castb` 1.0 with magic), F4, A3, A4, A5, S3, S5, S6, S7, S8, T1, T2, D3, R7 triaged. The JIT is off by default and refuses loudly instead of truncating; crush-aotc is deleted. **No new syntax after the freeze (2026-12-31)**, except behind an experimental gate. Pre-freeze tickets carry the `freeze-2026-12-31` label (visibility: #518-#524). |
+| **Freeze prep** ("0.12"; shipped as 0.12.0–0.15.x, 2026-12-02 to 2026-12-31) | Tooling and the rulings land | R1 (done, #348), A2 semver-checks wired (report-only), F5 compat corpus seeded with released artifacts, F9 format-versioning doc, S1 `SECURITY.md` draft, L1 reference skeleton with stability column, Q5 conformance in CI (allowed-failures list). The §6 rulings land in code where they change behaviour (string units, `CapFailed` fatal, keyword field names, literal callees, COSM additive schema, `crush.toml` format version, JIT off by default). The scope decision (§3) and the COSM decision (L6) are made (done 2026-11-13, §6). Experimental crates get their label (R2). |
+| **Feature freeze** ("0.13"; **v0.16.0, tagged 2026-12-31**, the last minor cut on or before the freeze date) | Close the stable surface | L2, L4 (zero silent-wrong on Tier-1), L5, L7, F3 (CAST/`.castb` 1.0 with magic), F4, A3, A4, A5, S3, S5, S6, S7, S8, T1, T2, D3, R7 triaged. The JIT is off by default and refuses loudly instead of truncating; crush-aotc is deleted. **No new syntax after the freeze (2026-12-31)**, except behind an experimental gate. Pre-freeze tickets carry the `freeze-2026-12-31` label (visibility: #518-#524). Status at v0.16.0: V0 #518, V1 #519, V3a #521 and V3b #522 are closed; V2 #520 is open (its crush-ast part, #546, merged; the `pub` PRs in facet, polish and crush-http are tracked there); V4 #523 and V5 #524 are open and not started; V6 #525 depends on COSM K2, which has not started. |
 | **1.0.0-rc.1 … rc.N** | Soak | All ❌ in the stable scope closed or explicitly scoped out. Then only bug fixes. **Any change to a promised surface restarts the clock with a new rc.** Minimum 4 weeks from the last rc to 1.0.0. The guide (D1/D2) and website (D4) are pinned to the rc tag. A downstream canary (openko/fabric, arniko, surfer) builds against each rc. |
 | **1.0.0** | Promise starts | Tag. Changelog "Breaking since 0.x" section. Migration guide (D5). |
 
@@ -301,7 +312,7 @@ gates moved to 0.12 and the old 0.9 gates to 0.13.*
 
 | Item | Proposed 1.0 treatment |
 |---|---|
-| M2 JIT completion / M10 (CRUSH-59/60/61) | **Out (ruled).** The JIT is an experimental tier, **off by default (opt-in)**. By the 0.13 freeze it refuses loudly where it would truncate past 48 bits; the full deoptimize-to-VM path lands after 1.0. Silently-wrong output on an opt-in tier is still silently wrong. |
+| M2 JIT completion / M10 (CRUSH-59/60/61) | **Out (ruled).** The JIT is an experimental tier, **off by default (opt-in)**. By the freeze release it refuses loudly where it would truncate past 48 bits; the full deoptimize-to-VM path lands after 1.0. Silently-wrong output on an opt-in tier is still silently wrong. |
 | M3 debugger | **Out.** |
 | M4 / M9 cross-project convergence | **Out**, except the stdlib capability set that 1.0 marks stable (P7). |
 | M5 AI-native layer (CRUSH-30) | Annotations that are already CAST nodes: **experimental**. S6 (fail-closed) is **in**. |

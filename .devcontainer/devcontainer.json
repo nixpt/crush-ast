@@ -5,9 +5,7 @@
 //   wasm32-unknown-unknown target that crush-web builds for;
 // - Python 3.12 with a shared libpython (crush-python links it through pyo3);
 // - Node, the oracle the JS/TS parity tests compare against;
-// - gcc/clang for the C AOT backend;
-// - the sibling `buckets` checkout the workspace path-depends on (`../buckets`),
-//   cloned by post-create.sh, exactly as CI does it.
+// - gcc/clang for the C AOT backend.
 {
   "name": "crush-ast",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",

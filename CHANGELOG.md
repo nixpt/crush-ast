@@ -14,6 +14,142 @@ hint): add them under [Unreleased] and the next bump keeps them.
 - test(crush-vm): the CVM1 opcodes, the CASM instruction set and their format
   versions are held against a committed snapshot, and a change needs a note in
   `api-drift/ledger.jsonl` (CRUSH-804)
+- ci(publish): `publish.yml` takes the same `buckets_ref` input as `artifacts.yml`, so a tag can be published
+  with the buckets it was made with; v0.17.0 can't load against buckets 0.2.0 (CRUSH-806).
+- ci(artifacts): `buckets_ref` needs a branch, a tag or a full commit SHA, and a short SHA is refused in
+  `Validate tag` with the reason; `actions/checkout` read the short `bb3694b` as a branch name (CRUSH-806).
+- ci(artifacts): `artifacts.yml` takes a `buckets_ref` input to build a tag against the buckets commit its
+  `Cargo.lock` was made with, and the root `Cargo.lock` is refreshed for buckets f15c778 (`ring`). v0.17.0's
+  binaries failed to build with `--locked` after buckets moved (CRUSH-806).
+- build: require `crush-buckets` 0.2.0 (crush-pkg, crush-vm). buckets' main is now 0.2.0 (b57649b), and the
+  `^0.1.0` requirement no longer resolved against the sibling checkout that CI and `artifacts.yml` use.
+- fix(lang-zsh): vendor the zsh parser (zshrs-parse 0.10.9, MIT) into `crush-lang-zsh`. Every zshrs-parse release on crates.io is yanked, so a fresh `cargo update` or a build without the lockfile failed to resolve, and `crush-lang-zsh` could not be published (#831)
+
+## [0.17.7] - 2027-01-02
+
+- build: take buckets from crates.io, drop the ../buckets checkout
+
+## [0.17.6] - 2027-01-01
+
+- ci(publish): pin buckets for a tag's publish, as artifacts.yml can (CRUSH-806)
+
+## [0.17.5] - 2027-01-01
+
+- ci(artifacts): refuse a short SHA in buckets_ref, say it needs the full one (CRUSH-806)
+
+## [0.17.4] - 2027-01-01
+
+- ci(artifacts): pin buckets for a re-run; refresh Cargo.lock for buckets f15c778 (CRUSH-806)
+
+## [0.17.3] - 2027-01-01
+
+- docs(planning): bring the 1.0 release criteria up to date on freeze day
+
+## [0.17.2] - 2027-01-01
+
+- fix(stdlib): variadic str.format, exact int math.*, JSON null for NaN/inf, Bool str.contains
+
+## [0.17.1] - 2027-01-01
+
+- fix(lang-zsh): vendor zshrs-parse 0.10.9, every crates.io release is yanked (CRUSH-805, #831)
+
+## [0.17.0] - 2027-01-01
+
+- ci(release): every merge to main is versioned again, in CI (CRUSH-806). `release.yml` runs the new
+  `scripts/bump-version.py`: patch by default, minor (the `vX.Y.0` release cut) for a PR labelled
+  `release:minor`. It also moves crush-vm-py, the renamed `crush-walker-core-no-tree-sitter` pin and
+  the excluded crates' lockfiles, which the old merge-time tooling missed.
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
+- perf follow-up to #740 (CRUSH-803): the record behind 0.15.97's speed work, which compiles in
+  time linear in the function count (it was quadratic: a 6,000-function file took several seconds
+  and now takes about one, with about 20% less peak memory) and cuts the scheduler's per-step cost
+  by 18 to 26% per program. A test pins that a non-finite float literal in a closure-capturing
+  function is refused at compile time; `add_values` gets its doc comment back from
+  `concat_values`. No behaviour change.
+- fix(aot,jit): `len` of a number, bool or null is an error, as on the VMs. AOT programs got `0` and the JIT got
+  `null`. The JIT also refuses `len` of a struct (#855).
+- fix(crush-vm): `VEC_ADD`, `VEC_DOT` and `MAT_MUL` raise an error for an element that isn't a number, for
+  lengths that differ and for matrices whose shapes don't fit. They used to read such an element as `0.0` and cut
+  the longer operand short (CRUSH-zorro-53). Only hand-written CVM1 assembly reaches these ops today.
+- fix(go): `for i := range xs` is refused. It gave the elements, where Go gives the indices; write
+  `for i := 0; i < len(xs); i++`.
+- fix(js): `catch {}` without a parameter no longer overwrites a variable of the program named `err`.
+- fix(js): `if`, `while`, `do … while`, `for`, `?:` and `!` use JS truthiness. `[] ? 1 : 2` gave 2 and
+  `if ({})` took the `else`, because conditions used Crush's rule, where empty arrays and maps are falsy.
+  Such a condition calls the built-in `js.truthy` unless it is always a boolean (`a < b`, `!x`).
+- feat(js): on the opt-in boa lowering, the `String` and `Array` methods without a callback
+  (`indexOf`, `slice`, `splice`, `split`, `replace`, `join`, `sort()`, …) run with node's semantics
+  through a new capability, `js.method` (VM only). Class instances passed to them keep their
+  identity, a result longer than node's limit is refused before it is built, and an optional
+  argument that is `null` or `undefined` is refused where JS treats the two differently.
+- feat(js): on the opt-in boa lowering, the array methods that take a callback (`map`, `flatMap`,
+  `filter`, `forEach`, `find`, `findIndex`, `some`, `every`, `reduce`, `reduceRight`, `sort(cmp)`)
+  run as node runs them (VM only). `sort(cmp)` is stable. A new capability, `js.arity`, gives how
+  many parameters a function value declares.
+- fix(vm): `a[i] = p` and `a.push(p)` store a struct or class instance itself. They stored a copy as
+  a plain map, which lost its methods and later changes.
+- fix(js): an assignment used as a value gives the assigned value, as in JS. `a = b = 4` left `a` null,
+  and `x => (y = x)`, `return z = 1` and `while ((x = next()) != null)` saw null, or the whole object for
+  `x = o.n = 7`. Compound assignments (`y += 5`) too, in both JS lowerings.
+- fix(aot): `arr_set(xs, i, v)` used as a value gives back `xs` on the AOT backends, as on the VM. They
+  left nothing, and the expression around the call lost one of its values.
+- feat(js): `crush-walk-run --js-lowering boa main.js` loads the relative `.js`/`.mjs` files the program
+  imports and runs them as one program (CRUSH-686): default, named and namespace imports, re-exports,
+  live bindings, and `new`/`extends` of an imported class. Bare specifiers (`three`), import cycles and
+  assigning to an import, a loop head such as `for (n of …)` included, are refused by name. On the boa
+  lowering, assigning to a top-level function or class is refused too; it used to be ignored. The
+  default JS frontend is unchanged.
+- fix(js): a syntax error in a JS/TS file is refused with its line and column. The parser recovers from many
+  errors, and what it recovered ran: `const n: number = 7; console.log(n)` in a `.js` file printed `null`.
+  A `.js` file that isn't a valid module may still be a CommonJS script (top-level `return`, `010`), as in
+  node; that includes scripts refused before, such as `var public = 1`.
+- fix(polyglot): a `@python` / `@javascript` / `@bash` block inside `try` / `catch`, a lambda, a
+  `match` arm, `scope` or a method takes its Crush variables in and gives its outputs back, as in a
+  function body; it used to fail with "Undefined variable" or lose the change (CRUSH-193). With
+  inline lowering such a block is now lowered instead of refused.
+- fix(polyglot): a `@python` block that reads a Crush variable before it assigns it (`n = n * 2`,
+  `n += 1`, `if n > 1: n = 0`) gets its value instead of a `NameError` (CRUSH-193). If the new value
+  is not among the block's outputs, a warning says that the Crush variable keeps the old one.
+- fix(frontend): a `let` belongs to its block or closure (#634). An inner `let x` used to overwrite an
+  outer `x`, and a `let helper` in one block hid the function `helper` for the rest of the function
+  (`int is not callable`, or `Undefined function` for an imported one). **If a loop used `let` to update
+  an outer variable** (`while i < n { let i = i + 1 }`), drop the `let`: it now makes a new variable each
+  time round, and the loop never ends. A `@python`, `@javascript` or `@bash` block that reads a variable
+  whose block has ended is a compile error: declare the variable before that block and assign it inside.
+- feat(parser): call arguments, parameter lists, grouped expressions and indexes span lines, with
+  trailing commas and comments (#627). List and map literals already did.
+- fix(frontend): `collections.has_key` / `collections.get` and the like point at `has_key(map, key)` and
+  `map_get(map, key, default)`, and `"a" in m` says to call `has_key` (#626).
+- fix(frontend): closures can capture `catch` and `match` variables and `@lang` outputs; `let x = x + 1`
+  works when a closure captures the new `x` (CRUSH-772); `for f in 0..n` and `let f = f(1)` work when `f`
+  is also a function's name.
+- fix(crush-debug): `print x` also shows an inner block's `x`.
+- fix(frontend): two `struct` declarations of one name in one file are a compile error naming both
+  places; the later one used to replace the earlier in silence (CRUSH-191). A REPL session can still
+  declare a struct again on a later line.
+- fix(frontend): a bare call `len(…)`, `print(…)`, `range(…)`, `make_range(…)`, `arr_get(…)` or
+  `arr_set(…)` in a Crush file that defines a function of that name is a compile error: the call ran
+  the builtin and the function was ignored in silence (CRUSH-191). Rename the function. Such a
+  function still works as `m.len(x)` from another file, inside its own module, as a value and in
+  `spawn`; a variable of the name is still called. An imported module's `len(xs)` is no longer
+  checked against the entry file's `fn len`.
+- fix(frontend): an annotation block (`@module`, `@invariant`, `@decision`, `@wip`, `@temporary`,
+  `@errors { … }`) with its closing `}` missing is a compile error naming where the block opened; it
+  used to swallow the statements after it in silence (CRUSH-191). Inside a block, a word that is
+  neither a known key nor followed by `:`, a key with no value, and a list with no `]` are errors
+  too. Keys on one line may be separated by commas in every block, as in `@module`.
+
+- fix(frontend): block-scoped let, calls across lines, map-probe hint (#634, #627, #626; CRUSH-771)
+
+## [0.16.27] - 2027-01-01
+
+- ci(release): bump and tag every merge to main in CI (CRUSH-806)
+- fix(release): the bump's lock check works on a fresh runner (CRUSH-806)
+- fix(release): don't let lock drift from ../buckets block the bump (CRUSH-806)
 
 ## [0.16.8] - 2026-12-31
 

@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::lower_common::{
-    contains_loop_continue, for_in_guarded, js_cap, js_div, js_length, length_of, rewrite_continue,
+    AssignTo, assign_discard, assign_value, contains_loop_continue, for_in_guarded, js_cap,
+    js_condition, js_div, js_length, length_of, rewrite_continue,
 };
 use crush_cast::{CastType, Expression, Function, ImportStatement, Program, Statement};
 use crush_walker_core::LowerCtx;
@@ -686,7 +687,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
             span,
             ..
         }) => {
-            let condition = lower_expr(test, ctx)?;
+            let condition = lower_condition(test, ctx)?;
             let then_body = block_or_stmt_to_vec(cons, ctx)?;
             let else_body = match alt {
                 Some(alt) => Some(block_or_stmt_to_vec(alt, ctx)?),
@@ -702,7 +703,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
         Stmt::While(WhileStmt {
             test, body, span, ..
         }) => {
-            let condition = lower_expr(test, ctx)?;
+            let condition = lower_condition(test, ctx)?;
             let body = block_or_stmt_to_vec(body, ctx)?;
             Statement::While {
                 condition: Box::new(condition),
@@ -718,7 +719,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
             let exit_check = Statement::If {
                 condition: Expression::UnaryOp {
                     operator: "!".to_string(),
-                    operand: Box::new(lower_expr(test, ctx)?),
+                    operand: Box::new(lower_condition(test, ctx)?),
                     meta: meta(span, ctx),
                 },
                 then_body: vec![Statement::Break {
@@ -775,7 +776,7 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
             let mut per_iteration: Vec<String> = per_iteration.into_iter().collect();
             per_iteration.sort();
             let condition = match test {
-                Some(t) => lower_expr(t, ctx)?,
+                Some(t) => lower_condition(t, ctx)?,
                 None => Expression::BoolLiteral {
                     value: true,
                     meta: meta(span, ctx),
@@ -882,6 +883,9 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
                 return Err(unsupported("`try … finally`"));
             }
             let body = stmts_to_vec(&block.stmts, ctx)?;
+            // `catch {}` binds nothing, but `TryCatch` stores the error
+            // somewhere: a name the source can't have meant (it was `err`).
+            let unbound = format!("__catch_{}", span.lo.0);
             let (error_var, handler_body) = match handler {
                 Some(catch) => {
                     let var = catch
@@ -889,10 +893,10 @@ fn lower_stmt(stmt: &Stmt, ctx: &LowerCtx) -> anyhow::Result<Option<Statement>> 
                         .as_ref()
                         .map(pat_to_name)
                         .transpose()?
-                        .unwrap_or_else(|| "err".to_string());
+                        .unwrap_or(unbound);
                     (var, stmts_to_vec(&catch.body.stmts, ctx)?)
                 }
-                None => ("err".to_string(), vec![]),
+                None => (unbound, vec![]),
             };
             Statement::TryCatch {
                 body,
@@ -1328,6 +1332,14 @@ fn expr_to_stmts(
             expr: lower_call_expr(callee, args, ctx.meta_at(0), ctx)?,
             meta: meta(span, ctx),
         }]),
+        // An assignment's value is discarded here: the plain write.
+        Expr::Assign(assign) => {
+            let (target, value) = lower_assign(assign, ctx)?;
+            Ok(vec![Statement::ExprStmt {
+                expr: assign_discard(target, value, ctx.meta_at(0)),
+                meta: meta(span, ctx),
+            }])
+        }
         e => Ok(vec![Statement::ExprStmt {
             expr: lower_expr(e, ctx)?,
             meta: meta(span, ctx),
@@ -1482,7 +1494,10 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         }),
         Expr::Lit(lit) => lower_lit(lit, ctx),
         Expr::Unary(UnaryExpr { op, arg, .. }) => {
-            let operand = lower_expr(arg, ctx)?;
+            let operand = match op {
+                UnaryOp::Bang => lower_condition(arg, ctx)?,
+                _ => lower_expr(arg, ctx)?,
+            };
             let operator = match op {
                 UnaryOp::Minus => "-",
                 UnaryOp::Plus => "+",
@@ -1591,7 +1606,7 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
         Expr::Cond(CondExpr {
             test, cons, alt, ..
         }) => {
-            let test = lower_expr(test, ctx)?;
+            let test = lower_condition(test, ctx)?;
             let cons = lower_expr(cons, ctx)?;
             let alt = lower_expr(alt, ctx)?;
             // `__crush_ternary__` is compiled lazily (jumps), so only the
@@ -1779,114 +1794,10 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
                 meta: m,
             })
         }
-        Expr::Assign(AssignExpr {
-            op, left, right, ..
-        }) => {
-            let right = lower_expr(right, ctx)?;
-            // Where the value goes: a variable, or an object field / array slot.
-            // `o.n = v` used to assign a variable literally named "o.n".
-            enum Target {
-                Var(String),
-                Slot(Expression, Expression),
-            }
-            let target = match left {
-                AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
-                    // `a[i++] += 1` reads and writes the slot, and the target
-                    // is lowered into both: it ran `i++` twice.
-                    if *op != AssignOp::Assign && !is_repeatable_member(member) {
-                        return Err(unsupported(
-                            "a compound assignment whose target has a side effect (`a[i++] += 1`)",
-                        ));
-                    }
-                    let obj = lower_expr(&member.obj, ctx)?;
-                    let key = match &member.prop {
-                        MemberProp::Ident(i) => Expression::StringLiteral {
-                            value: i.sym.to_string(),
-                            meta: m.clone(),
-                        },
-                        MemberProp::Computed(c) => lower_expr(&c.expr, ctx)?,
-                        MemberProp::PrivateName(_) => {
-                            anyhow::bail!("assignment to a private field is not supported yet")
-                        }
-                    };
-                    Target::Slot(obj, key)
-                }
-                AssignTarget::Simple(simple) => match simple_assign_target_ident(simple) {
-                    Some(name) => Target::Var(name),
-                    None => anyhow::bail!("this assignment target is not supported yet"),
-                },
-                AssignTarget::Pat(_) => {
-                    anyhow::bail!("destructuring assignment is not supported yet")
-                }
-            };
-            let current = || match &target {
-                Target::Var(name) => Expression::Var {
-                    name: name.clone(),
-                    meta: m.clone(),
-                },
-                Target::Slot(obj, key) => Expression::Index {
-                    target: Box::new(obj.clone()),
-                    index: Box::new(key.clone()),
-                    meta: m.clone(),
-                },
-            };
-            let value = match op {
-                AssignOp::Assign => right,
-                AssignOp::AndAssign | AssignOp::OrAssign | AssignOp::NullishAssign => {
-                    anyhow::bail!("logical assignment (`&&=`, `||=`, `??=`) is not supported yet")
-                }
-                AssignOp::LShiftAssign
-                | AssignOp::RShiftAssign
-                | AssignOp::ZeroFillRShiftAssign
-                | AssignOp::BitOrAssign
-                | AssignOp::BitXorAssign
-                | AssignOp::BitAndAssign => {
-                    return Err(unsupported(
-                        "bitwise compound assignment (JS 32-bit semantics, #425)",
-                    ));
-                }
-                AssignOp::DivAssign => js_div(current(), right, m.clone()),
-                AssignOp::AddAssign => js_cap("js.add", vec![current(), right], m.clone()),
-                _ => Expression::BinaryOp {
-                    operator: match op {
-                        AssignOp::AddAssign => "+",
-                        AssignOp::SubAssign => "-",
-                        AssignOp::MulAssign => "*",
-                        AssignOp::DivAssign => "/",
-                        AssignOp::ModAssign => "%",
-                        AssignOp::LShiftAssign => "<<",
-                        AssignOp::RShiftAssign => ">>",
-                        AssignOp::ZeroFillRShiftAssign => ">>>",
-                        AssignOp::BitOrAssign => "|",
-                        AssignOp::BitXorAssign => "^",
-                        AssignOp::BitAndAssign => "&",
-                        AssignOp::ExpAssign => "**",
-                        _ => unreachable!(),
-                    }
-                    .to_string(),
-                    left: Box::new(current()),
-                    right: Box::new(right),
-                    meta: m.clone(),
-                },
-            };
-            Ok(match target {
-                Target::Var(name) => Expression::Call {
-                    function: "__crush_assign__".to_string(),
-                    args: vec![
-                        Expression::Var {
-                            name,
-                            meta: m.clone(),
-                        },
-                        value,
-                    ],
-                    meta: m,
-                },
-                Target::Slot(obj, key) => Expression::Call {
-                    function: "__crush_setindex__".to_string(),
-                    args: vec![obj, key, value],
-                    meta: m,
-                },
-            })
+        Expr::Assign(assign) => {
+            let (target, value) = lower_assign(assign, ctx)?;
+            let temp = format!("__assign_val_{}", assign.span.lo.0);
+            Ok(assign_value(target, value, temp, m))
         }
         // `(a, b)` in value position: only the last value survives. Statement
         // positions are split by `expr_to_stmts`; here a side-effecting
@@ -2133,6 +2044,98 @@ pub fn lower_expr(expr: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
             anyhow::bail!("invalid expression in source code")
         }
     }
+}
+
+/// An assignment (`=`, `+=`, …) as where it writes and the value it writes:
+/// `expr_to_stmts` emits the plain write, `lower_expr` one whose value is the
+/// assigned value.
+fn lower_assign(assign: &AssignExpr, ctx: &LowerCtx) -> anyhow::Result<(AssignTo, Expression)> {
+    let m = ctx.meta_at(0);
+    let AssignExpr {
+        op, left, right, ..
+    } = assign;
+    let right = lower_expr(right, ctx)?;
+    let target = match left {
+        AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
+            // `a[i++] += 1` reads and writes the slot, and the target
+            // is lowered into both: it ran `i++` twice.
+            if *op != AssignOp::Assign && !is_repeatable_member(member) {
+                return Err(unsupported(
+                    "a compound assignment whose target has a side effect (`a[i++] += 1`)",
+                ));
+            }
+            let obj = lower_expr(&member.obj, ctx)?;
+            let key = match &member.prop {
+                MemberProp::Ident(i) => Expression::StringLiteral {
+                    value: i.sym.to_string(),
+                    meta: m.clone(),
+                },
+                MemberProp::Computed(c) => lower_expr(&c.expr, ctx)?,
+                MemberProp::PrivateName(_) => {
+                    anyhow::bail!("assignment to a private field is not supported yet")
+                }
+            };
+            AssignTo::Slot(obj, key)
+        }
+        AssignTarget::Simple(simple) => match simple_assign_target_ident(simple) {
+            Some(name) => AssignTo::Var(name),
+            None => anyhow::bail!("this assignment target is not supported yet"),
+        },
+        AssignTarget::Pat(_) => {
+            anyhow::bail!("destructuring assignment is not supported yet")
+        }
+    };
+    let current = || match &target {
+        AssignTo::Var(name) => Expression::Var {
+            name: name.clone(),
+            meta: m.clone(),
+        },
+        AssignTo::Slot(obj, key) => Expression::Index {
+            target: Box::new(obj.clone()),
+            index: Box::new(key.clone()),
+            meta: m.clone(),
+        },
+    };
+    let value = match op {
+        AssignOp::Assign => right,
+        AssignOp::AndAssign | AssignOp::OrAssign | AssignOp::NullishAssign => {
+            anyhow::bail!("logical assignment (`&&=`, `||=`, `??=`) is not supported yet")
+        }
+        AssignOp::LShiftAssign
+        | AssignOp::RShiftAssign
+        | AssignOp::ZeroFillRShiftAssign
+        | AssignOp::BitOrAssign
+        | AssignOp::BitXorAssign
+        | AssignOp::BitAndAssign => {
+            return Err(unsupported(
+                "bitwise compound assignment (JS 32-bit semantics, #425)",
+            ));
+        }
+        AssignOp::DivAssign => js_div(current(), right, m.clone()),
+        AssignOp::AddAssign => js_cap("js.add", vec![current(), right], m.clone()),
+        _ => Expression::BinaryOp {
+            operator: match op {
+                AssignOp::AddAssign => "+",
+                AssignOp::SubAssign => "-",
+                AssignOp::MulAssign => "*",
+                AssignOp::DivAssign => "/",
+                AssignOp::ModAssign => "%",
+                AssignOp::LShiftAssign => "<<",
+                AssignOp::RShiftAssign => ">>",
+                AssignOp::ZeroFillRShiftAssign => ">>>",
+                AssignOp::BitOrAssign => "|",
+                AssignOp::BitXorAssign => "^",
+                AssignOp::BitAndAssign => "&",
+                AssignOp::ExpAssign => "**",
+                _ => unreachable!(),
+            }
+            .to_string(),
+            left: Box::new(current()),
+            right: Box::new(right),
+            meta: m.clone(),
+        },
+    };
+    Ok((target, value))
 }
 
 /// Map a JS-side `Math.*` name to the `math.*` builtin name every consumer
@@ -2396,6 +2399,42 @@ fn prop_name_to_string(key: &PropName) -> anyhow::Result<String> {
 /// Strings measure in UTF-16 code units, as in JS (CRUSH-748).
 fn is_length_read(field: &str, obj: &Expr) -> bool {
     field == "length" && !matches!(unparen(obj), Expr::Object(_))
+}
+
+/// `e` as the condition of an `if`, a loop, `?:` or `!`.
+fn lower_condition(e: &Expr, ctx: &LowerCtx) -> anyhow::Result<Expression> {
+    Ok(js_condition(
+        lower_expr(e, ctx)?,
+        is_js_bool(e),
+        ctx.meta_at(0),
+    ))
+}
+
+/// Whether JS evaluates `e` to a boolean whatever the variables hold: a
+/// comparison, `!`, a boolean literal, and `&&` / `||` / `?:` between those.
+fn is_js_bool(e: &Expr) -> bool {
+    match unparen(e) {
+        Expr::Lit(Lit::Bool(_)) => true,
+        Expr::Unary(UnaryExpr { op, .. }) => *op == UnaryOp::Bang,
+        Expr::Bin(BinExpr {
+            op, left, right, ..
+        }) => match op {
+            BinaryOp::EqEq
+            | BinaryOp::NotEq
+            | BinaryOp::EqEqEq
+            | BinaryOp::NotEqEq
+            | BinaryOp::Lt
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq
+            | BinaryOp::In
+            | BinaryOp::InstanceOf => true,
+            BinaryOp::LogicalAnd | BinaryOp::LogicalOr => is_js_bool(left) && is_js_bool(right),
+            _ => false,
+        },
+        Expr::Cond(CondExpr { cons, alt, .. }) => is_js_bool(cons) && is_js_bool(alt),
+        _ => false,
+    }
 }
 
 /// Whether JS evaluates `e` to a number whatever the variables hold: number

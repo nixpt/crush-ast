@@ -62,8 +62,15 @@ managed block below this content without clobbering it; see CONTRIBUTING.md.
 
 ## Build / Test
 
-`crush-pkg` and `crush-vm` path-depend on a sibling `nixpt/buckets` checkout
-(`git clone https://github.com/nixpt/buckets ../buckets`; CI does the same).
+A plain clone builds: there are no sibling checkouts. `crush-pkg` and `crush-vm`
+take `nixpt/buckets` from crates.io as `crush-buckets`; the version is set once,
+in the root `Cargo.toml`. To try an unreleased buckets, add this locally and
+don't commit it (its version must satisfy the requirement):
+
+```toml
+[patch.crates-io]
+crush-buckets = { path = "../buckets" }
+```
 
 ```bash
 cargo build                    # default members: everything but crush-gui
@@ -78,14 +85,18 @@ cargo run --bin crush-run -- run my-program.crush
 runs every `--workspace` step with `--exclude crush-gui` and has a separate
 `Test (gui)` job.
 
-Releases: the version is bumped at merge time by the maintainers' merge
-tooling, not by CI. Every merged PR is a patch bump (+0.0.1) with a tag
-`vX.Y.Z` and a CHANGELOG entry; a release is a merge cut as a minor (or major)
-bump, tagged `vX.Y.0`. Only a `vX.Y.0` tag builds the release artifacts
-(`artifacts.yml`: Linux binaries + crush-web pkg + `SHA256SUMS`) and publishes
-to crates.io (`publish.yml`, Trusted Publishing; a crate never published before
-needs a manual first `cargo publish`); patch tags build and publish nothing.
-Both workflows keep `workflow_dispatch` for a re-run. Never hand-edit the
+Releases: after every merge to main, `.github/workflows/release.yml` runs
+`scripts/bump-version.py` (CRUSH-806), which commits `chore(release): vX.Y.Z`
+onto main and tags it. Every merged PR is a patch bump (+0.0.1) with a
+CHANGELOG section listing the PR titles; a PR labelled `release:minor` makes
+the minor bump that cuts a release, tagged `vX.Y.0` (1.0.0 only by running the
+workflow by hand with `major`). Only a `vX.Y.0` tag builds the release artifacts
+(`artifacts.yml`: Linux binaries + crush-web pkg + `SHA256SUMS`); patch tags
+build nothing. No tag publishes to crates.io: a maintainer runs `publish.yml`
+by hand for a `vX.Y.0` tag, and the run waits for the maintainer's approval
+in the `crates-io` environment (Trusted Publishing; a crate never published before
+needs a manual first `cargo publish`). `artifacts.yml` keeps
+`workflow_dispatch` for a re-run. See `docs/RELEASE.md`. Never hand-edit the
 version in `Cargo.toml`.
 
 ## Architecture map

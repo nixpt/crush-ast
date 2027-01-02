@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | CRUSH-191 |
 | **Priority** | P1 |
-| **Status** | Backlog |
+| **Status** | In Progress |
 | **Phase** | M1 |
 | **Assignee** | unassigned |
 | **Dependencies** | none |
@@ -15,7 +15,8 @@
 
 Found while feeding malformed input to `crushc`:
 
-- **Unterminated annotation eats code.** `print("a")` / `@wip {` / `print("b")` /
+- **Fixed** (test `crush-frontend/tests/unterminated_annotations.rs`):
+  **Unterminated annotation eats code.** `print("a")` / `@wip {` / `print("b")` /
   `print("c")` prints `a`, `c`, exit 0 — `print("b")` vanished. `@decision "x" {`
   and `@module { purpose: }` are also accepted silently. One-line
   `@wip { intent: "t", todo: ["a"] }` fails with a confusing ``unexpected `,` ``.
@@ -24,7 +25,8 @@ Found while feeding malformed input to `crushc`:
 - **Accepted but malformed:** `fn f() -> { }`, `let x: = 1`, `try { } catch { }`,
   `"a" "b"`, `print(1) print(2)` on one line, `capability x`.
 - **Duplicates:** a second `fn f`/`struct P` silently replaces the first
-  (`functions.insert`, `parser/mod.rs:~389`); `fn f(a, a)` accepted; user-defined
+  (`functions.insert`, `parser/mod.rs:~389`); `fn f(a, a)` accepted (all three
+  **fixed**: `crush-frontend/tests/duplicate_definitions.rs`); user-defined
   `fn len`/`fn print` silently ignored in favour of the builtin.
 - **Unknown string escapes** drop the backslash: `"\q|\0|C:\dir"` → `q|0|C:dir`
   (`lexer.rs:~316`).
@@ -39,3 +41,11 @@ Found while feeding malformed input to `crushc`:
       error or a documented pass-through).
 - [ ] A parser recursion limit with a clean error.
 - [ ] Negative tests for each in `crush-frontend/tests/`.
+
+## Resolved so far
+
+- User-defined `fn len` / `fn print` (also `range`, `make_range`, `arr_get`,
+  `arr_set`): a bare call beside such a function in the same file is a parse
+  error with its location (`crush-frontend/tests/builtin_name_shadowing.rs`). An
+  imported module's calls of the builtin are no longer checked against the entry
+  file's function (`crush-lang-sdk/tests/builtin_name_shadowing.rs`).

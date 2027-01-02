@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 
-pub fn parse_source(source: &str) -> Result<zshrs_parse::parser::ZshProgram> {
-    let mut parser = zshrs_parse::parser::ZshParser::new(source);
+pub fn parse_source(source: &str) -> Result<crate::zshrs_parse::parser::ZshProgram> {
+    let mut parser = crate::zshrs_parse::parser::ZshParser::new(source);
     let program = parser
         .parse()
         .map_err(|errors| {

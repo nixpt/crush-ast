@@ -2,12 +2,19 @@ name: publish
 
 # Publish the workspace's crates to crates.io from a release tag.
 #
-# When it runs (captain, 2026-12-21): only for release tags vX.Y.0, never
-# for patch tags. merge-bump --bump minor/major pushes tag vX.Y.0 (with a real
-# user's credentials, so the push starts this workflow) and the crates are
-# published from that tag. merge-bump's +0.0.1 patch tags publish nothing.
-# workflow_dispatch stays for a re-run (tag input) and for verify_auth.
-# crates.io versions are permanent: a minor/major merge is a publish.
+# When it runs: only when a maintainer starts it by hand (workflow_dispatch)
+# with a release tag vX.Y.0. Pushing a tag does NOT publish: the tag builds the
+# release artifacts (artifacts.yml), and publishing to crates.io is a separate,
+# deliberate step after the tag and its artifacts have been checked:
+#   gh workflow run publish.yml --ref main -f tag=vX.Y.0
+# Patch tags (+0.0.1) are refused. crates.io versions are permanent.
+# verify_auth=true only proves the Trusted Publishing exchange (no publish).
+#
+# Approval: the job runs in the `crates-io` GitHub environment, whose required
+# reviewer is the maintainer. Every run, verify_auth included, waits there
+# until the maintainer approves it; nothing is uploaded and no crates.io token
+# is requested before that. The environment also limits deployments to main,
+# so a dispatch of an edited publish.yml on another branch cannot use it.
 #
 # What gets published: every publishable workspace crate that is already on
 # crates.io, dependencies first, skipping versions already there (so a re-run
@@ -20,23 +27,27 @@ name: publish
 # Auth, in order:
 #   1. crates.io Trusted Publishing (OIDC, no stored secret). Configure it once
 #      per crate on crates.io: crate settings → Trusted Publishing → GitHub,
-#      repository nixpt/crush-ast, workflow publish.yml.
-#   2. Fallback: a CARGO_REGISTRY_TOKEN repository secret (a scoped token,
-#      publish-update only, for this repo's crates).
+#      repository nixpt/crush-ast, workflow publish.yml, environment crates-io.
+#   2. Fallback: a CARGO_REGISTRY_TOKEN secret of the crates-io environment
+#      (not a repository secret; a scoped token, publish-update only, for this
+#      repo's crates), so only an approved run can read it.
 
 on:
-  push:
-    tags: ["v*.*.0"]
+  # No push trigger: a tag never publishes by itself.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (vX.Y.0)"
+        description: "Release tag to publish (vX.Y.0); required unless verify_auth"
         type: string
         required: false
       verify_auth:
         description: "Only prove the crates.io Trusted Publishing exchange works (no publish)"
         type: boolean
         default: false
+      buckets_ref:
+        description: "nixpt/buckets branch, tag or FULL 40-character commit SHA to load a tag up to v0.17.x with (default: one its Cargo.lock accepts: bb3694ba93ce617c5e8205073e41f266a9d369e2 for crush-buckets 0.1.0, v0.2.0 after). Newer tags take buckets from crates.io and ignore this. A short SHA is refused"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -49,11 +60,23 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Waits for the maintainer's approval (required reviewer) before any step.
+    environment: crates-io
     env:
       CARGO_TERM_COLOR: always
-      # the tag to publish: the dispatch input, else the pushed tag
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      # the tag to publish: the dispatch input (empty is refused below)
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
+      # Same check as artifacts.yml: actions/checkout reads a short SHA as a branch name.
+      - name: buckets_ref is a branch, a tag or a full commit SHA
+        if: inputs.buckets_ref != ''
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
+        run: |
+          if [[ "$BUCKETS_REF" =~ ^[0-9a-f]{7,39}$ ]]; then
+            echo "::error::buckets_ref '$BUCKETS_REF' looks like a short commit SHA; give the full 40 characters (git rev-parse $BUCKETS_REF)"
+            exit 1
+          fi
       - name: refuse anything but a release tag
         if: inputs.verify_auth != true
         run: |
@@ -66,15 +89,20 @@ jobs:
         with:
           ref: ${{ inputs.verify_auth == true && github.ref || format('refs/tags/{0}', env.RELEASE_TAG) }}
 
-      # crush-vm and crush-pkg have path dependencies on a sibling buckets
-      # checkout (published as crush-buckets); without it cargo can't load
-      # the workspace. Same layout as ci.yml. The published crates depend on
-      # crush-buckets from crates.io, not on this checkout.
-      - uses: actions/checkout@v4
-        with:
-          repository: nixpt/buckets
-          path: buckets
-      - run: mv buckets ..
+      # Tags from before buckets came from crates.io path-depend on ../buckets.
+      # bb3694b is the newest buckets that locks made with 0.1.0 accept (CRUSH-806).
+      - name: buckets checkout, for tags that still need one
+        env:
+          BUCKETS_REF: ${{ inputs.buckets_ref }}
+        run: |
+          if grep -q 'path = "../../../buckets"' crates/crush-vm/Cargo.toml; then
+            ref=v0.2.0
+            if grep -q '^buckets = .*version = "0.1.0"' crates/crush-vm/Cargo.toml; then
+              ref=bb3694ba93ce617c5e8205073e41f266a9d369e2
+            fi
+            git clone -q https://github.com/nixpt/buckets ../buckets
+            git -C ../buckets checkout -q "${BUCKETS_REF:-$ref}"
+          fi
 
       - name: tag must match the workspace version
         if: inputs.verify_auth != true

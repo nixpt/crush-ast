@@ -1,4 +1,4 @@
-// expect-error: Parse errors: Unexpected token at line 30
+// expect-error: Parse errors: Expected `{` but found `(` at line 99
 // Pure Crush implementation of Pipefish LLM Dashboard
 // This demonstrates the DOM capability integration
 

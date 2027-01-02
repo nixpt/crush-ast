@@ -64,6 +64,21 @@ pub fn call(name: &str, args: &[Input<'_>]) -> Result<Output, String> {
         return numeric(args);
     }
     if name.starts_with("math.") {
+        // An int stays an int: converting it to f64 first changes every value
+        // above 2^53 in magnitude (#797). Floor, ceil and round of an int are
+        // the int itself; abs reports overflow for i64::MIN.
+        if let Some(Input::Int(i)) = args.first() {
+            match name {
+                "math.abs" => {
+                    return i
+                        .checked_abs()
+                        .map(Output::Int)
+                        .ok_or_else(|| format!("{name}: arithmetic overflow"));
+                }
+                "math.floor" | "math.ceil" | "math.round" => return Ok(Output::Int(*i)),
+                _ => {}
+            }
+        }
         let a = float(args, 0, false)?;
         return Ok(Output::Float(match name {
             "math.abs" => a.abs(),

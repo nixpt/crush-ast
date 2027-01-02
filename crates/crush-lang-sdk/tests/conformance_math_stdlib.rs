@@ -98,12 +98,11 @@ fn check_all(cases: &[Case]) {
 fn abs() {
     const ABS: &str = "math.abs(a)";
     check_all(&[
-        // Pins today's behaviour; open question: should int arguments stay
-        // ints? The result is a float, so i64::MIN gives 2^63 (exact, no
-        // wrap). An int-returning abs would have to report overflow here.
-        (ABS, MIN, "0", Text("9223372036854775808.0")),
-        (ABS, "-5", "0", Text("5.0")),
-        (ABS, "0", "0", Text("0.0")),
+        // An int stays an int (#797), so i64::MIN has no absolute value.
+        (ABS, MIN, "0", Error("math.abs: arithmetic overflow")),
+        (ABS, MAX, "0", Text(MAX)),
+        (ABS, "-5", "0", Text("5")),
+        (ABS, "0", "0", Text("0")),
         (ABS, "-0.0", "0", Text("0.0")),
         (ABS, "-2.5", "0", Text("2.5")),
         (ABS, NAN, "0", Text("NaN")),
@@ -111,11 +110,11 @@ fn abs() {
     ]);
 }
 
-/// Pins today's behaviour; open question: should floor / ceil / trunc / round
-/// return an int? Today the result is always a float, so no size of argument
-/// overflows, and NaN and the infinities pass through.
+/// floor / ceil / trunc / round of a float is a float, so no size of argument
+/// overflows, and NaN and the infinities pass through. Of an int, it is the
+/// int itself (#797).
 #[test]
-fn rounding_functions_return_floats() {
+fn rounding_functions() {
     const FLOOR: &str = "math.floor(a)";
     const CEIL: &str = "math.ceil(a)";
     const TRUNC: &str = "math.trunc(a)";
@@ -123,7 +122,11 @@ fn rounding_functions_return_floats() {
     const TWO_53: &str = "9007199254740992.0";
     const TWO_63: &str = "9223372036854775808.0";
     check_all(&[
-        (FLOOR, "5", "0", Text("5.0")),
+        (FLOOR, "5", "0", Text("5")),
+        (CEIL, "-5", "0", Text("-5")),
+        (TRUNC, "5", "0", Text("5")),
+        (ROUND, "5", "0", Text("5")),
+        (FLOOR, "5.0", "0", Text("5.0")),
         (FLOOR, "-2.5", "0", Text("-3.0")),
         (CEIL, "-2.5", "0", Text("-2.0")),
         (TRUNC, "-2.5", "0", Text("-2.0")),
@@ -134,7 +137,7 @@ fn rounding_functions_return_floats() {
         (FLOOR, "-0.0", "0", Text("-0.0")),
         (CEIL, "-0.5", "0", Text("-0.0")),
         (TRUNC, "-0.5", "0", Text("-0.0")),
-        (FLOOR, MIN, "0", Text("-9223372036854775808.0")),
+        (FLOOR, MIN, "0", Text("-9223372036854775808")),
         (FLOOR, TWO_53, "0", Text(TWO_53)),
         (CEIL, TWO_63, "0", Text(TWO_63)),
         (TRUNC, TWO_63, "0", Text(TWO_63)),
@@ -171,14 +174,17 @@ fn min_and_max() {
     const LO: &str = "math.min(a, b)";
     const HI: &str = "math.max(a, b)";
     check_all(&[
-        // Pins today's behaviour; open question: the return type. It is a
-        // float even when both arguments, or the one chosen, are ints.
-        (LO, "2", "1", Text("1.0")),
-        (HI, "2", "1", Text("2.0")),
-        (LO, "1", "2.5", Text("1.0")),
+        // The chosen argument is returned as it is, int or float (#797).
+        (LO, "2", "1", Text("1")),
+        (HI, "2", "1", Text("2")),
+        (LO, "1", "2.5", Text("1")),
         (HI, "1", "2.5", Text("2.5")),
         (LO, "4", "0.5", Text("0.5")),
-        (HI, "4", "0.5", Text("4.0")),
+        (HI, "4", "0.5", Text("4")),
+        // A tie returns the first argument.
+        (LO, "2", "2.0", Text("2")),
+        (LO, "2.0", "2", Text("2.0")),
+        (HI, "2", "2.0", Text("2")),
         (LO, NINF, "1", Text("-inf")),
         (HI, INF, "1", Text("inf")),
         // Pins today's behaviour; open question: NaN. A single NaN is ignored
@@ -195,7 +201,9 @@ fn min_and_max() {
         (LO, "0.0", "-0.0", AnyZero),
         (HI, "-0.0", "0.0", AnyZero),
         (HI, "0.0", "-0.0", AnyZero),
-        (LO, "1", "0", Text("0.0")),
+        (LO, "1", "0", Text("0")),
+        (LO, NAN, "1", Text("1")),
+        (HI, "1", NAN, Text("1")),
         ("math.min(a)", "1", "0", Error("takes 2 arg(s), got 1")),
     ]);
 }
@@ -340,10 +348,9 @@ fn pow_and_power() {
     ]);
 }
 
-/// An int argument is converted to f64 first, so above 2^53 the answer is a
-/// different number. 9007199254740993 is 2^53 + 1.
+/// An int argument is not converted to f64, which above 2^53 would give a
+/// different number (#797). 9007199254740993 is 2^53 + 1.
 #[test]
-#[ignore = "#797: math.abs/floor/ceil/round/trunc change int arguments above 2^53"]
 fn unary_functions_keep_large_ints() {
     const N: &str = "9007199254740993";
     check_all(&[
@@ -356,7 +363,6 @@ fn unary_functions_keep_large_ints() {
 }
 
 #[test]
-#[ignore = "#797: math.min/max return a rounded value for int arguments above 2^53"]
 fn min_and_max_keep_large_ints() {
     const N: &str = "9007199254740993";
     check_all(&[

@@ -377,10 +377,7 @@ str_cap!(StrReplaceCap, "replace", 3, |args: &[Value]| {
 str_cap!(StrContainsCap, "contains", 2, |args: &[Value]| {
     let a = get_str(args, 0)?;
     let b = get_str(args, 1)?;
-    match crush_vm::rust_methods::call("str.contains", &[Value::Str(a), Value::Str(b)])? {
-        Value::Bool(b) => Ok(Some(Value::Int(i64::from(b)))),
-        _ => unreachable!(),
-    }
+    crush_vm::rust_methods::call("str.contains", &[Value::Str(a), Value::Str(b)]).map(Some)
 });
 
 str_cap!(StrStartsWithCap, "starts_with", 2, |args: &[Value]| {
@@ -534,17 +531,34 @@ str_cap!(StrIndexOfCap, "index_of", 2, |args: &[Value]| {
     }
 });
 
-str_cap!(StrFormatCap, "format", 2, |args: &[Value]| {
-    let template = get_str(args, 0)?;
-    let mut result = template.clone();
-    for arg in args.iter().skip(1) {
-        if let Some(pos) = result.find("{}") {
-            let replacement = value_to_string(arg);
-            result = format!("{}{}{}", &result[..pos], replacement, &result[pos + 2..]);
+/// `str.format(template, v1, v2, ...)`: each `{}` in the template takes the
+/// next value, in order. The template is scanned once, so a value whose text
+/// contains `{}` is never filled by a later value (#849). A `{}` with no value
+/// left stays in the text; a value with no `{}` left is dropped.
+pub struct StrFormatCap;
+impl HostCap for StrFormatCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "str.format".to_string(),
+            argc: None,
+            returns: true,
         }
     }
-    Ok(Some(Value::Str(result)))
-});
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        let template = get_str(&args, 0).map_err(|e| format!("str.format: {e}"))?;
+        let mut values = args.iter().skip(1);
+        let mut result = String::with_capacity(template.len());
+        let mut rest = template.as_str();
+        while let Some(pos) = rest.find("{}") {
+            let Some(value) = values.next() else { break };
+            result.push_str(&rest[..pos]);
+            result.push_str(&value_to_string(value));
+            rest = &rest[pos + 2..];
+        }
+        result.push_str(rest);
+        Ok(Some(Value::Str(result)))
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Math Capabilities
@@ -605,25 +619,112 @@ fn shared_math_pow(a: f64, b: f64) -> f64 {
     }
 }
 
+/// A numeric argument as the shared kernels see it: an int stays an int, any
+/// other number (or numeric string) becomes an f64.
+fn get_number(args: &[Value], idx: usize) -> Result<Value, String> {
+    match args.get(idx) {
+        Some(Value::Int(i)) => Ok(Value::Int(*i)),
+        _ => get_float(args, idx).map(Value::Float),
+    }
+}
+
+/// abs / floor / ceil / round: an int argument stays an int, through the same
+/// kernel the AOT backends call (#797).
+macro_rules! math_int_preserving_cap {
+    ($name:ident, $ic:expr) => {
+        pub struct $name;
+        impl HostCap for $name {
+            fn spec(&self) -> HostCapSpec {
+                HostCapSpec {
+                    name: concat!("math.", $ic).to_string(),
+                    argc: Some(1),
+                    returns: true,
+                }
+            }
+            fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+                let x = get_number(&args, 0)?;
+                crush_vm::rust_methods::call(concat!("math.", $ic), &[x]).map(Some)
+            }
+        }
+    };
+}
+
+/// min / max. Two ints compare as i64. Otherwise both sides compare as f64,
+/// the language's int/float ordering, and a single NaN is ignored (IEEE
+/// minNum / maxNum). The chosen argument is returned as it is, so an int stays
+/// an int (#797); on a tie the first argument is returned.
+macro_rules! math_pick_cap {
+    ($name:ident, $ic:expr, $first_wins:expr) => {
+        pub struct $name;
+        impl HostCap for $name {
+            fn spec(&self) -> HostCapSpec {
+                HostCapSpec {
+                    name: concat!("math.", $ic).to_string(),
+                    argc: Some(2),
+                    returns: true,
+                }
+            }
+            fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+                let a = get_number(&args, 0)?;
+                let b = get_number(&args, 1)?;
+                let first_wins: fn(std::cmp::Ordering) -> bool = $first_wins;
+                let pick_a = match (&a, &b) {
+                    (Value::Int(x), Value::Int(y)) => first_wins(x.cmp(y)),
+                    _ => {
+                        let (x, y) = (as_f64(&a), as_f64(&b));
+                        if y.is_nan() {
+                            true
+                        } else if x.is_nan() {
+                            false
+                        } else {
+                            first_wins(x.partial_cmp(&y).expect("neither is NaN"))
+                        }
+                    }
+                };
+                Ok(Some(if pick_a { a } else { b }))
+            }
+        }
+    };
+}
+
+fn as_f64(v: &Value) -> f64 {
+    match v {
+        Value::Int(i) => *i as f64,
+        Value::Float(f) => *f,
+        _ => unreachable!("get_number returns Int or Float"),
+    }
+}
+
 math_unary_cap!(MathSqrtCap, "sqrt", |x| shared_math_unary("math.sqrt", x));
-math_unary_cap!(MathAbsCap, "abs", |x| shared_math_unary("math.abs", x));
-math_unary_cap!(MathFloorCap, "floor", |x| shared_math_unary(
-    "math.floor",
-    x
-));
-math_unary_cap!(MathCeilCap, "ceil", |x| shared_math_unary("math.ceil", x));
-math_unary_cap!(MathRoundCap, "round", |x| shared_math_unary(
-    "math.round",
-    x
-));
-math_unary_cap!(MathTruncCap, "trunc", f64::trunc);
+math_int_preserving_cap!(MathAbsCap, "abs");
+math_int_preserving_cap!(MathFloorCap, "floor");
+math_int_preserving_cap!(MathCeilCap, "ceil");
+math_int_preserving_cap!(MathRoundCap, "round");
+
+/// `math.trunc`: an int stays an int (#797); a float truncates toward zero.
+pub struct MathTruncCap;
+impl HostCap for MathTruncCap {
+    fn spec(&self) -> HostCapSpec {
+        HostCapSpec {
+            name: "math.trunc".to_string(),
+            argc: Some(1),
+            returns: true,
+        }
+    }
+    fn call(&self, args: Vec<Value>) -> Result<Option<Value>, String> {
+        Ok(Some(match get_number(&args, 0)? {
+            Value::Float(f) => Value::Float(f.trunc()),
+            int => int,
+        }))
+    }
+}
 math_unary_cap!(MathSinCap, "sin", f64::sin);
 math_unary_cap!(MathCosCap, "cos", f64::cos);
 math_unary_cap!(MathTanCap, "tan", f64::tan);
 
 math_binary_cap!(MathPowCap, "pow", shared_math_pow);
-math_binary_cap!(MathMinCap, "min", f64::min);
-math_binary_cap!(MathMaxCap, "max", f64::max);
+math_pick_cap!(MathMinCap, "min", |o| o.is_le());
+math_pick_cap!(MathMaxCap, "max", |o| o.is_ge());
 
 pub struct MathPiCap;
 impl HostCap for MathPiCap {
@@ -1773,14 +1874,14 @@ mod tests {
                 Value::Str("ell".to_string()),
             ])
             .unwrap();
-        assert_eq!(result, Some(Value::Int(1)));
+        assert_eq!(result, Some(Value::Bool(true)));
         let result = cap
             .call(vec![
                 Value::Str("hello".to_string()),
                 Value::Str("xyz".to_string()),
             ])
             .unwrap();
-        assert_eq!(result, Some(Value::Int(0)));
+        assert_eq!(result, Some(Value::Bool(false)));
     }
 
     #[test]
@@ -1906,6 +2007,17 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(result, Some(Value::Str("Hello World!".to_string())));
+        assert_eq!(cap.spec().argc, None, "str.format is variadic (#849)");
+        let result = cap
+            .call(vec![
+                Value::Str("{}+{}={}".to_string()),
+                Value::Int(1),
+                Value::Str("{}".to_string()),
+                Value::Float(3.5),
+            ])
+            .unwrap();
+        assert_eq!(result, Some(Value::Str("1+{}=3.5".to_string())));
+        assert!(cap.call(vec![]).unwrap_err().contains("str.format"));
     }
 
     #[test]
@@ -1929,7 +2041,16 @@ mod tests {
         let caps = setup_caps();
         let cap = caps.get("math.abs").unwrap();
         let result = cap.call(vec![Value::Int(-5)]).unwrap();
-        assert_eq!(result, Some(Value::Float(5.0)));
+        assert_eq!(result, Some(Value::Int(5)));
+        assert_eq!(
+            cap.call(vec![Value::Float(-5.0)]).unwrap(),
+            Some(Value::Float(5.0))
+        );
+        assert!(
+            cap.call(vec![Value::Int(i64::MIN)])
+                .unwrap_err()
+                .contains("overflow")
+        );
     }
 
     #[test]
@@ -1961,7 +2082,7 @@ mod tests {
         );
         assert_eq!(
             cap.call(vec![Value::Int(-7)]).unwrap(),
-            Some(Value::Float(-7.0))
+            Some(Value::Int(-7))
         );
         assert!(matches!(
             cap.call(vec![Value::Float(f64::NAN)]).unwrap(),
@@ -2013,12 +2134,12 @@ mod tests {
         let cap = caps.get("math.min").unwrap();
         assert_eq!(
             cap.call(vec![Value::Int(3), Value::Int(5)]).unwrap(),
-            Some(Value::Float(3.0))
+            Some(Value::Int(3))
         );
         let cap = caps.get("math.max").unwrap();
         assert_eq!(
             cap.call(vec![Value::Int(3), Value::Int(5)]).unwrap(),
-            Some(Value::Float(5.0))
+            Some(Value::Int(5))
         );
     }
 
