@@ -707,7 +707,10 @@ fn crush_run_fs_read_only_and_cap_fs_grants_issue_652() {
     let caps_out = run_crush_run(&["caps", rw_path.to_str().unwrap()]);
     assert!(caps_out.status.success());
     let caps_stdout = String::from_utf8_lossy(&caps_out.stdout);
-    assert!(caps_stdout.contains("--fs-read-only: fs.list"), "{caps_stdout}");
+    assert!(
+        caps_stdout.contains("--fs-read-only: fs.list"),
+        "{caps_stdout}"
+    );
     assert!(caps_stdout.contains("--fs: fs.write"), "{caps_stdout}");
 }
 
@@ -1035,28 +1038,39 @@ fn crush_run_max_wall_ms_bounds_lifts_and_validates() {
     assert!(err.contains("`unlimited`"), "stderr: {err}");
 }
 
-/// `--max-steps unlimited` (#505) lifts the step quota; a loop that needs more
-/// than the 1M default finishes.
+/// #723: plain `crush-run run` sets no instruction quota, so a program that
+/// needs well over `Quotas::default()`'s 1M steps finishes; `--max-steps N`
+/// still sets one, and `--max-steps unlimited` (#505) is accepted.
 #[test]
-fn crush_run_max_steps_unlimited() {
+fn crush_run_has_no_default_step_quota() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("count.crush");
     std::fs::write(
         &src,
-        "fn main() { let i = 0\n while i < 400000 { i = i + 1 }\n print(i) }\n",
+        "fn main() { let i = 0\n while i < 1500000 { i = i + 1 }\n print(i) }\n",
     )
     .unwrap();
     let path = src.to_str().unwrap();
-    let default = run_crush_run(&["run", path]);
+    for args in [
+        vec!["run", path],
+        vec!["run", "--max-steps", "unlimited", path],
+    ] {
+        let out = run_crush_run(&args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1500000\n");
+    }
+    let capped = run_crush_run(&["run", "--max-steps", "1000000", path]);
     assert!(
-        !default.status.success(),
-        "the loop must exceed the default step quota"
+        !capped.status.success(),
+        "an explicit --max-steps still applies"
     );
-    let lifted = run_crush_run(&["run", "--max-steps", "unlimited", path]);
     assert!(
-        lifted.status.success(),
+        String::from_utf8_lossy(&capped.stderr).contains("instruction quota exceeded (1000000)"),
         "{}",
-        String::from_utf8_lossy(&lifted.stderr)
+        String::from_utf8_lossy(&capped.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&lifted.stdout), "400000\n");
 }

@@ -11,6 +11,8 @@ hint): add them under [Unreleased] and the next bump keeps them.
 
 ## [Unreleased]
 
+- fix(crush-run): no instruction quota by default. `--max-steps N` still sets one; the 30 s wall budget
+  (`--max-wall-ms`) stays as the runaway guard. Embedders keep `Quotas::default()`'s 1M steps (#723)
 - ci(publish): `publish.yml` takes the same `buckets_ref` input as `artifacts.yml`, so a tag can be published
   with the buckets it was made with; v0.17.0 can't load against buckets 0.2.0 (CRUSH-806).
 - ci(artifacts): `buckets_ref` needs a branch, a tag or a full commit SHA, and a short SHA is refused in
