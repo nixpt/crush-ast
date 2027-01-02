@@ -1820,6 +1820,8 @@ name = "crush-lang-sdk"
 version = "0.17.7"
 dependencies = [
  "anyhow",
+ "api-drift",
+ "api-drift-ledger",
  "base64 0.22.1",
  "casm",
  "clap",
@@ -1844,6 +1846,7 @@ dependencies = [
  "getrandom 0.2.17",
  "kaal",
  "libc",
+ "quote",
  "rand 0.8.8",
  "regex",
  "rusqlite",
@@ -1851,6 +1854,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 1.0.69",
  "ureq",
@@ -2064,8 +2068,6 @@ name = "crush-vm"
 version = "0.17.7"
 dependencies = [
  "anyhow",
- "api-drift",
- "api-drift-ledger",
  "casm",
  "crush-buckets",
  "crush-cosm",
@@ -2076,11 +2078,9 @@ dependencies = [
  "indexmap",
  "libc",
  "libloading 0.9.1",
- "quote",
  "serde",
  "serde_json",
  "sha2",
- "syn 2.0.119",
  "thiserror 1.0.69",
 ]
 

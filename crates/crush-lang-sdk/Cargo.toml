@@ -9,6 +9,8 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["crush", "sdk", "vm", "scripting", "embedding"]
 categories = ["development-tools", "compilers"]
+# Reads the workspace and needs dev-dependencies that are not on crates.io.
+exclude = ["tests/instruction_set_ledger.rs"]
 
 [[bin]]
 name = "crush-run"
@@ -153,6 +155,13 @@ crush-frontend = { workspace = true }
 crush-cosm = { workspace = true }
 crush-index = { workspace = true }
 tempfile = "3"
+# CRUSH-804: tests/instruction_set_ledger.rs. api-drift-ledger is not on
+# crates.io. A dev-dependency without a `version` is dropped from the published
+# manifest, so this does not block publishing; the test itself is in `exclude`.
+api-drift = { git = "https://github.com/nixpt/api-drift", rev = "2bb6cb7d7cbb35801e6c9c7a8fe9734ad5e0da99", features = ["serde"] }
+api-drift-ledger = { git = "https://github.com/nixpt/api-drift", rev = "2bb6cb7d7cbb35801e6c9c7a8fe9734ad5e0da99" }
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }
 
 # `cargo binstall` fetches the prebuilt Linux tarball attached to the version's
 # GitHub Release (.github/workflows/artifacts.yml, CRUSH-342) instead of compiling.

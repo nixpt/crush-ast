@@ -14,15 +14,7 @@
     {
       "path": "casm::op::add",
       "kind": "Row",
-      "sig": "Add <- {}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::ai_adaptation_request",
-      "kind": "Row",
-      "sig": "AiAdaptationRequest(serde_json::Value) <- {every field}",
+      "sig": "{} => ADD",
       "attrs": [
         "wire"
       ]
@@ -30,15 +22,7 @@
     {
       "path": "casm::op::ai_agent_delegation",
       "kind": "Row",
-      "sig": "AiAgentDelegation(serde_json::Value) <- {every field}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::ai_capability_discovery",
-      "kind": "Row",
-      "sig": "AiCapabilityDiscovery(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_AGENT_DELEGATION \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -46,7 +30,7 @@
     {
       "path": "casm::op::ai_context_aware",
       "kind": "Row",
-      "sig": "AiContextAware(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_CONTEXT_AWARE \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -54,7 +38,7 @@
     {
       "path": "casm::op::ai_goal_decl",
       "kind": "Row",
-      "sig": "AiGoalDeclaration(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_GOAL_DECLARATION \"{}\"; POP",
       "attrs": [
         "wire"
       ]
@@ -62,7 +46,7 @@
     {
       "path": "casm::op::ai_goal_declaration",
       "kind": "Row",
-      "sig": "AiGoalDeclaration(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_GOAL_DECLARATION \"{}\"; POP",
       "attrs": [
         "wire"
       ]
@@ -70,7 +54,7 @@
     {
       "path": "casm::op::ai_knowledge_share",
       "kind": "Row",
-      "sig": "AiKnowledgeSharing(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_KNOWLEDGE_SHARING \"{}\"; POP",
       "attrs": [
         "wire"
       ]
@@ -78,7 +62,7 @@
     {
       "path": "casm::op::ai_knowledge_sharing",
       "kind": "Row",
-      "sig": "AiKnowledgeSharing(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_KNOWLEDGE_SHARING \"{}\"; POP",
       "attrs": [
         "wire"
       ]
@@ -86,7 +70,7 @@
     {
       "path": "casm::op::ai_learning_loop",
       "kind": "Row",
-      "sig": "AiLearningLoop(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_LEARNING_LOOP \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -94,7 +78,7 @@
     {
       "path": "casm::op::ai_progress_update",
       "kind": "Row",
-      "sig": "AiProgressUpdate(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_PROGRESS_UPDATE \"{}\"; POP",
       "attrs": [
         "wire"
       ]
@@ -102,7 +86,7 @@
     {
       "path": "casm::op::ai_query",
       "kind": "Row",
-      "sig": "AiQuery(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_QUERY \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -110,15 +94,7 @@
     {
       "path": "casm::op::ai_semantic_match",
       "kind": "Row",
-      "sig": "AiSemanticMatch(serde_json::Value) <- {every field}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::ai_semantic_switch",
-      "kind": "Row",
-      "sig": "AiSemanticSwitch(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_SEMANTIC_MATCH \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -126,7 +102,7 @@
     {
       "path": "casm::op::ai_synthesize",
       "kind": "Row",
-      "sig": "AiSynthesize(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_SYNTHESIZE \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -134,7 +110,7 @@
     {
       "path": "casm::op::ai_tool_chain",
       "kind": "Row",
-      "sig": "AiToolchain(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_TOOLCHAIN \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -142,7 +118,7 @@
     {
       "path": "casm::op::ai_toolchain",
       "kind": "Row",
-      "sig": "AiToolchain(serde_json::Value) <- {every field}",
+      "sig": "{} => AI_TOOLCHAIN \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -150,7 +126,7 @@
     {
       "path": "casm::op::and",
       "kind": "Row",
-      "sig": "And <- {}",
+      "sig": "{} => AND",
       "attrs": [
         "wire"
       ]
@@ -158,7 +134,7 @@
     {
       "path": "casm::op::arr_get",
       "kind": "Row",
-      "sig": "ArrGet <- {}",
+      "sig": "{} => ARR_GET",
       "attrs": [
         "wire"
       ]
@@ -166,7 +142,7 @@
     {
       "path": "casm::op::arr_len",
       "kind": "Row",
-      "sig": "ArrLen <- {}",
+      "sig": "{} => ARR_LEN",
       "attrs": [
         "wire"
       ]
@@ -174,7 +150,7 @@
     {
       "path": "casm::op::arr_pop",
       "kind": "Row",
-      "sig": "ArrPop <- {}",
+      "sig": "{} => ARR_POP",
       "attrs": [
         "wire"
       ]
@@ -182,7 +158,7 @@
     {
       "path": "casm::op::arr_push",
       "kind": "Row",
-      "sig": "ArrPush <- {}",
+      "sig": "{} => ARR_PUSH",
       "attrs": [
         "wire"
       ]
@@ -190,7 +166,7 @@
     {
       "path": "casm::op::arr_set",
       "kind": "Row",
-      "sig": "ArrSet <- {}",
+      "sig": "{} => ARR_SET",
       "attrs": [
         "wire"
       ]
@@ -198,7 +174,7 @@
     {
       "path": "casm::op::array_pop",
       "kind": "Row",
-      "sig": "ArrayPop <- {}",
+      "sig": "{} => ARR_POP",
       "attrs": [
         "wire"
       ]
@@ -206,7 +182,7 @@
     {
       "path": "casm::op::array_push",
       "kind": "Row",
-      "sig": "ArrayPush <- {}",
+      "sig": "{} => ARR_PUSH",
       "attrs": [
         "wire"
       ]
@@ -214,7 +190,7 @@
     {
       "path": "casm::op::await",
       "kind": "Row",
-      "sig": "Await{handle:String,} <- {handle?: str = \"\"}",
+      "sig": "{} => AWAIT",
       "attrs": [
         "wire"
       ]
@@ -222,7 +198,7 @@
     {
       "path": "casm::op::bit_and",
       "kind": "Row",
-      "sig": "BitAnd <- {}",
+      "sig": "{} => BITAND",
       "attrs": [
         "wire"
       ]
@@ -230,7 +206,7 @@
     {
       "path": "casm::op::bit_not",
       "kind": "Row",
-      "sig": "BitNot <- {}",
+      "sig": "{} => BITNOT",
       "attrs": [
         "wire"
       ]
@@ -238,7 +214,7 @@
     {
       "path": "casm::op::bit_or",
       "kind": "Row",
-      "sig": "BitOr <- {}",
+      "sig": "{} => BITOR",
       "attrs": [
         "wire"
       ]
@@ -246,15 +222,7 @@
     {
       "path": "casm::op::bit_xor",
       "kind": "Row",
-      "sig": "BitXor <- {}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::break",
-      "kind": "Row",
-      "sig": "Break <- {}",
+      "sig": "{} => BITXOR",
       "attrs": [
         "wire"
       ]
@@ -262,23 +230,7 @@
     {
       "path": "casm::op::call",
       "kind": "Row",
-      "sig": "Call(String) <- {function: str}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::call_host",
-      "kind": "Row",
-      "sig": "CallHost{capsule:String,ic_id:[u8;32],method:String,argc:usize,} <- {argc?: u64 = 0, capsule: str, ic_id: str, method: str}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::call_interface",
-      "kind": "Row",
-      "sig": "CallInterface{handle:String,method:String,argc:usize,} <- {argc: u64, handle: str, method: str}",
+      "sig": "{argc: u64, function: str} needs function => CALL probe_fn | unknown names => CAP_CALL \"no_function\" 2",
       "attrs": [
         "wire"
       ]
@@ -286,7 +238,15 @@
     {
       "path": "casm::op::call_member",
       "kind": "Row",
-      "sig": "CallMember{name:String,argc:usize,} <- {argc?: u64 = 0, name: str}",
+      "sig": "{argc: u64, name: str} needs name => CALL_MEMBER \"Probe\" 2 | unknown names => CALL_MEMBER \"no_name\" 2 | only name => CALL_MEMBER \"Probe\" 0",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::op::call_value",
+      "kind": "Row",
+      "sig": "{argc: u64} => CALL_VALUE 2 | no fields => CALL_VALUE 0",
       "attrs": [
         "wire"
       ]
@@ -294,7 +254,7 @@
     {
       "path": "casm::op::call_value_apply",
       "kind": "Row",
-      "sig": "CallValueApply <- {}",
+      "sig": "{} => CALL_VALUE_APPLY",
       "attrs": [
         "wire"
       ]
@@ -302,7 +262,7 @@
     {
       "path": "casm::op::cap_call",
       "kind": "Row",
-      "sig": "CapCall{name:String,argc:usize,} <- {argc?: u64 = 0, name: str}",
+      "sig": "{argc: u64, name: str} needs name => CAP_CALL \"Probe\" 2 | unknown names => CAP_CALL \"no_name\" 2 | only name => CAP_CALL \"Probe\" 0",
       "attrs": [
         "wire"
       ]
@@ -310,7 +270,15 @@
     {
       "path": "casm::op::cast",
       "kind": "Row",
-      "sig": "Cast(String) <- {type: str}",
+      "sig": "{type: str} needs type => CAST \"int\" | unknown names => CAST \"no_type\"",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::op::cell_new",
+      "kind": "Row",
+      "sig": "{} => CELL_NEW",
       "attrs": [
         "wire"
       ]
@@ -318,15 +286,7 @@
     {
       "path": "casm::op::construct",
       "kind": "Row",
-      "sig": "Construct{kind:String,argc:usize,} <- {argc?: u64 = 0, kind: str}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::continue",
-      "kind": "Row",
-      "sig": "Continue <- {}",
+      "sig": "{argc: u64, kind: str} needs kind => CONSTRUCT \"Probe\" 2 | unknown names => CONSTRUCT \"no_kind\" 2 | only kind => CONSTRUCT \"Probe\" 0",
       "attrs": [
         "wire"
       ]
@@ -334,7 +294,7 @@
     {
       "path": "casm::op::copy",
       "kind": "Row",
-      "sig": "Copy <- {}",
+      "sig": "{} => COPY",
       "attrs": [
         "wire"
       ]
@@ -342,7 +302,7 @@
     {
       "path": "casm::op::del_member",
       "kind": "Row",
-      "sig": "DelMember(String) <- {name: str}",
+      "sig": "{name: str} needs name => DEL_MEMBER \"Probe\" | unknown names => DEL_MEMBER \"no_name\"",
       "attrs": [
         "wire"
       ]
@@ -350,7 +310,7 @@
     {
       "path": "casm::op::div",
       "kind": "Row",
-      "sig": "Div <- {}",
+      "sig": "{} => DIV",
       "attrs": [
         "wire"
       ]
@@ -358,7 +318,7 @@
     {
       "path": "casm::op::dom_event_listener",
       "kind": "Row",
-      "sig": "DomEventListener(serde_json::Value) <- {every field}",
+      "sig": "{} => NOP",
       "attrs": [
         "wire"
       ]
@@ -366,7 +326,7 @@
     {
       "path": "casm::op::dom_mutate",
       "kind": "Row",
-      "sig": "DomMutate(serde_json::Value) <- {every field}",
+      "sig": "{} => NOP",
       "attrs": [
         "wire"
       ]
@@ -374,7 +334,7 @@
     {
       "path": "casm::op::dom_query",
       "kind": "Row",
-      "sig": "DomQuery(serde_json::Value) <- {every field}",
+      "sig": "{} => NOP",
       "attrs": [
         "wire"
       ]
@@ -382,7 +342,7 @@
     {
       "path": "casm::op::dup",
       "kind": "Row",
-      "sig": "Dup <- {}",
+      "sig": "{} => DUP",
       "attrs": [
         "wire"
       ]
@@ -390,7 +350,7 @@
     {
       "path": "casm::op::enter_try",
       "kind": "Row",
-      "sig": "EnterTry <- {}",
+      "sig": "{target: u64} needs target => ENTER_TRY <target>",
       "attrs": [
         "wire"
       ]
@@ -398,7 +358,7 @@
     {
       "path": "casm::op::eq",
       "kind": "Row",
-      "sig": "Eq <- {}",
+      "sig": "{} => EQ",
       "attrs": [
         "wire"
       ]
@@ -406,7 +366,7 @@
     {
       "path": "casm::op::exec_lang",
       "kind": "Row",
-      "sig": "ExecLang{lang:String,code:String,var_count:usize,} <- {code: str, lang: str, var_count?: u64 = 0}",
+      "sig": "{lang: str} => EXEC_LANG \"{\\\"lang\\\":\\\"python\\\"}\" | unknown names => EXEC_LANG \"{\\\"lang\\\":\\\"no_lang\\\"}\" | no fields => EXEC_LANG \"{}\"",
       "attrs": [
         "wire"
       ]
@@ -414,7 +374,7 @@
     {
       "path": "casm::op::exit_try",
       "kind": "Row",
-      "sig": "ExitTry <- {}",
+      "sig": "{} => EXIT_TRY",
       "attrs": [
         "wire"
       ]
@@ -422,7 +382,7 @@
     {
       "path": "casm::op::export_var",
       "kind": "Row",
-      "sig": "ExportVar(String) <- {name: str}",
+      "sig": "{} => NOP",
       "attrs": [
         "wire"
       ]
@@ -430,7 +390,7 @@
     {
       "path": "casm::op::ge",
       "kind": "Row",
-      "sig": "Ge <- {}",
+      "sig": "{} => GE",
       "attrs": [
         "wire"
       ]
@@ -438,7 +398,7 @@
     {
       "path": "casm::op::get_field",
       "kind": "Row",
-      "sig": "GetField(String) <- {name: str}",
+      "sig": "{field: str, name: str} needs field or name => GET_FIELD \"a_field\" | unknown names => GET_FIELD \"no_field\" | only name => GET_FIELD \"Probe\"",
       "attrs": [
         "wire"
       ]
@@ -446,7 +406,7 @@
     {
       "path": "casm::op::get_member",
       "kind": "Row",
-      "sig": "GetMember(String) <- {name: str}",
+      "sig": "{name: str} needs name => GET_MEMBER \"Probe\" | unknown names => GET_MEMBER \"no_name\"",
       "attrs": [
         "wire"
       ]
@@ -454,7 +414,7 @@
     {
       "path": "casm::op::get_slot",
       "kind": "Row",
-      "sig": "GetSlot(usize) <- {slot: u64}",
+      "sig": "{slot: u64} needs slot => GET_SLOT 2",
       "attrs": [
         "wire"
       ]
@@ -462,7 +422,7 @@
     {
       "path": "casm::op::gt",
       "kind": "Row",
-      "sig": "Gt <- {}",
+      "sig": "{} => GT",
       "attrs": [
         "wire"
       ]
@@ -470,7 +430,7 @@
     {
       "path": "casm::op::halt",
       "kind": "Row",
-      "sig": "Halt <- {}",
+      "sig": "{} => HALT",
       "attrs": [
         "wire"
       ]
@@ -478,15 +438,7 @@
     {
       "path": "casm::op::has_member",
       "kind": "Row",
-      "sig": "HasMember(String) <- {name: str}",
-      "attrs": [
-        "wire"
-      ]
-    },
-    {
-      "path": "casm::op::import_var",
-      "kind": "Row",
-      "sig": "ImportVar(String) <- {name: str}",
+      "sig": "{name: str} needs name => HAS_MEMBER \"Probe\" | unknown names => HAS_MEMBER \"no_name\"",
       "attrs": [
         "wire"
       ]
@@ -494,7 +446,7 @@
     {
       "path": "casm::op::index",
       "kind": "Row",
-      "sig": "Index <- {}",
+      "sig": "{} => ARR_GET",
       "attrs": [
         "wire"
       ]
@@ -502,7 +454,7 @@
     {
       "path": "casm::op::is_kind",
       "kind": "Row",
-      "sig": "IsKind(String) <- {kind: str}",
+      "sig": "{kind: str} needs kind => IS_KIND \"Probe\" | unknown names => IS_KIND \"no_kind\"",
       "attrs": [
         "wire"
       ]
@@ -510,7 +462,7 @@
     {
       "path": "casm::op::jmp",
       "kind": "Row",
-      "sig": "Jmp(usize) <- {target: u64}",
+      "sig": "{target: u64} needs target => JMP <target>",
       "attrs": [
         "wire"
       ]
@@ -518,7 +470,7 @@
     {
       "path": "casm::op::jmp_if",
       "kind": "Row",
-      "sig": "JmpIf(usize) <- {target: u64}",
+      "sig": "{target: u64} needs target => JNZ <target>",
       "attrs": [
         "wire"
       ]
@@ -526,7 +478,7 @@
     {
       "path": "casm::op::jmp_if_not",
       "kind": "Row",
-      "sig": "JmpIfNot(usize) <- {target: u64}",
+      "sig": "{target: u64} needs target => JZ <target>",
       "attrs": [
         "wire"
       ]
@@ -534,7 +486,7 @@
     {
       "path": "casm::op::le",
       "kind": "Row",
-      "sig": "Le <- {}",
+      "sig": "{} => LE",
       "attrs": [
         "wire"
       ]
@@ -542,7 +494,7 @@
     {
       "path": "casm::op::len",
       "kind": "Row",
-      "sig": "Len <- {}",
+      "sig": "{} => ARR_LEN",
       "attrs": [
         "wire"
       ]
@@ -550,7 +502,7 @@
     {
       "path": "casm::op::list_push",
       "kind": "Row",
-      "sig": "ListPush <- {}",
+      "sig": "{} => LIST_PUSH",
       "attrs": [
         "wire"
       ]
@@ -558,7 +510,15 @@
     {
       "path": "casm::op::load",
       "kind": "Row",
-      "sig": "Load(String) <- {name: str}",
+      "sig": "{name: str} needs name => LOAD 0",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::op::load_cell",
+      "kind": "Row",
+      "sig": "{name: str} needs name => LOAD 0; CELL_GET",
       "attrs": [
         "wire"
       ]
@@ -566,7 +526,7 @@
     {
       "path": "casm::op::load_kind",
       "kind": "Row",
-      "sig": "LoadKind(String) <- {kind: str}",
+      "sig": "{kind: str} needs kind => LOAD_KIND \"Probe\" | unknown names => LOAD_KIND \"no_kind\"",
       "attrs": [
         "wire"
       ]
@@ -574,7 +534,15 @@
     {
       "path": "casm::op::lt",
       "kind": "Row",
-      "sig": "Lt <- {}",
+      "sig": "{} => LT",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::op::make_closure",
+      "kind": "Row",
+      "sig": "{arity: u64, function: str, ncap: u64} needs function => MAKE_CLOSURE probe_fn 2 4 | only function => MAKE_CLOSURE probe_fn 0 0",
       "attrs": [
         "wire"
       ]
@@ -582,7 +550,15 @@
     {
       "path": "casm::op::make_range",
       "kind": "Row",
-      "sig": "MakeRange <- {}",
+      "sig": "{} => MAKE_RANGE",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::op::map_keys",
+      "kind": "Row",
+      "sig": "{} => MAP_KEYS",
       "attrs": [
         "wire"
       ]
@@ -590,7 +566,7 @@
     {
       "path": "casm::op::math_abs",
       "kind": "Row",
-      "sig": "MathAbs <- {}",
+      "sig": "{} => MATH_ABS",
       "attrs": [
         "wire"
       ]
@@ -598,7 +574,7 @@
     {
       "path": "casm::op::math_ceil",
       "kind": "Row",
-      "sig": "MathCeil <- {}",
+      "sig": "{} => MATH_CEIL",
       "attrs": [
         "wire"
       ]
@@ -606,7 +582,7 @@
     {
       "path": "casm::op::math_floor",
       "kind": "Row",
-      "sig": "MathFloor <- {}",
+      "sig": "{} => MATH_FLOOR",
       "attrs": [
         "wire"
       ]
@@ -614,7 +590,7 @@
     {
       "path": "casm::op::math_pow",
       "kind": "Row",
-      "sig": "MathPow <- {}",
+      "sig": "{} => MATH_POW",
       "attrs": [
         "wire"
       ]
@@ -622,7 +598,7 @@
     {
       "path": "casm::op::math_round",
       "kind": "Row",
-      "sig": "MathRound <- {}",
+      "sig": "{} => MATH_ROUND",
       "attrs": [
         "wire"
       ]
@@ -630,7 +606,7 @@
     {
       "path": "casm::op::math_sqrt",
       "kind": "Row",
-      "sig": "MathSqrt <- {}",
+      "sig": "{} => MATH_SQRT",
       "attrs": [
         "wire"
       ]
@@ -638,7 +614,7 @@
     {
       "path": "casm::op::mod",
       "kind": "Row",
-      "sig": "Mod <- {}",
+      "sig": "{} => MOD",
       "attrs": [
         "wire"
       ]
@@ -646,7 +622,7 @@
     {
       "path": "casm::op::mul",
       "kind": "Row",
-      "sig": "Mul <- {}",
+      "sig": "{} => MUL",
       "attrs": [
         "wire"
       ]
@@ -654,7 +630,7 @@
     {
       "path": "casm::op::ne",
       "kind": "Row",
-      "sig": "Ne <- {}",
+      "sig": "{} => NE",
       "attrs": [
         "wire"
       ]
@@ -662,7 +638,7 @@
     {
       "path": "casm::op::neg",
       "kind": "Row",
-      "sig": "Neg <- {}",
+      "sig": "{} => NEG",
       "attrs": [
         "wire"
       ]
@@ -670,7 +646,7 @@
     {
       "path": "casm::op::new_array",
       "kind": "Row",
-      "sig": "NewArray(usize) <- {size?: u64 = 0}",
+      "sig": "{} => NEW_ARRAY 0",
       "attrs": [
         "wire"
       ]
@@ -678,7 +654,7 @@
     {
       "path": "casm::op::new_list",
       "kind": "Row",
-      "sig": "NewList(usize) <- {size?: u64 = 0}",
+      "sig": "{} => NEW_LIST 0",
       "attrs": [
         "wire"
       ]
@@ -686,7 +662,7 @@
     {
       "path": "casm::op::new_obj",
       "kind": "Row",
-      "sig": "NewObj <- {}",
+      "sig": "{kind: str} => NEW_RECORD \"Probe\" | unknown names => NEW_OBJ | no fields => NEW_OBJ",
       "attrs": [
         "wire"
       ]
@@ -694,7 +670,7 @@
     {
       "path": "casm::op::new_set",
       "kind": "Row",
-      "sig": "NewSet(usize) <- {size?: u64 = 0}",
+      "sig": "{} => NEW_SET 0",
       "attrs": [
         "wire"
       ]
@@ -702,7 +678,7 @@
     {
       "path": "casm::op::new_struct",
       "kind": "Row",
-      "sig": "NewStruct(String) <- {name?: str = \"Anonymous\"}",
+      "sig": "{name: str} => CONSTRUCT \"Probe\" 0 | unknown names => NEW_OBJ | no fields => NEW_OBJ",
       "attrs": [
         "wire"
       ]
@@ -710,7 +686,7 @@
     {
       "path": "casm::op::new_tuple",
       "kind": "Row",
-      "sig": "NewTuple(usize) <- {size?: u64 = 0}",
+      "sig": "{} => NEW_TUPLE 0",
       "attrs": [
         "wire"
       ]
@@ -718,7 +694,7 @@
     {
       "path": "casm::op::new_vector",
       "kind": "Row",
-      "sig": "NewVector(usize) <- {size?: u64 = 0}",
+      "sig": "{} => NEW_VECTOR 0",
       "attrs": [
         "wire"
       ]
@@ -726,7 +702,7 @@
     {
       "path": "casm::op::not",
       "kind": "Row",
-      "sig": "Not <- {}",
+      "sig": "{} => NOT",
       "attrs": [
         "wire"
       ]
@@ -734,7 +710,7 @@
     {
       "path": "casm::op::or",
       "kind": "Row",
-      "sig": "Or <- {}",
+      "sig": "{} => OR",
       "attrs": [
         "wire"
       ]
@@ -742,7 +718,7 @@
     {
       "path": "casm::op::pick",
       "kind": "Row",
-      "sig": "Pick(usize) <- {n: u64}",
+      "sig": "{n: u64} needs n => PICK 2",
       "attrs": [
         "wire"
       ]
@@ -750,7 +726,7 @@
     {
       "path": "casm::op::pop",
       "kind": "Row",
-      "sig": "Pop <- {}",
+      "sig": "{} => POP",
       "attrs": [
         "wire"
       ]
@@ -758,7 +734,7 @@
     {
       "path": "casm::op::push_bool",
       "kind": "Row",
-      "sig": "PushBool(bool) <- {value: bool}",
+      "sig": "{value: bool} needs value => PUSH_BOOL 1",
       "attrs": [
         "wire"
       ]
@@ -766,7 +742,7 @@
     {
       "path": "casm::op::push_float",
       "kind": "Row",
-      "sig": "PushFloat(f64) <- {value: f64}",
+      "sig": "{value: f64} needs value => PUSH_F64 1.5",
       "attrs": [
         "wire"
       ]
@@ -774,7 +750,7 @@
     {
       "path": "casm::op::push_int",
       "kind": "Row",
-      "sig": "PushInt(i64) <- {value: i64}",
+      "sig": "{value: i64} needs value => PUSH -7",
       "attrs": [
         "wire"
       ]
@@ -782,7 +758,7 @@
     {
       "path": "casm::op::push_null",
       "kind": "Row",
-      "sig": "PushNull <- {}",
+      "sig": "{} => PUSH_NULL",
       "attrs": [
         "wire"
       ]
@@ -790,7 +766,7 @@
     {
       "path": "casm::op::push_str",
       "kind": "Row",
-      "sig": "PushStr(String) <- {value: str}",
+      "sig": "{value: str} needs value => PUSH_STR \"a_value\" | unknown names => PUSH_STR \"no_value\"",
       "attrs": [
         "wire"
       ]
@@ -798,7 +774,7 @@
     {
       "path": "casm::op::ret",
       "kind": "Row",
-      "sig": "Ret <- {}",
+      "sig": "{} => RET",
       "attrs": [
         "wire"
       ]
@@ -806,7 +782,7 @@
     {
       "path": "casm::op::roll",
       "kind": "Row",
-      "sig": "Roll(usize) <- {n: u64}",
+      "sig": "{n: u64} needs n => ROLL 2",
       "attrs": [
         "wire"
       ]
@@ -814,7 +790,7 @@
     {
       "path": "casm::op::rot",
       "kind": "Row",
-      "sig": "Rot <- {}",
+      "sig": "{} => ROLL 2",
       "attrs": [
         "wire"
       ]
@@ -822,7 +798,7 @@
     {
       "path": "casm::op::scope_begin",
       "kind": "Row",
-      "sig": "ScopeBegin <- {}",
+      "sig": "{} => SCOPE_BEGIN",
       "attrs": [
         "wire"
       ]
@@ -830,7 +806,7 @@
     {
       "path": "casm::op::scope_drain",
       "kind": "Row",
-      "sig": "ScopeDrain <- {}",
+      "sig": "{} => SCOPE_DRAIN",
       "attrs": [
         "wire"
       ]
@@ -838,7 +814,7 @@
     {
       "path": "casm::op::scope_end",
       "kind": "Row",
-      "sig": "ScopeEnd <- {}",
+      "sig": "{} => SCOPE_END",
       "attrs": [
         "wire"
       ]
@@ -846,7 +822,7 @@
     {
       "path": "casm::op::set_field",
       "kind": "Row",
-      "sig": "SetField(String) <- {name: str}",
+      "sig": "{field: str, name: str} needs field or name => SET_FIELD \"a_field\" | unknown names => SET_FIELD \"no_field\" | only name => SET_FIELD \"Probe\"",
       "attrs": [
         "wire"
       ]
@@ -854,7 +830,7 @@
     {
       "path": "casm::op::set_member",
       "kind": "Row",
-      "sig": "SetMember(String) <- {name: str}",
+      "sig": "{name: str} needs name => SET_MEMBER \"Probe\" | unknown names => SET_MEMBER \"no_name\"",
       "attrs": [
         "wire"
       ]
@@ -862,7 +838,7 @@
     {
       "path": "casm::op::set_push",
       "kind": "Row",
-      "sig": "SetPush <- {}",
+      "sig": "{} => SET_PUSH",
       "attrs": [
         "wire"
       ]
@@ -870,7 +846,7 @@
     {
       "path": "casm::op::set_slot",
       "kind": "Row",
-      "sig": "SetSlot(usize) <- {slot: u64}",
+      "sig": "{slot: u64} needs slot => SET_SLOT 2",
       "attrs": [
         "wire"
       ]
@@ -878,7 +854,7 @@
     {
       "path": "casm::op::shl",
       "kind": "Row",
-      "sig": "Shl <- {}",
+      "sig": "{} => SHL",
       "attrs": [
         "wire"
       ]
@@ -886,7 +862,7 @@
     {
       "path": "casm::op::shr",
       "kind": "Row",
-      "sig": "Shr <- {}",
+      "sig": "{} => SHR",
       "attrs": [
         "wire"
       ]
@@ -894,7 +870,7 @@
     {
       "path": "casm::op::spawn",
       "kind": "Row",
-      "sig": "Spawn <- {}",
+      "sig": "{argc: u64} => SPAWN 2 | no fields => SPAWN 0",
       "attrs": [
         "wire"
       ]
@@ -902,7 +878,15 @@
     {
       "path": "casm::op::store",
       "kind": "Row",
-      "sig": "Store(String) <- {name: str}",
+      "sig": "{name: str} needs name => STORE 0",
+      "attrs": [
+        "wire"
+      ]
+    },
+    {
+      "path": "casm::op::store_cell",
+      "kind": "Row",
+      "sig": "{name: str} needs name => LOAD 0; CELL_SET",
       "attrs": [
         "wire"
       ]
@@ -910,7 +894,7 @@
     {
       "path": "casm::op::str_contains",
       "kind": "Row",
-      "sig": "StrContains <- {}",
+      "sig": "{} => STR_CONTAINS",
       "attrs": [
         "wire"
       ]
@@ -918,7 +902,7 @@
     {
       "path": "casm::op::str_ends_with",
       "kind": "Row",
-      "sig": "StrEndsWith <- {}",
+      "sig": "{} => STR_ENDS_WITH",
       "attrs": [
         "wire"
       ]
@@ -926,7 +910,7 @@
     {
       "path": "casm::op::str_join",
       "kind": "Row",
-      "sig": "StrJoin <- {}",
+      "sig": "{} => STR_JOIN",
       "attrs": [
         "wire"
       ]
@@ -934,7 +918,7 @@
     {
       "path": "casm::op::str_replace",
       "kind": "Row",
-      "sig": "StrReplace <- {}",
+      "sig": "{} => STR_REPLACE",
       "attrs": [
         "wire"
       ]
@@ -942,7 +926,7 @@
     {
       "path": "casm::op::str_split",
       "kind": "Row",
-      "sig": "StrSplit <- {}",
+      "sig": "{} => STR_SPLIT",
       "attrs": [
         "wire"
       ]
@@ -950,7 +934,7 @@
     {
       "path": "casm::op::str_starts_with",
       "kind": "Row",
-      "sig": "StrStartsWith <- {}",
+      "sig": "{} => STR_STARTS_WITH",
       "attrs": [
         "wire"
       ]
@@ -958,7 +942,7 @@
     {
       "path": "casm::op::str_to_lower",
       "kind": "Row",
-      "sig": "StrToLower <- {}",
+      "sig": "{} => STR_TO_LOWER",
       "attrs": [
         "wire"
       ]
@@ -966,7 +950,7 @@
     {
       "path": "casm::op::str_to_upper",
       "kind": "Row",
-      "sig": "StrToUpper <- {}",
+      "sig": "{} => STR_TO_UPPER",
       "attrs": [
         "wire"
       ]
@@ -974,7 +958,7 @@
     {
       "path": "casm::op::str_trim",
       "kind": "Row",
-      "sig": "StrTrim <- {}",
+      "sig": "{} => STR_TRIM",
       "attrs": [
         "wire"
       ]
@@ -982,7 +966,7 @@
     {
       "path": "casm::op::sub",
       "kind": "Row",
-      "sig": "Sub <- {}",
+      "sig": "{} => SUB",
       "attrs": [
         "wire"
       ]
@@ -990,7 +974,7 @@
     {
       "path": "casm::op::swap",
       "kind": "Row",
-      "sig": "Swap <- {}",
+      "sig": "{} => SWAP",
       "attrs": [
         "wire"
       ]
@@ -998,7 +982,7 @@
     {
       "path": "casm::op::throw",
       "kind": "Row",
-      "sig": "Throw <- {}",
+      "sig": "{} => THROW",
       "attrs": [
         "wire"
       ]
@@ -1006,7 +990,7 @@
     {
       "path": "casm::op::tuple_push",
       "kind": "Row",
-      "sig": "TuplePush <- {}",
+      "sig": "{} => TUPLE_PUSH",
       "attrs": [
         "wire"
       ]
@@ -1014,7 +998,7 @@
     {
       "path": "casm::op::type_of",
       "kind": "Row",
-      "sig": "TypeOf <- {}",
+      "sig": "{} => TYPEOF",
       "attrs": [
         "wire"
       ]
@@ -1022,7 +1006,7 @@
     {
       "path": "casm::op::vector_push",
       "kind": "Row",
-      "sig": "VectorPush <- {}",
+      "sig": "{} => VECTOR_PUSH",
       "attrs": [
         "wire"
       ]
@@ -1030,11 +1014,11 @@
     {
       "path": "casm::op::yield",
       "kind": "Row",
-      "sig": "Yield <- {}",
+      "sig": "{} => YIELD",
       "attrs": [
         "wire"
       ]
     }
   ],
-  "content_hash": "sha256:a22f0d2e372c00b8465b7985524a0102f60f083a928b3fcfb61da01866d8d1fa"
+  "content_hash": "sha256:d40e2da903462bcd4fe07abe2ff7b3832ae90dd1a0238e724e836f4648a439d1"
 }
